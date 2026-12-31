@@ -25,6 +25,22 @@ func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
 }
 
+func legacyArtifactCopyNeeded(ctx context.Context, db *sql.DB) (bool, error) {
+	var byPath bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM pragma_table_info('session_artifact_versions') WHERE name = 'session_id')`).Scan(&byPath); err != nil {
+		return false, errors.Errorf("inspect artifact versions: %w", err)
+	}
+	if !byPath {
+		return false, nil
+	}
+	var hasVersions bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_artifact_versions)`).Scan(&hasVersions); err != nil {
+		return false, errors.Errorf("inspect artifact versions: %w", err)
+	}
+	return hasVersions, nil
+}
+
 func (s *HostUpdateStartup) snapshotBeforeOpeningWriter(ctx context.Context, dataDir string, allowNewerSchema bool) error {
 	db, err := sql.Open("sqlite", databaseURI(dataDir)+readOnlyPragmas)
 	if err != nil {

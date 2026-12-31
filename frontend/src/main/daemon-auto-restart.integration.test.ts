@@ -60,13 +60,13 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon; staged?: string } = {}) {
+function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon; staged?: string; lockUnsupported?: boolean } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
 	let selected = options.staged;
 	const restore = vi.fn(async (_executable: string, _args: string[]): Promise<{ stdout: string }> => ({ stdout: "" }));
 	const read = vi.fn(async (filename?: string) => {
-		if (filename?.endsWith(".ao-update.json")) return JSON.stringify({ desktop: selected === options.staged });
+		if (filename?.endsWith(".ao-update.json")) return JSON.stringify({ desktop: selected === options.staged, lock_unsupported: options.lockUnsupported });
 		if (marker instanceof Error) throw marker;
 		return marker;
 	});
@@ -876,6 +876,22 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.setMarker(JSON.stringify({ pid: 43, port: 3001, startedAt: new Date().toISOString() }));
 		await vi.advanceTimersByTimeAsync(100);
 		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted });
+	});
+
+	it("reports why a staged upgrade cannot recover on a filesystem without locking", async () => {
+		const host = "/owned/home/.ao/host";
+		const candidate = `${host}/releases/20260102000000-2/resources/daemon/ao`;
+		const h = setup("darwin", {
+			shell: true, command: `exec '${host}/current/resources/daemon/ao' daemon`, staged: candidate,
+			lockUnsupported: true, env: { AO_KEEP_DAEMON: "1" },
+		});
+		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
+		await h.start();
+		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
+		h.crash(1);
+		await vi.advanceTimersByTimeAsync(250);
+		expect(h.restore).not.toHaveBeenCalled();
+		expect(h.status().message).toContain("Automatic recovery is unavailable");
 	});
 
 	it("labels a nonzero exit without a run file distinctly from a graceful one", async () => {

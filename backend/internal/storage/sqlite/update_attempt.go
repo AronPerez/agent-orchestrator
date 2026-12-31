@@ -32,14 +32,15 @@ const (
 var hostReleaseName = regexp.MustCompile(`^[0-9]{14}-[0-9]+$`)
 
 type hostUpdateRecord struct {
-	DataDir      string         `json:"data_dir"`
-	Candidate    updateCopyFile `json:"candidate"`
-	Build        string         `json:"build"`
-	PreviousPath string         `json:"previous_path,omitempty"`
-	Previous     updateCopyFile `json:"previous,omitempty"`
-	PreviousPID  int            `json:"previous_pid,omitempty"`
-	PreviousBorn time.Time      `json:"previous_started_at,omitempty"`
-	Desktop      bool           `json:"desktop,omitempty"`
+	DataDir         string         `json:"data_dir"`
+	Candidate       updateCopyFile `json:"candidate"`
+	Build           string         `json:"build"`
+	PreviousPath    string         `json:"previous_path,omitempty"`
+	Previous        updateCopyFile `json:"previous,omitempty"`
+	PreviousPID     int            `json:"previous_pid,omitempty"`
+	PreviousBorn    time.Time      `json:"previous_started_at,omitempty"`
+	Desktop         bool           `json:"desktop,omitempty"`
+	LockUnsupported bool           `json:"lock_unsupported,omitempty"`
 }
 
 type hostUpdateState struct {
@@ -118,56 +119,60 @@ func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid 
 	return previous, nil
 }
 
-func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) error {
+func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) (bool, error) {
 	if !updateCopyIdentitySupported {
-		return errUpdateCopyIdentity
+		return false, errUpdateCopyIdentity
 	}
 	release, err := hostRelease(executable)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if release == "" {
-		return errors.New("update candidate is not a managed host release")
+		return false, errors.New("update candidate is not a managed host release")
 	}
 	data, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
-		return fmt.Errorf("locate update data directory: %w", err)
+		return false, fmt.Errorf("locate update data directory: %w", err)
 	}
-	if err := datadirlock.CheckSupported(data); err != nil {
-		return errors.Errorf("cannot prepare host update before verifying data directory lock support: %w", err)
+	lockErr := datadirlock.CheckSupported(data)
+	lockUnsupported := errors.Is(lockErr, datadirlock.ErrUnsupported)
+	if lockErr != nil && !lockUnsupported {
+		return false, errors.Errorf("cannot prepare host update before verifying data directory lock support: %w", lockErr)
 	}
 	candidate, err := statUpdateCopyFile(releaseExecutable(release))
 	if err != nil {
-		return err
+		return false, err
 	}
-	record := hostUpdateRecord{DataDir: data, Candidate: candidate, Build: daemonmeta.BuildIdentity(), Desktop: desktop}
+	record := hostUpdateRecord{DataDir: data, Candidate: candidate, Build: daemonmeta.BuildIdentity(), Desktop: desktop, LockUnsupported: lockUnsupported}
 	if record.Build == "" {
-		return errors.New("cannot identify the host update build")
+		return false, errors.New("cannot identify the host update build")
 	}
 	if previousExecutable != "" {
 		if previousPID <= 1 {
-			return errors.New("previous host process is unverified")
+			return false, errors.New("previous host process is unverified")
 		}
 		previous, err := PreviousHostExecutable(executable, previousExecutable)
 		if err != nil {
-			return err
+			return false, err
 		}
 		if previous == "" {
-			return errors.New("previous executable is not a different release from the same host")
+			return false, errors.New("previous executable is not a different release from the same host")
 		}
 		record.PreviousPath = filepath.Dir(filepath.Dir(filepath.Dir(previous)))
 		record.PreviousPID = previousPID
 		record.PreviousBorn = hostUpdateProcessStart(previousPID)
 		record.Previous, err = statUpdateCopyFile(previous)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
-	update := HostUpdateStartup{release: release, state: hostUpdateState{PreparedOnly: true}}
-	if err := writeHostUpdateFile(update.statePath(), update.state, false); err != nil {
-		return err
+	if !lockUnsupported {
+		update := HostUpdateStartup{release: release, state: hostUpdateState{PreparedOnly: true}}
+		if err := writeHostUpdateFile(update.statePath(), update.state, false); err != nil {
+			return false, err
+		}
 	}
-	return writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false)
+	return lockUnsupported, writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false)
 }
 
 func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStartup, error) {
@@ -184,6 +189,12 @@ func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStart
 			return nil, nil
 		}
 		return nil, err
+	}
+	if update.record.LockUnsupported {
+		if starting {
+			return nil, nil
+		}
+		return nil, errors.New("automatic recovery is unavailable for this update because the data folder does not support file locking")
 	}
 	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil {
 		return nil, err

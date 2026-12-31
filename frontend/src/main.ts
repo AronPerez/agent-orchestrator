@@ -3298,10 +3298,14 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	}
 	const isolation = await planDaemonSpawnIsolation(launch);
 	if (startCancelled()) return daemonStatus;
-	const stagedExecutable = await stagedHostExecutable(launch);
+	const stagedUpdate = await stagedHostExecutable(launch);
+	const stagedExecutable = stagedUpdate?.lockUnsupported ? undefined : stagedUpdate?.executable;
+	const lockUnsupportedMessage = stagedUpdate?.lockUnsupported
+		? "Orchestrator could not start. Automatic recovery is unavailable because the data folder does not support file locking."
+		: undefined;
 	if (startCancelled()) return daemonStatus;
 	const restoredExecutable = daemonHostRestored?.previous;
-	const hostExecutable = restoredExecutable ?? stagedExecutable;
+	const hostExecutable = restoredExecutable ?? stagedUpdate?.executable;
 	const spawnLaunch = hostExecutable
 		? { ...launch, command: hostExecutable, args: ["daemon"], shell: false }
 		: isolation.kind === "scope" ? isolation.launch : launch;
@@ -3509,7 +3513,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		if (daemonStoppingProcess === child) daemonStoppingProcess = null;
 		setDaemonStatus({
 			state: "error",
-			message: error.message,
+			message: lockUnsupportedMessage ?? error.message,
 			details: daemonOutput.trim() || undefined,
 			code: "spawn_failed",
 		});
@@ -3579,7 +3583,8 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		daemonAutoRestartStandDown = true;
 		setDaemonStatus({
 			state: "stopped",
-			message: signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`,
+			message: (!portConfirmed ? lockUnsupportedMessage : undefined)
+				?? (signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`),
 			details: daemonOutput.trim() || undefined,
 			code: "exited",
 			exitCode: code,
@@ -3644,7 +3649,7 @@ async function recordDesktopInstallChildFailure(pid: number): Promise<void> {
 	}
 }
 
-async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<string | undefined> {
+async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<{ executable: string; lockUnsupported: boolean } | undefined> {
 	if (process.platform !== "darwin" || launch.source !== "configured" || daemonInstallHandoff) return;
 	const host = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
 	const selected = path.join(host, "current", "resources", "daemon", "ao");
@@ -3657,13 +3662,14 @@ async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<string | 
 		if (path.dirname(release) !== expectedDir || !/^\d{14}-\d+$/.test(path.basename(release))) return;
 		const record = JSON.parse(await readFile(path.join(release, ".ao-update.json"), "utf8"));
 		if (record?.desktop !== true) return;
+		if (record.lock_unsupported === true) return { executable, lockUnsupported: true };
 		try {
 			const state = JSON.parse(await readFile(path.join(release, ".ao-update-state.json"), "utf8"));
 			if (state?.ready || state?.restored) return;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
 		}
-		return executable;
+		return { executable, lockUnsupported: false };
 	} catch {
 		return;
 	}

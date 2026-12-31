@@ -71,7 +71,10 @@ func CheckSupported(dataDir string) error {
 	} else if err == nil {
 		err = unlock(file)
 	}
-	return errors.Join(err, file.Close())
+	if closeErr := file.Close(); closeErr != nil {
+		return closeErr
+	}
+	return err
 }
 
 // AcquireNamed is Acquire for another lock file in dataDir, for a short

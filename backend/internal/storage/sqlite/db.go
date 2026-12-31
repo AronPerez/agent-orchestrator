@@ -525,15 +525,25 @@ func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, u
 				return errors.Errorf("inspect database before migration: %w", err)
 			}
 			if existing {
+				shouldCopy := true
 				if lock == nil {
 					migrationLock, err := datadirlock.Acquire(ctx, dataDir, 0)
-					if err != nil {
+					switch {
+					case err == nil:
+						defer func() { _ = migrationLock.Release() }()
+					case update == nil && errors.Is(err, datadirlock.ErrUnsupported):
+						shouldCopy, err = legacyArtifactCopyNeeded(ctx, db)
+						if err != nil {
+							return err
+						}
+					default:
 						return errors.Errorf("cannot save a pre-migration database copy without the data directory lock: %w", err)
 					}
-					defer func() { _ = migrationLock.Release() }()
 				}
-				if err := copyBeforeMigration(ctx, db, dataDir, lock != nil, update); err != nil {
-					return err
+				if shouldCopy {
+					if err := copyBeforeMigration(ctx, db, dataDir, lock != nil, update); err != nil {
+						return err
+					}
 				}
 			}
 		}

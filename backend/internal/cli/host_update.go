@@ -33,7 +33,13 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 				return err
 			}
 			previous, pid := c.previousHostRelease(cmd.Context(), cfg.DataDir, candidate)
-			if err := sqlite.RecordHostUpdate(candidate, cfg.DataDir, previous, pid, desktop); err != nil {
+			lockUnsupported, err := sqlite.RecordHostUpdate(candidate, cfg.DataDir, previous, pid, desktop)
+			if err != nil {
+				return err
+			}
+			if lockUnsupported {
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "Automatic recovery is unavailable because the data folder does not support file locking.")
+				_, err := fmt.Fprintln(cmd.OutOrStdout(), "lock-unsupported")
 				return err
 			}
 			if previous == "" {

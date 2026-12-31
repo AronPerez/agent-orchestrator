@@ -297,6 +297,7 @@ prune_old_releases() {
 printf 'Installed Orchestrator host at %s\n' "$release"
 
 supports_host_update=false
+update_lock_unsupported=false
 if "$upgrade"; then
 	update_help_status=0
 	update_help="$("$release/resources/daemon/ao" host-update prepare --help 2>&1)" || update_help_status=$?
@@ -304,7 +305,12 @@ if "$upgrade"; then
 		supports_host_update=true
 		prepare_update=(host-update prepare)
 		if [[ -n "$replace_running_app" ]]; then prepare_update+=(--staged); fi
-		"$release/resources/daemon/ao" "${prepare_update[@]}"
+		prepared="$("$release/resources/daemon/ao" "${prepare_update[@]}")"
+		case "$prepared" in
+			"") ;;
+			lock-unsupported) update_lock_unsupported=true ;;
+			*) printf '%s\n' 'Could not verify the prepared update. The current release remains selected.' >&2; exit 1 ;;
+		esac
 	elif [[ "$update_help_status" == 0 && "$update_help" == *"Usage:"* && "$update_help" == *"ao [command]"* ]] ||
 		[[ "$update_help_status" == 1 && "$update_help" == *'unknown command "host-update"'* ]]; then
 		printf '%s\n' 'This release does not support automatic database recovery.' >&2
@@ -650,7 +656,7 @@ if [[ "$platform" == Linux ]]; then
 	}
 	systemctl --user stop ao-self-hosted.service || true
 	if ! stop_running_daemon; then
-		restore_previous_service
+		if ! "$update_lock_unsupported"; then restore_previous_service; fi
 		exit 1
 	fi
 	ln -sfn "$release" "$host_root/current"
@@ -794,13 +800,13 @@ PY
 		printf '%s\n' 'Could not unload the previous Orchestrator LaunchAgent.' >&2
 		exit 1
 	fi
-	if "$launch_app"; then
+	if "$launch_app" && ! "$update_lock_unsupported"; then
 		desktop_rollback_pending=true
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
 	fi
 	if ! stop_running_daemon; then
-		if ! "$launch_app"; then restore_previous_launch_agent; fi
+		if ! "$launch_app" && ! "$update_lock_unsupported"; then restore_previous_launch_agent; fi
 		exit 1
 	fi
 	if "$launch_app" && ! desktop_processes_gone; then
@@ -879,6 +885,10 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 	sleep 1
 done
 if ! "$ready"; then
+	if "$update_lock_unsupported"; then
+		printf '%s\n' 'The upgraded Orchestrator service did not become ready. Automatic recovery is unavailable because the data folder does not support file locking. The upgraded release remains selected. Inspect the service logs.' >&2
+		exit 1
+	fi
 	if "$launch_app"; then
 		printf '%s\n' 'The upgraded Orchestrator service did not become ready within the startup wait.' >&2
 		if ! recover_desktop_upgrade wait; then

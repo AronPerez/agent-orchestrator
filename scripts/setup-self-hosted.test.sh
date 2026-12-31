@@ -29,6 +29,10 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'    if [ "$2" = prepare ] && [ "${TEST_AO_PREPARE_REFUSE:-}" = 1 ]; then' \
 	'      echo "cannot prepare host update before verifying data directory lock support" >&2; exit 1' \
 	'    fi' \
+	'    if [ "$2" = prepare ] && [ "${TEST_AO_LOCK_UNSUPPORTED:-}" = 1 ]; then' \
+	'      echo "Automatic recovery is unavailable because the data folder does not support file locking." >&2' \
+	'      echo lock-unsupported; exit 0' \
+	'    fi' \
 	'    if [ "$2" = restore ]; then' \
 	'      [ "${TEST_AO_RESTORE_REFUSE:-}" != 1 ] || exit 1' \
 	'      [ "$3" = --installer ] && [ -n "${TEST_AO_RESTORE_TARGET:-}" ] || exit 1' \
@@ -890,7 +894,7 @@ PY
 		[[ -x "$prior/resources/daemon/ao" ]]
 		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
 		;;
-	failed-mac-bootstrap|failed-mac-readiness|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability|unsupported-mac-lock)
+	failed-mac-bootstrap|failed-mac-readiness|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability|unsupported-mac-lock|unsupported-mac-lock-success|unavailable-mac-lock)
 		rm "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' \
@@ -911,6 +915,8 @@ PY
 		refuse_restore=0
 		unverified_capability=0
 		prepare_refuse=0
+		lock_unsupported=0
+		upgrade_ready=0
 		args=(--bundle "$bundle")
 		plist="$tmp/home/Library/LaunchAgents/dev.aoagents.self-hosted.plist"
 		if [[ "$1" == failed-mac-bootstrap ]]; then
@@ -924,7 +930,9 @@ PY
 			if [[ "$1" == legacy-mac-readiness ]]; then legacy_candidate=1; fi
 			if [[ "$1" == refused-mac-restore ]]; then refuse_restore=1; fi
 			if [[ "$1" == unverified-mac-capability ]]; then unverified_capability=1; fi
-			if [[ "$1" == unsupported-mac-lock ]]; then prepare_refuse=1; fi
+			if [[ "$1" == unsupported-mac-lock* ]]; then lock_unsupported=1; fi
+			if [[ "$1" == unsupported-mac-lock-success ]]; then upgrade_ready=1; fi
+			if [[ "$1" == unavailable-mac-lock ]]; then prepare_refuse=1; fi
 			python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"] = {"CUSTOM": "1"}; plistlib.dump(d, open(sys.argv[1], "wb"))' "$plist"
 		fi
 		mkdir -p "$tmp/home/.ao/data"
@@ -934,16 +942,28 @@ PY
 			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_RESTORE_TARGET="$restore_target" \
 			TEST_AO_LEGACY_CANDIDATE="$legacy_candidate" TEST_AO_RESTORE_REFUSE="$refuse_restore" \
 			TEST_AO_UNVERIFIED_CAPABILITY="$unverified_capability" TEST_AO_PREPARE_REFUSE="$prepare_refuse" \
+			TEST_AO_LOCK_UNSUPPORTED="$lock_unsupported" \
+			TEST_AO_READY_AFTER_INSTALL="$upgrade_ready" \
 			TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" TEST_LAUNCHCTL_FAIL_ONCE="$fail_once" \
 			/bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" != failed-mac-bootstrap ]]; then
 			grep -q CUSTOM "$plist" || { printf '%s\n' 'Mac upgrade replaced the installed LaunchAgent' >&2; exit 1; }
 		fi
-		[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
+		if [[ "$upgrade_ready" == 1 ]]; then
+			[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+		else
+			[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
+		fi
 		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
-		if [[ "$1" == unverified-mac-capability || "$1" == unsupported-mac-lock ]]; then
+		if [[ "$1" == unverified-mac-capability || "$1" == unavailable-mac-lock ]]; then
 			[[ "$(readlink "$tmp/host/current")" == "$good" && ! -e "$tmp/upgrade-launch.log" ]]
-			if [[ "$1" == unsupported-mac-lock ]]; then grep -q 'before verifying data directory lock support' "$tmp/out"; fi
+			if [[ "$1" == unavailable-mac-lock ]]; then grep -q 'before verifying data directory lock support' "$tmp/out"; fi
+		elif [[ "$1" == unsupported-mac-lock* ]]; then
+			[[ "$(readlink "$tmp/host/current")" != "$good" && -x "$good/resources/daemon/ao" ]] ||
+				{ printf '%s\n' 'Unsupported-lock upgrade changed back to the prior release.' >&2; exit 1; }
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]
+			grep -Fq 'Automatic recovery is unavailable' "$tmp/out"
+			if [[ "$upgrade_ready" == 0 ]]; then grep -Fq 'The upgraded release remains selected' "$tmp/out"; fi
 		elif [[ "$1" == refused-mac-restore ]]; then
 			[[ "$(readlink "$tmp/host/current")" != "$good" ]]
 			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]

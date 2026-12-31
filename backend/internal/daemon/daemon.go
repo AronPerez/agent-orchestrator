@@ -2998,7 +2998,7 @@ func lockDataDir(ctx context.Context, dataDir string, wait time.Duration, log *s
 	if errors.Is(err, datadirlock.ErrUnsupported) {
 		// Some NFS, SMB and FUSE mounts cannot lock files. Start unguarded, as AO
 		// did before the lock, rather than refuse to run on them.
-		log.Warn("data dir file system cannot lock files; starting without the single-daemon guard", "err", err)
+		log.Warn("data folder does not support file locking; starting without the single-daemon guard, automatic recovery is unavailable", "err", err)
 		return nil, nil
 	}
 	if !errors.Is(err, datadirlock.ErrLocked) {
