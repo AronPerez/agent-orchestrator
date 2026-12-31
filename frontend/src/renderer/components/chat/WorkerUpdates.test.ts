@@ -6,6 +6,7 @@ import {
 	needsYouNow,
 	piggybackedUpdates,
 	placeBatchedReports,
+	relayedVia,
 	renamedTitle,
 	spawnedBy,
 	spawnedSessionIds,
@@ -67,6 +68,34 @@ describe("worker updates", () => {
 			detail: { event: "steer", text: "[from proj-286] Loopback works", senderSessionId: "proj-286", senderProjectId: "proj" },
 		};
 		expect(workerUpdatesOf(steer)).toMatchObject([{ name: "proj-286", sessionId: "proj-286", body: "Loopback works" }]);
+	});
+
+	describe("saved host sender headers", () => {
+		const senderHost = { sessionId: "proj-7", hostId: "h_desk" };
+		const senderDisplayName = "proj-7 on Desk";
+		const header = "[from proj-7 on h_desk] ";
+
+		it("hides one matching header on a message or steer", () => {
+			const fields = { senderHost, senderDisplayName, text: header + "Continue" };
+			expect(relayedVia(message(fields))).toEqual({ name: senderDisplayName, body: "Continue" });
+			const steer: ConversationActivity = {
+				kind: "activity", id: "s1", sequence: 3, revision: 0, activityKind: "system", status: "completed", summary: "Steer", createdAt,
+				detail: { event: "steer", ...fields },
+			};
+			expect(relayedVia(steer)).toEqual({ name: senderDisplayName, body: "Continue" });
+		});
+
+		it("keeps literal headers inside the body or without matching metadata", () => {
+			const literal = header + "Continue";
+			expect(relayedVia(message({ senderDisplayName, text: literal }))?.body).toBe(literal);
+			for (const text of ["[from proj-7 on h_other] Continue", "[from proj-8 on h_desk] Continue", "Quoted " + literal]) {
+				expect(relayedVia(message({ senderHost, senderDisplayName, text }))?.body).toBe(text);
+			}
+			for (const body of [literal, "[from proj-7] Continue", "[via proj-7] Continue", "  Continue"]) {
+				expect(relayedVia(message({ senderHost, senderDisplayName, text: header + body }))?.body).toBe(body);
+			}
+			expect(relayedVia(message({ senderHost, senderDisplayName, text: "[via proj-7 on Desk] " + literal }))?.body).toBe(literal);
+		});
 	});
 
 	it("reads the sender from the prefix when an older message has no sender metadata", () => {

@@ -219,9 +219,14 @@ export const relayedVia = cachedBy((item): { name: string; body: string; automat
 	const label = item.kind === "message" ? item.senderLabel : item.detail?.senderLabel;
 	if (clientMessageId?.startsWith(AUTOMATION_RUN_PREFIX)) return { name: (stored ?? label)?.trim() ?? "", body: text, automation: true };
 	if (!name) return null;
+	const host = senderHostOf(item);
+	if (host) {
+		const prefix = `[from ${host.sessionId} on ${host.hostId}] `;
+		if (text.startsWith(prefix)) return { name, body: text.slice(prefix.length) };
+	}
 	const body = via ? text.slice(via[0].length) : text;
 	// The agent may have typed its own header after the one `ao send` wrote.
-	const sender = senderHostOf(item)?.sessionId ?? REMOTE_SENDER.exec(name)?.[1];
+	const sender = host?.sessionId ?? REMOTE_SENDER.exec(name)?.[1];
 	return { name, body: sender ? stripSteerSenderPrefix(body, sender) : body };
 });
 
