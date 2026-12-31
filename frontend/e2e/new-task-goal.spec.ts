@@ -369,6 +369,12 @@ test("a file attached while the draft could not be saved goes on the second pres
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+function expectGoalFiles(fixture: Awaited<ReturnType<typeof openNewTask>>, files: (typeof TEXT)[], from = 0) {
+	const staged = fixture.staged.slice(from);
+	expect(staged.map(({ upload }) => upload)).toEqual(files.map((file) => expect.objectContaining(inline(file))));
+	for (const { path } of staged) expect(fixture.goals.at(-1)!.text).toContain(path);
+}
+
 test("a swarm goal's file comes back after a reload and goes to the orchestrator once @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
 	fixture.releasePermissions();
@@ -382,7 +388,8 @@ test("a swarm goal's file comes back after a reload and goes to the orchestrator
 	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
 	await expect(start).toBeEnabled();
 	await start.click();
-	await expect.poll(() => fixture.staged).toEqual([expect.objectContaining(inline(TEXT))]);
+	await expect.poll(() => fixture.goals).toHaveLength(1);
+	expectGoalFiles(fixture, [TEXT]);
 	await expect.poll(() => copies(page)).toEqual([]);
 	expect(fixture.requests).toHaveLength(0);
 	expect(fixture.pageErrors).toEqual([]);
@@ -617,7 +624,8 @@ test("a swarm goal's file put in the workspace goes to the orchestrator after a 
 	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
 	await expect(start).toBeEnabled();
 	await start.click();
-	await expect.poll(() => fixture.staged).toEqual([expect.objectContaining(inline(TEXT))]);
+	await expect.poll(() => fixture.goals).toHaveLength(1);
+	expectGoalFiles(fixture, [TEXT]);
 	await expect.poll(() => copies(page)).toEqual([]);
 	expect(fixture.requests).toHaveLength(0);
 	expect(fixture.pageErrors).toEqual([]);
@@ -647,6 +655,7 @@ const sendSwarmGoal = async (page: Page, { worker, ...options }: NonNullable<Par
 	await expect(start).toBeEnabled();
 	await start.click();
 	await expect.poll(() => fixture.goalWaits).toBe(true);
+	if (options.firstGoal !== "files refused") expectGoalFiles(fixture, files);
 	expect((await copies(page)).sort()).toEqual(files.map(({ name }) => name).sort());
 	return Object.assign(fixture, { start });
 };
@@ -658,7 +667,7 @@ const sendsAgain = async (page: Page, fixture: SwarmGoal, ...files: (typeof TEXT
 	await expect(fixture.start).toBeEnabled();
 	await fixture.start.click();
 	await expect.poll(() => fixture.goals.length).toBe(goals + 1);
-	expect(fixture.staged.slice(staged)).toEqual(files.map((file) => expect.objectContaining(inline(file))));
+	expectGoalFiles(fixture, files, staged);
 	expect(JSON.stringify(fixture.goals.at(-1))).not.toContain("goal-workspace-1");
 	await expect.poll(() => copies(page)).toEqual([]);
 	expect(fixture.pageErrors).toEqual([]);
