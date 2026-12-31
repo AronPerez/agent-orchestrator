@@ -2373,8 +2373,12 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 // SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
-	q, unlock := s.conversationWriter(ctx)
-	defer unlock()
+	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
+		return settleUnboundRunningTurn(ctx, q, conversationID, session, turnID, now)
+	})
+}
+
+func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	turn, err := q.SelectConversationTurnByID(ctx, turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

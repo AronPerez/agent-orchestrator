@@ -7,6 +7,10 @@ const (
 	mentionNoteEnd  = "if the message was only for them, just say you are passing it on."
 )
 
+// BotRepliesLead heads the replies of mentioned orchestrators in a message's
+// hidden block, on a line of its own.
+const BotRepliesLead = "Replies from orchestrators the user mentioned, which this chat has shown since your last message:"
+
 // MentionNote tells an orchestrator that its message is also being sent to the
 // orchestrators named. It is one line of the message's hidden block.
 func MentionNote(names, local, remote []string) string {

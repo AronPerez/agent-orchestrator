@@ -1165,14 +1165,13 @@ func (s *Service) failQueuedTurns(ctx context.Context, id domain.SessionID, mess
 		return
 	}
 	for {
-		queued, err := s.store.NextQueuedTurn(ctx, conversation.ID)
-		if errors.Is(err, domain.ErrNoQueuedTurn) {
-			return
-		}
+		// All in one write: a report given back behind a message that still waits
+		// would follow it, and wake the chat again.
+		queued, err := s.store.ListQueuedBatch(ctx, conversation.ID, 0)
 		if err != nil {
 			return
 		}
-		if err := s.store.FailUnsentTurn(ctx, queued.TurnID, message, s.now()); err != nil {
+		if err := s.store.FailUnsentTurns(ctx, queuedBatchIDs(queued), message, s.now()); err != nil {
 			return
 		}
 	}
