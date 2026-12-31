@@ -1005,7 +1005,12 @@ func TestRetryingAReportTurnReopensItsFailedSwarm(t *testing.T) {
 		t.Fatalf("before retry = %+v", got)
 	}
 
-	w.retry(boss, "again", "report")
+	prompt, err := w.store.RetryPrompt(w.ctx, w.convs[boss], "report")
+	w.must(err)
+	_, err = w.store.AppendRetryUserMessage(w.ctx, w.convs[boss], boss, "generation",
+		domain.ConversationMessage{ID: "message-again", Role: domain.MessageRoleUser, Origin: prompt.Origin, AuthoredByUser: prompt.AuthoredByUser, Text: prompt.Text},
+		"again", "report", w.tick())
+	w.must(err)
 	w.run("again")
 	w.ask(boss, "again", "question", domain.ActivityKindUserInput)
 	w.reader.goals[boss] = status("needs_input", "again", boss, builder)
