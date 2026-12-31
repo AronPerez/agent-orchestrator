@@ -146,6 +146,39 @@ func TestRetryRefusesAnUnsentMessageThatGaveItsReportBack(t *testing.T) {
 	}
 }
 
+// A retry repeats the reports that the agent got with its message, so none of them
+// went back when the retry itself never left.
+func TestRetrySendsARetryThatNeverLeftWithTheReportsItRepeats(t *testing.T) {
+	ctx := context.Background()
+	q := newQueuedReports(t)
+	sendsToday(q.harness)
+	q.report("tests pass")
+	message := q.send("and then this")
+	text := q.queued(message).Text
+	q.finishRunningTurn()
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateFailed})
+	q.awaitFailed(message)
+	session, _, err := q.st.GetSession(ctx, testSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created, err := q.st.AppendRetryUserMessage(ctx, q.ctrl.ConversationID(), testSession, session.Metadata.ControllerGeneration, domain.ConversationMessage{
+		ID: "message-again", Origin: domain.MessageOriginHuman, Text: text, ClientMessageID: "again",
+	}, "turn-again", message, time.Now().UTC()); err != nil || !created {
+		t.Fatalf("save the retry: %v, %v", created, err)
+	}
+	agent := q.restarted(false)
+
+	failedTurnSnapshot(t, q.harness, "turn-again")
+	requireOffered(t, q.svc, "turn-again", true)
+	if _, err := q.svc.RetryTurn(ctx, testSession, "turn-again"); err != nil {
+		t.Fatal(err)
+	}
+	if sent := agent.sentTexts(); !slices.Equal(sent, []string{text}) {
+		t.Fatalf("the agent got %q, want the message with its report once", sent)
+	}
+}
+
 // A message of before the update that made the service save each attempt can have
 // been sent, although it looks like one that never left.
 func TestRetryRefusesAMessageFromBeforeAttemptsWereSaved(t *testing.T) {
