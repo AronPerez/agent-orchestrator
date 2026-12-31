@@ -33,6 +33,7 @@ var routineInternalCLICommands = []string{
 	"ao orchestrator get",
 	"ao subagent ls",
 	"ao hooks",
+	"ao host-update",
 	"ao pty-host",
 	"ao browser-host",
 	"ao unreal-provider",

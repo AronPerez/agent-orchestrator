@@ -1443,6 +1443,11 @@ type ShellTerminal struct {
 	AgentConversationID       string
 }
 
+type SwarmDeletedSubagentStart struct {
+	ParentSessionID string
+	CreatedAt       time.Time
+}
+
 type SwarmRequest struct {
 	ID                 string
 	ProjectID          string
