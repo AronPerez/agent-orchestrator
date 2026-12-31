@@ -449,7 +449,6 @@ type questionRig struct {
 	chatID string
 	alerts *notify.Manager
 	q      *WorkerQuestions
-	cards  []string
 }
 
 func newQuestionRig(t *testing.T) *questionRig {
@@ -466,16 +465,6 @@ func (r *questionRig) restart() {
 	r.h = r.healthLoop(r.mode)
 	r.q = NewWorkerQuestions(WorkerQuestionDeps{
 		Store: r.store, NeedsYou: r.needsYou(), Report: r.reports.FileForSubagent, Notify: r.alerts.Notify, Poke: func() {},
-		AskReport: func(ctx context.Context, id domain.SessionID, reportID, text string) error {
-			r.cards = append(r.cards, text)
-			message, schema := askuser.Form([]askuser.Question{{Question: text}})
-			detail, err := json.Marshal(map[string]any{"schema": schema})
-			r.must(err)
-			request := domain.ReportQuestionPrefix + reportID
-			return r.store.UpsertActivity(ctx, r.chatID, "", domain.ConversationActivity{
-				ID: request, Kind: domain.ActivityKindUserInput, Status: domain.ActivityStatusPending, Summary: message, Detail: detail, RequestID: request, ProviderItemID: request,
-			}, r.now)
-		},
 	})
 	r.alerts.SetQuestionHeld(r.q.Held)
 	r.h.AddAnyModeTickHook(r.q)
@@ -545,6 +534,9 @@ func TestWorkerQuestionGoesToItsOrchestratorFirst(t *testing.T) {
 	t.Run("left to the user", func(t *testing.T) {
 		r := newQuestionRig(t)
 		id := r.question("Which region?")
+		if wake := r.delivery.sent[0].message; !strings.Contains(wake, "leave the open card to the user") || !strings.Contains(wake, "Do not raise a decision call") {
+			t.Fatalf("missing open-card handoff: %s", wake)
+		}
 		r.settleTurn(r.home, r.wakeTurn(), domain.TurnStateCompleted)
 		r.pass()
 		r.userSees("the turn ended without an answer", 1, 1)
@@ -777,11 +769,8 @@ func TestBlockedReportOnTheUsersWorkIsOnlyTheirs(t *testing.T) {
 	r.restart()
 	r.afterGather()
 	r.pass()
-	r.userSees("asked once", 1, 1)
-	r.wants("asked once", domain.NeedsYouQuestion)
-	if len(r.cards) != 1 {
-		t.Fatalf("cards = %q", r.cards)
-	}
+	r.userSees("status only", 1, 0)
+	r.wants("status only", domain.NeedsYouStuck)
 	r.wakes("the user's own business", 0)
 	r.v2report(reportsvc.CreateInput{SessionID: r.session(domain.KindWorker), State: domain.ReportBlocked, Note: "No disk space."})
 	r.afterGather()
@@ -800,9 +789,6 @@ func TestBlockedReportTheUserAlreadyAnsweredDoesNotWakeTheOrchestrator(t *testin
 	r.pass()
 	r.wakes("the user wrote before the wake", 0)
 	r.userSees("answered", 0, 0)
-	if len(r.cards) != 0 {
-		t.Fatalf("cards = %q", r.cards)
-	}
 }
 
 func TestWorkerQuestionGoesStraightToTheUser(t *testing.T) {
@@ -848,7 +834,22 @@ func TestWorkerQuestionGoesStraightToTheUser(t *testing.T) {
 	})
 }
 
-func TestBlockedReportLeftByTheOrchestratorBecomesAQuestion(t *testing.T) {
+func TestBlockedDecisionHandoffDoesNotAskAgain(t *testing.T) {
+	r := newQuestionRig(t)
+	note := "Blocked by " + domain.DecisionCallURL("dec_123") + "; resume this session when it is answered"
+	r.v2report(reportsvc.CreateInput{SessionID: r.worker, State: domain.ReportBlocked, Note: note})
+	r.afterGather()
+	r.wakes("decision handoff", 1)
+	turn := r.wakeTurn()
+	r.settleTurn(r.home, turn, domain.TurnStateCompleted)
+	r.pass()
+	r.restart()
+	r.pass()
+	r.userSees("no duplicate question", 1, 0)
+	r.wants("status remains visible", domain.NeedsYouStuck)
+}
+
+func TestBlockedReportLeftByTheOrchestratorStaysAStatus(t *testing.T) {
 	r := newQuestionRig(t)
 	r.v2report(reportsvc.CreateInput{SessionID: r.worker, State: domain.ReportBlocked, Note: "Need the staging API key. The e2e suite cannot run."})
 	r.afterGather()
@@ -859,12 +860,9 @@ func TestBlockedReportLeftByTheOrchestratorBecomesAQuestion(t *testing.T) {
 	r.settleTurn(r.home, turn, domain.TurnStateCompleted)
 	r.pass()
 	r.pass()
-	if len(r.cards) != 1 || !strings.HasPrefix(r.cards[0], "Need the staging API key.") {
-		t.Fatalf("cards = %q", r.cards)
-	}
-	r.userSees("left to the user", 1, 1)
-	r.wants("left to the user", domain.NeedsYouQuestion)
-	r.wakes("a question of Orchestrator's own", 1)
+	r.userSees("status only", 1, 0)
+	r.wants("status only", domain.NeedsYouStuck)
+	r.wakes("no duplicate question", 1)
 	if items := r.items(); items[0].Title != "Need the staging API key." {
 		t.Fatalf("title = %q", items[0].Title)
 	}
@@ -1005,11 +1003,8 @@ func TestARequestBesideTheWorkersWorkDoesNotHideItsBlock(t *testing.T) {
 			r.settleTurn(r.home, turn, domain.TurnStateCompleted)
 			r.pass()
 			r.pass()
-			if len(r.cards) != 1 {
-				t.Fatalf("cards = %q", r.cards)
-			}
-			r.userSees("left to the user", 2, 1)
-			r.wants("left to the user", tc.kind, domain.NeedsYouQuestion)
+			r.userSees("status beside the request", 2, 0)
+			r.wants("status beside the request", tc.kind, domain.NeedsYouStuck)
 		})
 	}
 }

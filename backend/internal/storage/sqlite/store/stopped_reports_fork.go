@@ -31,10 +31,8 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 	followed := personsNextQueued(waiting, cancelled) != ""
 	if by == domain.QueueStoppedByPerson && !followed {
 		// What an earlier Stop put back may be due since, with no message left to follow.
-		if _, err := q.RescheduleStoppedReports(ctx, gen.RescheduleStoppedReportsParams{
-			AvailableAt: domain.ReportHeldUntil, TargetSessionID: string(session), StoppedReason: nullString(domain.ReportHeldStopped),
-		}); err != nil {
-			return errors.Errorf("hold stopped reports of %s: %w", session, err)
+		if err := holdDueStoppedReports(ctx, q, session); err != nil {
+			return err
 		}
 	}
 	var returned []gen.Report
@@ -61,17 +59,11 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 		if movedTo != "" {
 			continue
 		}
-		reports, err := q.RequeueReportsOfStoppedTurn(ctx, gen.RequeueReportsOfStoppedTurnParams{
-			TurnID: turnID, WithSubagents: withSubagents,
-		})
+		reports, err := requeueReportsOfTurn(ctx, q, turnID, withSubagents)
 		if err != nil {
-			return errors.Errorf("requeue reports of turn %s: %w", turnID, err)
+			return err
 		}
-		for _, report := range reports {
-			if !report.MovesToSessionID.Valid {
-				returned = append(returned, report)
-			}
-		}
+		returned = append(returned, reports...)
 	}
 	if err := s.moveReadyReports(ctx, q, now); err != nil {
 		return err
@@ -92,6 +84,18 @@ func (s *Store) returnStoppedReports(ctx context.Context, q *gen.Queries, droppe
 		s.onUndelivered(session, now)
 	}
 	return nil
+}
+
+// requeueReportsOfTurn has the reports a message carried pending again. It returns
+// those that stay in this chat's lane.
+func requeueReportsOfTurn(ctx context.Context, q *gen.Queries, turnID string, withSubagents bool) ([]gen.Report, error) {
+	reports, err := q.RequeueReportsOfStoppedTurn(ctx, gen.RequeueReportsOfStoppedTurnParams{
+		TurnID: turnID, WithSubagents: withSubagents,
+	})
+	if err != nil {
+		return nil, errors.Errorf("requeue reports of turn %s: %w", turnID, err)
+	}
+	return slices.DeleteFunc(reports, func(report gen.Report) bool { return report.MovesToSessionID.Valid }), nil
 }
 
 // returnReportsOfWithdrawnTurn puts back reports acknowledged for a message that
@@ -116,6 +120,17 @@ func (s *Store) returnReportsOfWithdrawnTurn(ctx context.Context, q *gen.Queries
 		s.onUndelivered(turn.HandledBySessionID, now)
 	}
 	return true, s.moveReadyReports(ctx, q, now)
+}
+
+// holdDueStoppedReports has what an earlier Stop put back wait for the next
+// message again, if it was made due to follow one.
+func holdDueStoppedReports(ctx context.Context, q *gen.Queries, session domain.SessionID) error {
+	if _, err := q.RescheduleStoppedReports(ctx, gen.RescheduleStoppedReportsParams{
+		AvailableAt: domain.ReportHeldUntil, TargetSessionID: string(session), StoppedReason: nullString(domain.ReportHeldStopped),
+	}); err != nil {
+		return errors.Errorf("hold stopped reports of %s: %w", session, err)
+	}
+	return nil
 }
 
 // holdStoppedReports keeps reports from being due before at, in one batch with
@@ -187,13 +202,17 @@ func (s *Store) MarkStoppedReportBatchSent(ctx context.Context, projectID domain
 }
 
 // MakeStoppedReportsDue lets the reports for target that a person's Stop put
-// back be delivered from at on. It returns how many there are.
-func (s *Store) MakeStoppedReportsDue(ctx context.Context, target domain.SessionID, at time.Time) (int, error) {
+// back be delivered from at on, to follow the message turnID. One that was dropped
+// or refused by now cannot be followed. It returns how many reports there are.
+func (s *Store) MakeStoppedReportsDue(ctx context.Context, target domain.SessionID, turnID string, at time.Time) (int, error) {
 	if target == "" || at.IsZero() {
 		return 0, domain.ErrInvalidReport
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if dropped, err := s.queuedTurnDropped(ctx, s.qw, turnID); err != nil || dropped {
+		return 0, err
+	}
 	n, err := s.qw.RescheduleStoppedReports(ctx, gen.RescheduleStoppedReportsParams{
 		AvailableAt: at, TargetSessionID: string(target), StoppedReason: nullString(domain.ReportHeldStopped),
 	})
