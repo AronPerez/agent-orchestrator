@@ -2033,6 +2033,15 @@ func (s *Store) SettleTurn(
 	return s.SettleTurnWithFailureCode(ctx, conversationID, providerTurnID, state, errMessage, "", time.Time{}, now)
 }
 
+// RecordFirstPromptLoss saves proof of non-delivery in the same transaction that settles the turn.
+func (s *Store) RecordFirstPromptLoss(ctx context.Context, conversationID, providerTurnID string) error {
+	q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries)
+	if !ok || q == nil {
+		return errors.New("first prompt loss requires a projection transaction")
+	}
+	return q.RecordFirstPromptLoss(ctx, gen.RecordFirstPromptLossParams{ConversationID: conversationID, ProviderTurnID: providerTurnID})
+}
+
 // SettleTurnWithFailureCode retains a provider-classified cause beside the raw
 // error so recovery guidance survives a daemon or desktop restart.
 func (s *Store) SettleTurnWithFailureCode(
