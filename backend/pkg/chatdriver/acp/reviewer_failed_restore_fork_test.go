@@ -32,15 +32,11 @@ func (r reviewerChats) PreflightReviewChat(context.Context, domain.AgentHarness,
 	return nil
 }
 
-func (r reviewerChats) StartReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
-	provider, err := r.RestoreReviewChat(ctx, start)
-	if err != nil {
-		return "", err
-	}
-	_, err = r.chat.svc.SendForOwner(ctx, domain.ReviewConversationOwner(start.ReviewID), ports.ChatUserMessage{
-		Text: start.Prompt, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(start.BatchID),
+func (r reviewerChats) SendReviewChat(ctx context.Context, id, message, batchID string) error {
+	_, err := r.chat.svc.SendForOwner(ctx, domain.ReviewConversationOwner(id), ports.ChatUserMessage{
+		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(batchID),
 	})
-	return provider, err
+	return err
 }
 
 func (r reviewerChats) InterruptReviewChat(ctx context.Context, id string) error {
@@ -65,6 +61,10 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 
 func (r reviewerChats) ReviewChatAlive(id string) bool {
 	return r.chat.svc.HasLiveControllerForOwner(domain.ReviewConversationOwner(id))
+}
+
+func (r reviewerChats) EndReviewChat(ctx context.Context, id string) error {
+	return r.chat.svc.EndReviewChat(ctx, id)
 }
 
 func (r reviewerChats) StopReviewChat(ctx context.Context, id string) error {
