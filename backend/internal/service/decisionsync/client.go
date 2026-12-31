@@ -119,12 +119,16 @@ func UnencryptedPeerURL(base string) bool {
 	if err != nil || u.Scheme != "http" {
 		return false
 	}
-	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	return !ownNetworkPeer(u.Hostname())
+}
+
+func ownNetworkPeer(host string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
 	if addr, err := netip.ParseAddr(host); err == nil {
 		addr = addr.Unmap()
-		return !addr.IsLoopback() && !tailscaleIPv4.Contains(addr) && !tailscaleIPv6.Contains(addr)
+		return addr.IsLoopback() || tailscaleIPv4.Contains(addr) || tailscaleIPv6.Contains(addr)
 	}
-	return host != "localhost" && !strings.HasSuffix(host, ".ts.net")
+	return host == "localhost" || strings.HasSuffix(host, ".ts.net")
 }
 
 // Identity probes a peer's unauthenticated identity route (ADR 0003). It

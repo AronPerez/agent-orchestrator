@@ -1365,12 +1365,11 @@ export function askingTurns(
 		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
 	}
 	const ran = turns
-		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id) && (firstRow.has(turn.id) || turn.anchorSequence !== undefined))
 		.map((turn) => ({
 			id: turn.id,
 			startedAt: Date.parse(turn.startedAt ?? ""),
 			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
-			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
 			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
 		}))
 		.filter(({ startedAt }) => Number.isFinite(startedAt))
@@ -1387,7 +1386,7 @@ export function askingTurns(
 			continue;
 		}
 		const at = Date.parse(question.createdAt);
-		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
+		const matches = ran.filter(({ startedAt, endedAt }) => startedAt <= at && at <= endedAt);
 		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
 		if (turn) askedIn.set(question, turn.id);
 	}

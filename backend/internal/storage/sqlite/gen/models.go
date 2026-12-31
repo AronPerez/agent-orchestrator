@@ -665,6 +665,10 @@ type DeviceAgentAccountIdentity struct {
 	Color     sql.NullString
 }
 
+type FirstPromptLoss struct {
+	TurnID string
+}
+
 type KeptArtifact struct {
 	ID            string
 	SessionID     string

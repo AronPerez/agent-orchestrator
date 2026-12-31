@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -216,6 +217,61 @@ func TestLinkRefusesSelfAndIdentityMismatch(t *testing.T) {
 	}
 	if len(f.secrets.List()) != 0 || f.changes != 0 {
 		t.Fatal("a refused link stored something")
+	}
+}
+
+func TestPeersLocalOnlyManagement(t *testing.T) {
+	for _, address := range []string{"loopback", "http://mini.tailnet.ts.net", "http://192.168.1.4", "http://public.invalid"} {
+		t.Run(address, func(t *testing.T) {
+			peer := newFakePeer(t, "h_mini")
+			base := address
+			if address == "loopback" {
+				base = peer.server.URL
+			}
+			proxy, err := url.Parse(peer.server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			transport := &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return proxy, nil }}
+			defer transport.CloseIdleConnections()
+			f := newLinkFixture(t)
+			issued := &fakeIssued{held: map[string]int{"h_mini": 1}}
+			peers := decisionsync.NewPeers(decisionsync.PeersDeps{
+				Secrets: f.secrets, Store: f.store, API: decisionsync.NewHTTPClient(&http.Client{Transport: transport}),
+				Issued: issued, HostID: "h_laptop", LocalOnly: true,
+			})
+			ctx := context.Background()
+			if err := f.secrets.Put(decisionsync.StoredPeer{HostID: "h_mini", URL: base, DeviceID: "dev_saved", Token: "synthetic"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.store.UpsertDecisionSyncPeer(ctx, domain.DecisionSyncPeer{HostID: "h_mini", URL: base, Direction: domain.DecisionSyncOutbound}); err != nil {
+				t.Fatal(err)
+			}
+			if list, err := peers.List(ctx); err != nil || len(list) != 1 {
+				t.Fatalf("list: %v %v", list, err)
+			}
+			if _, _, err := peers.Link(ctx, decisionsync.LinkInput{URL: base, Credential: "synthetic"}); !errors.Is(err, decisionsync.ErrLocalOnly) {
+				t.Fatalf("link: %v", err)
+			}
+			if _, err := (decisionsync.PeerService{Peers: peers}).SyncNow(ctx, "h_mini"); !errors.Is(err, decisionsync.ErrLocalOnly) {
+				t.Fatalf("sync: %v", err)
+			}
+			if err := peers.Unlink(ctx, "h_mini"); err != nil {
+				t.Fatal(err)
+			}
+			if len(peers.Linked()) != 0 || len(f.store.peers) != 0 || issued.held["h_mini"] != 0 || len(issued.revoked) != 1 {
+				t.Fatal("unlink did not clear local links and issued credentials")
+			}
+			peer.mu.Lock()
+			defer peer.mu.Unlock()
+			if address == "loopback" || strings.Contains(address, ".ts.net") {
+				if len(peer.revoked) != 1 {
+					t.Fatalf("own-network token was not revoked: %v", peer.revoked)
+				}
+			} else if len(peer.bearers) != 0 {
+				t.Fatalf("unlink contacted a restricted peer: %v", peer.bearers)
+			}
+		})
 	}
 }
 

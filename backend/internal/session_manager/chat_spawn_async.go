@@ -729,9 +729,10 @@ func (m *Manager) setProvisionStateCause(
 	return rec, err
 }
 
-// FailInterruptedProvisioning marks sessions whose background start did not
-// survive a daemon restart. Without this a row left mid-start reads as
-// "starting" forever: nothing is running that could ever finish it.
+// FailInterruptedProvisioning settles sessions whose background start did not
+// survive a daemon restart (settleInterruptedStart). Without this a row left
+// mid-start reads as "starting" forever: nothing is running that could ever
+// finish it.
 func (m *Manager) FailInterruptedProvisioning(ctx context.Context) error {
 	recs, err := m.store.ListAllSessions(ctx)
 	if err != nil {
@@ -748,8 +749,7 @@ func (m *Manager) failInterruptedProvisioningRecords(ctx context.Context, recs [
 		if rec.IsTerminated || rec.IsTaskPreparation || !rec.ProvisionState.IsProvisioning() {
 			continue
 		}
-		if _, err := m.setProvisionState(ctx, rec.ID, domain.SessionProvisionFailed,
-			"Orchestrator restarted before this session finished starting"); err != nil {
+		if err := m.settleInterruptedStart(ctx, rec); err != nil {
 			failures = append(failures, errors.Errorf("session %s: %w", rec.ID, err))
 			retries = append(retries, rec)
 		}
