@@ -41,13 +41,16 @@ describe("useCloudChatControls", () => {
 		expect(result.current.branches?.activeBranchId).toBe("main");
 	});
 
-	it("asks which branch is shown while older events, which may have switched it, are unread, and holds nothing for it", async () => {
-		const getChatBranches = vi.fn().mockResolvedValue({ activeBranchId: "b-1", hiddenTurnIds: ["t-2"], branchPoints: [] });
+	it("shows versions and hides replaced turns without waiting for older events", async () => {
+		const branchPoints = [{ turnId: "t-3", position: 2, total: 2, previousBranchId: "main" }];
+		const getChatBranches = vi.fn().mockResolvedValue({ activeBranchId: "b-1", hiddenTurnIds: ["t-2"], branchPoints });
 		const { result } = setup({ getChatBranches }, [event(900, "chat.user_message")], 1);
 		expect(result.current.branches?.activeBranchId).toBeUndefined();
 		expect(result.current.branchesUnknown).toBe(false);
 		expect(result.current.editable).toBe(true);
 		await waitFor(() => expect(result.current.branches?.activeBranchId).toBe("b-1"));
+		expect(result.current.branches?.branchPoints).toEqual(branchPoints);
+		expect(result.current.branches?.hiddenTurnIds.has("t-2")).toBe(true);
 		expect(result.current.branchesUnknown).toBe(false);
 	});
 

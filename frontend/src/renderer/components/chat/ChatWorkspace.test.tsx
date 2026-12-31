@@ -5011,6 +5011,17 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.queryByText("The referenced message is no longer available in this chat.")).not.toBeInTheDocument();
 	});
 
+	it("keeps a search jump while the chat is waiting for history", async () => {
+		const messageId = chatFixtureSettled.items.find((item) => item.kind === "message")!.id;
+		const request = { id: "search:pending", text: "line", messageId };
+		const pending = { ...chatFixtureSettled, items: [], turns: [] };
+		const { rerender } = render(<ChatWorkspace snapshot={pending} historyPending annotationNavigationRequest={request} />);
+		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
+		rerender(<ChatWorkspace snapshot={chatFixtureSettled} />);
+		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
+		await waitFor(() => expect(document.querySelector(`[data-chat-message-id="${messageId}"] [data-chat-message-body]`)).toHaveClass("chat-annotation-target"));
+	});
+
 	// A search match in a command's output once scrolled to its turn but left the
 	// output folded away under "Worked for", with nothing marked.
 	it("opens a search match in command output: the folds open on its row and mark the word", async () => {
