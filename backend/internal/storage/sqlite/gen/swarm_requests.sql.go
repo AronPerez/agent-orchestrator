@@ -349,8 +349,20 @@ func (q *Queries) MarkSwarmTurnsStopped(ctx context.Context, arg MarkSwarmTurnsS
 const reopenSwarmsForGoalRetry = `-- name: ReopenSwarmsForGoalRetry :exec
 UPDATE swarm_requests
 SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_session_id = ''
-WHERE state IN ('failed', 'stopped')
-  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+WHERE (state IN ('failed', 'stopped')
+       AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j))
+   OR (state = 'failed' AND EXISTS (
+       SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+       CROSS JOIN reports AS r ON r.session_id = json_extract(w.value, '$.sessionId')
+       JOIN conversation_turns AS t ON t.id = r.delivered_turn_id
+       WHERE json_extract(w.value, '$.reused') IS NULL
+         AND r.delivery_state = 'acknowledged'
+         AND r.created_at BETWEEN swarm_requests.requested_at AND swarm_requests.ended_at
+         AND t.handled_by_session_id = swarm_requests.recipient_session_id
+         AND (t.promoted_to_turn_id IS NULL OR t.batch_delivery_kind = 'drain')
+         AND COALESCE(t.promoted_to_turn_id, t.id) IN (
+             SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j
+         )))
 `
 
 // The goal's own turn sent again is followed again, stopped or not.
