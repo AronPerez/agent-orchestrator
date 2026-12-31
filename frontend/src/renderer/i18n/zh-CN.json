@@ -9491,6 +9491,7 @@
 	"settings.harness.perplexityConnectBackground": "这将运行 perplexity connect。关闭终端后，连接会继续在后台运行。要停止连接，请运行 perplexity device disconnect。",
 	"settings.harness.perplexityConnectDone": "已连接。你可以关闭此终端。",
 	"settings.harness.perplexityConnectUnconfirmed": "无法确认连接。请查看下方的终端输出。",
+	"chat.request.sendSkipsQuestion": "发送消息将跳过此问题。",
 	"chat.request.waiting": "智能体正在等待你的决定。{{request}}",
 	"chat.input.queued": "已排队",
 	"chat.plan.earlier": "之前的计划",
