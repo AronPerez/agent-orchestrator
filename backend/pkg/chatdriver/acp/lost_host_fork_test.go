@@ -387,6 +387,71 @@ func TestAnAgentNotProvenGoneBlocksTheRemovalOfItsAccount(t *testing.T) {
 	}
 }
 
+// Removing an account deletes its folder, so an agent that outlived its host is
+// ended first, though its session may read exited already.
+func TestRemovingAnAccountEndsAnAgentThatOutlivesItsHost(t *testing.T) {
+	for name, whileRunning := range map[string]bool{"the service runs": true, "the service was stopped": false} {
+		t.Run(name, func(t *testing.T) {
+			s := newTaskWhoseAgentOutlivesItsHost(t)
+			if !whileRunning {
+				s.svc.StopAll(t.Context())
+			}
+			agent := s.killHost()
+			if whileRunning {
+				eventually(t, "the session never read exited", func() bool { return s.record().Activity.State == domain.ActivityExited })
+			} else {
+				s.startAgain()
+			}
+			mark := s.mark(resumeMarks)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(mark), 0o700), os.WriteFile(mark, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			s.manager.SetAgentAccounts(oneAccount{})
+			if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); err != nil {
+				t.Fatalf("the first removal was refused: %v", err)
+			}
+			if _, err := os.Stat(mark); !whileRunning && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the agent would start again by itself: %v", err)
+			}
+			if !errors.Is(syscall.Kill(-agent, 0), syscall.ESRCH) {
+				t.Fatal("the account would be removed while its agent runs")
+			}
+			if state := s.record().Activity.State; state != domain.ActivityExited {
+				t.Fatalf("the session reads %s, want exited", state)
+			}
+		})
+	}
+}
+
+// What the refusal advises is true: a restart of the computer frees the account.
+func TestAStoppedAgentNotProvenGoneKeepsItsAccountUntilAComputerRestart(t *testing.T) {
+	s := newTaskWhoseAgentOutlivesItsHost(t)
+	boot, _, _ := strings.Cut(s.hostProcesses().AgentStart, " ")
+	agent := s.killHost()
+	eventually(t, "the session never read exited", func() bool { return s.record().Activity.State == domain.ActivityExited })
+	// Without the agent's start nobody can tell whose process it is.
+	path := filepath.Join(s.hostFolder(), "host.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), s.hostProcesses().AgentStart, boot, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.manager.SetAgentAccounts(oneAccount{})
+	if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); !errors.Is(err, ports.ErrAgentAccountStopUnproven) {
+		t.Fatalf("ExitAgentsOnAccount = %v, want it refused for a stopped session", err)
+	}
+	if err := syscall.Kill(-agent, 0); err != nil {
+		t.Fatalf("a process nobody can tell apart was ended: %v", err)
+	}
+	s.killGroup(agent)
+	s.restartComputer()
+	if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); err != nil {
+		t.Fatalf("after a restart of the computer: %v", err)
+	}
+}
+
 // launch is a start of the service as the daemon does it, some time after now.
 func (s *startingTask) launch(later time.Duration) {
 	s.t.Helper()

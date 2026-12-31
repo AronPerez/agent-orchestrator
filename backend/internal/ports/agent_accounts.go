@@ -20,6 +20,7 @@ var (
 	ErrAgentAccountChanged          = errors.New("the session's account changed since this turn")
 	ErrAgentAccountUnshared         = errors.New("the account's folder cannot link to this computer's history")
 	ErrAgentAccountInUse            = errors.New("an agent that uses the account could not be stopped")
+	ErrAgentAccountStopUnproven     = errors.New("every agent in the way belongs to a session that reads stopped")
 	ErrAgentAccountDefaultUnusable  = errors.New("the default account is signed out or now holds another login")
 	ErrAgentAccountColorInvalid     = errors.New("the account color is not in the palette")
 	ErrAgentAccountColorTaken       = errors.New("another account of the provider already uses that color")
