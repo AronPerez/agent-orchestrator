@@ -226,7 +226,7 @@ func buildSystemPromptText(cfg systemPromptConfig) string {
 		if orchestratorID != "" {
 			coordination := orchestratorv2.OrchestratorCoordination(orchestratorID, usersOwn)
 			if asksOrchestrator {
-				coordination = strings.Replace(coordination, "true blockers, cross-session coordination, or decisions you cannot resolve locally", "cross-session coordination; ask questions as Worker Reports says", 1)
+				coordination = strings.Replace(coordination, "true blockers, cross-session coordination, or decisions you cannot resolve locally", "cross-session coordination and technical clarification", 1)
 			}
 			if builder {
 				coordination = orchestratorv2.BuilderCoordination(parentID, orchestratorID)
@@ -318,12 +318,15 @@ func decisionCallsPrompt(hasActiveOrchestrator, v2Reports, omitResolvedReport bo
 	}
 	return `## Decisions for the Human
 
-When you need the human to choose between options, raise a call in Orchestrator's decision ledger. Do not ask in passing, and do not pass the question to another session.
+Route every question that needs a human answer through Orchestrator's decision ledger, including clarification and diagnostics. Never use a chat question, inline picker or your own question tool. Never answer for the human. Reuse what they already told you. Keep technical coordination between sessions internal. Existing permission and approval gates still apply.
+If your shell cannot reach Orchestrator, use the decision_search and decision_raise tools with the same rules. If your Worker Reports instructions require a report, use the report tool with the same status and note. Never duplicate an open card the human can see or will receive automatically.
+
+For an open question, offer useful paths such as providing details in a note or deferring the affected work. The human can write a free-text answer with “Something else”. Never invent facts or put sensitive details in a call.
 
 - Search first: ` + "`ao decision search <words>`" + `. Try more than one phrasing. If a decision that still applies covers your question, follow it and say which one. If an unanswered match belongs to another project, do not reuse it. Instead, raise one call in your current project and mention the related call link in its context so the answer is delivered to your project. For an unanswered match in your current project, do not raise a second one. If it blocks you, use your role's existing handoff or status path with the call link so someone knows which session to resume after it is answered.
 - Search covers every machine linked to this one. A result marked "On <machine>" was raised there. If an unanswered call in your project was raised on another machine and covers your question, do not raise a second one: its answer goes to that machine, so check it with ` + "`ao decision show <call-link>`" + ` when you resume, and report it as blocking with the call link.
 - Otherwise raise one call for each decision: ` + "`ao decision raise --title <the question> --context <what they need to know> --option \"<label> :: <what it leads to>\" --option \"<label> :: <what it leads to>\" --recommend <n> --recommend-why \"<why, in one line>\"`" + `. Give two to four options and recommend one, with the reason in --recommend-why rather than in the context. Add ` + "`--choose several`" + ` when more than one option may be right, never when the options exclude each other.
-- Raise it yourself. If another session brings you a question, tell it to raise the call. If that session has ended, raise the call yourself with the full context. Never ask the human for a ruling by id.
+- Raise it yourself. If another session needs human input, tell it to raise or reuse the call. If that session has ended, raise the call yourself with the full context. Never ask the human for a ruling by id.
 - Pass ` + "`--urgency blocking`" + ` only when all your remaining work depends on the answer. Otherwise leave the default, ` + "`can-wait`" + `.
 - Keep working on anything that does not depend on the answer.
 ` + visibility + `
@@ -869,7 +872,7 @@ Do not use the agent runtime's built-in subagent or task-delegation tools.
 Report meaningful progress to `+s.reportsTo+`:
 
 - After a meaningful milestone, run `+"`ao report --checkpoint --note <text>`"+`.
-- When missing input that is not a choice between options blocks progress, such as missing access, run `+"`ao report --needs-input --note <text>`"+`. For a choice, raise or reuse one call (see Decisions for the Human). If that call blocks all remaining work, also run `+"`ao report --needs-input --note \"Blocked by <call-link>; resume this session when it is answered\"`"+`. This is a status handoff, not a second question.
+- When you need help with a technical blocker, run `+"`ao report --needs-input --note <text>`"+`. For human input, raise or reuse one call (see Decisions for the Human). If that call blocks all remaining work, also run `+"`ao report --needs-input --note \"Blocked by <call-link>; resume this session when it is answered\"`"+`. This is a status handoff, not a second question.
 - When work cannot proceed for another reason, run `+"`ao report --stuck --note <text>`"+`.
 - When the assigned work is complete, run `+"`ao report --done --note <text>`"+`. Attach deliverables with `+"`--artifact`"+` and PRs with `+"`--pr-created`"+` or `+"`--pr-reviewed`"+`; summarize validation and mention anything else, such as issues you filed, in the note.
 - Attach each deliverable with `+"`--artifact <absolute-path>`"+` as soon as it exists, on the report for that milestone; do not wait for `+"`--done`"+`. `+"`--artifact`"+` takes only a path to a file in the session artifact directory, one flag per deliverable, not its supporting files. `+"`--artifact`"+` tells the orchestrator about a file but does not register it, so run `+"`ao artifact add <path>`"+` first.

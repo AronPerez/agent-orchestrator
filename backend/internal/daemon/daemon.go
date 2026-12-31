@@ -1307,7 +1307,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	needsYou.SetConnectorRequests(connectorSvc.OpenProposals)
 	chatSvc.SetOrchestratorUserMessage(joinUserMessageNotes(wakeOutcomes.UserMessage, botMentions.UserMessage, needsYou.UserMessage))
 	workerQuestions := orchestratorevent.NewWorkerQuestions(orchestratorevent.WorkerQuestionDeps{
-		Store: store, NeedsYou: needsYou, Report: reportSvc.FileForSubagent, Notify: notificationWriter.Notify, AskReport: chatSvc.AskReport, Poke: healthLoop.Poke,
+		Store: store, NeedsYou: needsYou, Report: reportSvc.FileForSubagent, Notify: notificationWriter.Notify, Poke: healthLoop.Poke,
 	})
 	notificationWriter.SetQuestionHeld(workerQuestions.Held)
 	healthLoop.AddAnyModeTickHook(workerQuestions)

@@ -97,6 +97,81 @@ func TestALostReviewersTurnEndsOnceAFailedCloseIsRetried(t *testing.T) {
 	}
 }
 
+func TestALostReviewersFirstCloseIsRetried(t *testing.T) {
+	for _, proof := range []string{"stop", "disconnect"} {
+		t.Run(proof, func(t *testing.T) {
+			r := newLostReviewer(t)
+			r.svc.SetReviewerLookInterval(time.Millisecond)
+			r.failedCommits.Store(3)
+			var probes atomic.Int32
+			r.svc.SetLostAgentCheck(func(domain.SessionID) bool {
+				return probes.Add(1) == 1 && proof == "disconnect"
+			})
+			r.drop()
+			r.svc.WaitForLostAgentChecks()
+			var wantStops int32
+			if proof == "stop" {
+				r.svc.StopReviewerLooks()
+				probes.Store(0)
+				wantStops = 1
+				r.stopErr = errOnlyHostExited
+				if err := r.svc.StopForOwner(t.Context(), r.owner()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			r.await(domain.TurnStateFailed)
+			r.svc.WaitForReviewerLooks()
+			if probes.Load() != 1 || r.stops.Load() != wantStops {
+				t.Fatalf("got %d probes and %d stops, want 1 probe and %d stops", probes.Load(), r.stops.Load(), wantStops)
+			}
+			if got := strings.Count(r.log.String(), "level=ERROR"); got != 1 {
+				t.Fatalf("logged %d errors, want one for all failed closes; log:\n%s", got, r.log)
+			}
+		})
+	}
+}
+
+func TestRepeatedStopKeepsProofForTheSameReviewer(t *testing.T) {
+	r := newLostReviewer(t)
+	r.svc.SetReviewerLookInterval(50 * time.Millisecond)
+	r.svc.SetLostAgentCheck(func(domain.SessionID) bool { return false })
+	r.drop()
+	r.svc.WaitForLostAgentChecks()
+	r.svc.StopReviewerLooks()
+
+	r.failedCommits.Store(1)
+	for _, stopErr := range []error{errOnlyHostExited, context.DeadlineExceeded} {
+		r.stopErr = stopErr
+		if err := r.svc.StopForOwner(t.Context(), r.owner()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.await(domain.TurnStateFailed)
+	r.svc.WaitForReviewerLooks()
+}
+
+func TestLostReviewerProofRequiresANonemptyOwner(t *testing.T) {
+	r := newUnprovenReviewer(t)
+	r.svc.StopReviewerLooks()
+	older := r.generation()
+	r.failRestore()
+
+	for _, generation := range []string{older, ""} {
+		done, err := r.svc.LookForReviewer(r.owner(), generation, true)
+		if done || err != nil {
+			t.Fatalf("look with prior generation %q: done=%v err=%v, want to wait for proof", generation, done, err)
+		}
+		r.await(domain.TurnStateRunning)
+	}
+
+	r.proven.Store(true)
+	if done, err := r.svc.LookForReviewer(r.owner(), older, true); !done || err != nil {
+		t.Fatalf("look after fresh proof: done=%v err=%v", done, err)
+	}
+	r.await(domain.TurnStateFailed)
+}
+
 func TestTheServiceStopsLookingForALostReviewer(t *testing.T) {
 	const running, failed = domain.TurnStateRunning, domain.TurnStateFailed
 	for name, tc := range map[string]struct {
@@ -172,7 +247,7 @@ func TestALookForAReviewerLeavesANewerOneAlone(t *testing.T) {
 
 	for _, proven := range []bool{false, true} {
 		r.proven.Store(proven)
-		done, err := r.svc.LookForReviewer(r.owner(), older)
+		done, err := r.svc.LookForReviewer(r.owner(), older, proven)
 		if !done || err != nil {
 			t.Fatalf("the look for the older reviewer, host gone %v: done=%v err=%v, want it to end", proven, done, err)
 		}
@@ -245,7 +320,7 @@ func TestTheServiceLooksForAReviewerThatWasNotRestored(t *testing.T) {
 			r.awaitNoLooks()
 
 			r.proven.Store(true)
-			if done, err := r.svc.LookForReviewer(r.owner(), ""); !done || err != nil {
+			if done, err := r.svc.LookForReviewer(r.owner(), "", true); !done || err != nil {
 				t.Fatalf("the look for the lost reviewer: done=%v err=%v, want it to end", done, err)
 			}
 			r.await(failed, running)
@@ -302,7 +377,7 @@ func TestTheServiceStopsLookingOnceTheChatIsGone(t *testing.T) {
 
 			r.awaitNoLooks()
 
-			if done, err := r.svc.LookForReviewer(r.owner(), generation); !done || err != nil {
+			if done, err := r.svc.LookForReviewer(r.owner(), generation, false); !done || err != nil {
 				t.Fatalf("a look without a chat: done=%v err=%v, want it to end", done, err)
 			}
 		})
