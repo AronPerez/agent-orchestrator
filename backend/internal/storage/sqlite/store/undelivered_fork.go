@@ -28,10 +28,10 @@ func (s *Store) settleMarkingUndelivered(ctx context.Context, q *gen.Queries, se
 	if err != nil {
 		return errors.Errorf("list waiting turns of %s: %w", session, err)
 	}
-	if err := settle(); err != nil {
+	undelivered, err := settleReturningUntried(ctx, q, session, settle)
+	if err != nil {
 		return err
 	}
-	undelivered := false
 	for _, turnID := range waiting {
 		closed, err := q.MarkClosedTurnNeverDelivered(ctx, gen.MarkClosedTurnNeverDeliveredParams{
 			ErrorMessage: domain.TurnErrorNeverDelivered, ID: turnID,

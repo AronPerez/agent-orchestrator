@@ -101,6 +101,7 @@ type Store interface {
 	SettleTurnWithFailureCode(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, failureCode domain.ConversationFailureCode, usageLimitResetsAt time.Time, now time.Time) error
 	SettleTurnByID(ctx context.Context, turnID string, state domain.TurnState, errMessage string, now time.Time) error
 	FailUnsentTurn(ctx context.Context, turnID, errMessage string, now time.Time) error
+	FailUnsentTurns(ctx context.Context, turnIDs []string, errMessage string, now time.Time) error
 	SettleOrphanedTurns(ctx context.Context, session domain.SessionID, resumedConversationID string, now time.Time) error
 	SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error
 	CleanupOwnedControllerWork(ctx context.Context, session domain.SessionID, conversationID, generation string, keepHeldQueue bool, now time.Time) (bool, error)
@@ -152,7 +153,8 @@ type Store interface {
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
-	ReturnNotesOfTurns(ctx context.Context, turnIDs []string) error
+	ReturnUnsentTurns(ctx context.Context, turnIDs []string, now time.Time) error
+	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
 	QueuedEditDelivery(ctx context.Context, conversationID, clientMessageID string) (string, bool, error)
@@ -2657,11 +2659,11 @@ func (c *Controller) neverSent(turn domain.ConversationTurn, err error) bool {
 	return turn.State == domain.TurnStateFailed && sendNeverArrived(c.conv, err)
 }
 
-// returnNotes has the one-time notes in queued messages that failed before the
-// agent got them go out with the person's next message.
-func (c *Controller) returnNotes(ctx context.Context, turnIDs ...string) {
-	if err := c.store.ReturnNotesOfTurns(context.WithoutCancel(ctx), turnIDs); err != nil {
-		c.log.Error("failed to return the notes of undelivered messages", "session", c.sessionID, "error", err)
+// returnUnsent has the one-time notes and worker reports in queued messages that
+// failed before the agent got them go out with the next message.
+func (c *Controller) returnUnsent(ctx context.Context, turnIDs ...string) {
+	if err := c.store.ReturnUnsentTurns(context.WithoutCancel(ctx), turnIDs, c.now()); err != nil {
+		c.log.Error("failed to return what undelivered messages carried", "session", c.sessionID, "error", err)
 	}
 }
 
@@ -3334,7 +3336,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 				queuedBatchIDs(batch), err.Error(), c.now(), false); failErr != nil {
 				return errors.Join(err, failErr)
 			}
-			c.returnNotes(ctx, queuedBatchIDs(batch)...)
+			c.returnUnsent(ctx, queuedBatchIDs(batch)...)
 			return err
 		}
 	}
@@ -3342,7 +3344,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
 	if err != nil {
 		if c.neverSent(turn, err) {
-			c.returnNotes(ctx, queuedBatchIDs(batch)...)
+			c.returnUnsent(ctx, queuedBatchIDs(batch)...)
 			if c.reviewID != "" {
 				if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
 					c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
