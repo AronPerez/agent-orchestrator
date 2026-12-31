@@ -31,8 +31,17 @@ func newHungReviewer(t *testing.T) *hungReviewer {
 	r.reviewedChat = newRequestedReview(t, func(h *hostedChat) {
 		connect := h.connect
 		h.connect = func(ctx context.Context, cfg persistenthost.Config) (*persistenthost.Transport, error) {
+			reviewer := cfg.SessionID == "review-"+testReview
+			if reviewer { // its agent outlives a killed host
+				prepare := cfg.Prepare
+				cfg.Prepare = func(ctx context.Context) (persistenthost.PreparedProvider, error) {
+					provider, err := prepare(ctx)
+					provider.Argv = append([]string{"/bin/sh", "-c", `trap '' HUP; "$0" "$@"; exec sleep 600`}, provider.Argv...)
+					return provider, err
+				}
+			}
 			transport, err := connect(ctx, cfg)
-			if err == nil && cfg.SessionID == "review-"+testReview {
+			if err == nil && reviewer {
 				r.disconnect = func() { _ = transport.Stdin.Close() }
 			}
 			return transport, err
@@ -40,6 +49,7 @@ func newHungReviewer(t *testing.T) *hungReviewer {
 		h.stopHost = func(ctx context.Context, id domain.SessionID) error {
 			return persistenthost.Shutdown(ctx, h.folder, string(id))
 		}
+		h.killedWithAgent = func(id domain.SessionID) bool { return persistenthost.KilledWithAgent(h.folder, string(id)) }
 	})
 	record := r.hostRecord()
 	r.host, r.agent = record.pid("pid"), record.pid("providerPid")
@@ -134,6 +144,54 @@ func TestAServiceStartFindsTheReviewerOfAnEndedWorker(t *testing.T) {
 			}
 			r.wantAlive()
 			r.expectReview("after the service start", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+		})
+	}
+}
+
+// A reviewer was archived while its host hung, and then its host was killed. A chat
+// whose host was killed is refused another agent until the computer restarts.
+func TestAServiceStartFindsAnArchivedReviewerThatWasKilled(t *testing.T) {
+	for name, tc := range map[string]struct {
+		agentToo bool
+		turn     domain.TurnState
+		tool     domain.ActivityStatus
+	}{
+		"together with its agent": {agentToo: true, turn: domain.TurnStateFailed, tool: domain.ActivityStatusFailed},
+		"without its agent":       {turn: domain.TurnStateRunning, tool: domain.ActivityStatusRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newHungReviewer(t)
+			r.disconnect()
+			eventually(t, "the service kept the connection", func() bool { return !r.svc.HasLiveControllerForOwner(r.owner()) })
+			if err := r.engine().ArchiveReviewer(t.Context(), r.session); err != nil {
+				t.Fatal(err)
+			}
+			r.wantAlive()
+			r.expectReview("once archived", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			r.stop()
+			r.signal(r.host, syscall.SIGKILL)
+			if tc.agentToo {
+				r.signal(-r.agent, syscall.SIGKILL)
+			}
+			eventually(t, "a killed process still runs", func() bool {
+				return processalive.Exited(r.host) && processalive.Exited(r.agent) == tc.agentToo
+			})
+
+			r.start()
+			if err := r.engine().RecoverChatReviewers(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.svc.LookForReleasedReviewers(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			if processalive.Exited(r.agent) != tc.agentToo {
+				t.Fatal("the agent did not outlive its host, so this proves nothing")
+			}
+			r.expectReview("after the service start", tc.turn, "The change", tc.tool)
+			if r.hostGone(r.reviewer.session) {
+				t.Fatal("the chat may start another agent, so this is not a killed host")
+			}
 		})
 	}
 }

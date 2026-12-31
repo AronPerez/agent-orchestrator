@@ -53,7 +53,7 @@ func (s *Service) stopConnectedReviewer(ctx context.Context, owner domain.Conver
 func (s *Service) awaitLostReviewer(c *Controller) {
 	owner := c.owner()
 	host := providerHostID(StartConfig{Owner: owner})
-	if !s.awaitProviderHostGone(host) && s.undelivered.closing.Load() {
+	if !s.awaitProof(host, s.reviewerHostGone) && s.undelivered.closing.Load() {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lostAgentSettleLimit)
@@ -106,13 +106,18 @@ func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.Convers
 	return proven
 }
 
-// reviewerGone also takes the proof of the stop that returned stopErr. A killed
-// host blocks another agent until the computer restarts, but its own has ended.
+// reviewerGone also takes the proof of the stop that returned stopErr.
 func (s *Service) reviewerGone(host domain.SessionID, stopErr error) bool {
-	if s.providerHostGone != nil && s.providerHostGone(host) {
+	if s.reviewerHostGone(host) {
 		return true
 	}
 	return stopErr != nil && s.onlyHostExited != nil && s.onlyHostExited(stopErr)
+}
+
+// reviewerHostGone reports proof that nothing of a reviewer runs. A killed host
+// blocks another agent until the computer restarts, but its own has ended.
+func (s *Service) reviewerHostGone(host domain.SessionID) bool {
+	return (s.providerHostGone != nil && s.providerHostGone(host)) || (s.killedWithAgent != nil && s.killedWithAgent(host))
 }
 
 // reviewerChat returns a reviewer's conversation and the controller generation
