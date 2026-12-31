@@ -481,7 +481,7 @@ func (e *Engine) observeLastActivity(ctx stdctx.Context, reviews []domain.Review
 		var at time.Time
 		if review.InterfaceMode == domain.ReviewerInterfaceChat {
 			var err error
-			if at, err = e.store.ReviewPassLastActivity(ctx, review.ID, BatchMessageID(run.BatchID)); err != nil {
+			if at, run.WaitingForReviewer, err = e.store.ReviewPassProgress(ctx, review.ID, BatchMessageID(run.BatchID)); err != nil {
 				return err
 			}
 		} else {
