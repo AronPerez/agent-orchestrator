@@ -515,6 +515,103 @@ func TestAPassLostInARestartIsReviewedAgain(t *testing.T) {
 	}
 }
 
+// lostPass is a reviewer in the middle of its turn that was not restored, once
+// the startup check has ended its pass.
+func lostPass(t *testing.T) (*startingService, *failedRestore) {
+	t.Helper()
+	reviewed := newRequestedReview(t)
+	start := &startingService{projectWorker: projectWorker{reviewed}}
+	chat := failRestore(reviewed, start.options)
+	start.engine = chat.engine
+	start.startupCheck()
+	chat.expectRun("after the startup check", domain.ReviewRunFailed)
+	chat.expectReview("after the startup check", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+	return start, chat
+}
+
+// Cancelling still stops such a reviewer, on its own host, and its turn ends once
+// it is proven gone. The pass stays as the startup check left it.
+func TestACancelAfterTheStartupCheckStopsTheReviewer(t *testing.T) {
+	for host, tc := range map[string]struct {
+		prepare func(*failedRestore)
+		proven  bool
+	}{
+		"host answers again":   {prepare: func(c *failedRestore) { c.signal(syscall.SIGCONT) }, proven: true},
+		"host does not answer": {prepare: func(*failedRestore) {}},
+		"agent is already gone": {prepare: func(c *failedRestore) {
+			host := c.hostRecord()
+			agent := host.pid("providerPid")
+			host.kill()
+			_ = syscall.Kill(agent, syscall.SIGKILL)
+			eventually(c.t, "the reviewer's agent still runs", func() bool { return processalive.Exited(agent) })
+		}, proven: true},
+	} {
+		t.Run(host, func(t *testing.T) {
+			_, chat := lostPass(t)
+			state, command := domain.TurnStateRunning, domain.ActivityStatusRunning
+			want := []domain.SessionID{"review-" + testReview}
+			tc.prepare(chat)
+			if tc.proven {
+				state, command = domain.TurnStateFailed, domain.ActivityStatusFailed
+			}
+			result, err := chat.engine.Cancel(t.Context(), chat.session)
+			if err != nil || len(result.CancelledRuns) != 0 {
+				t.Fatalf("the cancel reports %+v, %v; want no pass", result.CancelledRuns, err)
+			}
+			if !slices.Equal(*chat.stopped, want) {
+				t.Fatalf("hosts told to stop = %q, want %q", *chat.stopped, want)
+			}
+			chat.expectReview("after the cancel", state, "The change", command)
+			chat.expectRun("after the cancel", domain.ReviewRunFailed)
+			if reason := chat.runs()[0].FailureReason; reason != domain.ReviewFailureDaemonRestarted {
+				t.Fatalf("the pass failed with %q", reason)
+			}
+			chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
+
+			if _, err := chat.engine.Cancel(t.Context(), chat.session); err != nil {
+				t.Fatal(err)
+			}
+			if !tc.proven {
+				// Its turn is still open, so the person can ask for the stop again.
+				want = append(want, want[0])
+			}
+			if !slices.Equal(*chat.stopped, want) {
+				t.Fatalf("hosts told to stop after another cancel = %q, want %q", *chat.stopped, want)
+			}
+			chat.expectReview("after another cancel", state, "The change", command)
+			chat.expectRun("after another cancel", domain.ReviewRunFailed)
+		})
+	}
+}
+
+// Automatic review takes the commit of such a pass again. Cancelling that new
+// pass ends it as cancelled, and the commit is then left alone.
+func TestASecondCancelKeepsAutomaticReviewOffTheCommit(t *testing.T) {
+	start, chat := lostPass(t)
+	chat.signal(syscall.SIGCONT)
+	if _, err := chat.engine.Cancel(t.Context(), chat.session); err != nil {
+		t.Fatal(err)
+	}
+	chat.reviewer.agent = t.TempDir()
+	if !start.reviewsAgain() {
+		t.Fatal("automatic review left the commit after the first cancel")
+	}
+	result, err := chat.engine.Cancel(t.Context(), chat.session)
+	if err != nil || len(result.CancelledRuns) != 1 {
+		t.Fatalf("the second cancel reports %+v, %v; want the new pass", result.CancelledRuns, err)
+	}
+	if start.reviewsAgain() {
+		t.Fatal("automatic review took the cancelled commit again")
+	}
+	states := map[domain.ReviewRunStatus]int{}
+	for _, run := range chat.runs() {
+		states[run.Status]++
+	}
+	if len(chat.runs()) != 2 || states[domain.ReviewRunFailed] != 1 || states[domain.ReviewRunCancelled] != 1 {
+		t.Fatalf("the passes are %v, want one failed and one cancelled", states)
+	}
+}
+
 // The recovery closes the turn of a reviewer whose agent is gone, and with it
 // the pass. A cancel that arrived before is not lost, and only interrupts the
 // agent that was started for it.
