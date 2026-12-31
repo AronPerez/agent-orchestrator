@@ -711,6 +711,290 @@ func TestHostUpdateRestoreKeepsConvertedDatabase(t *testing.T) {
 	}
 }
 
+func TestManagedUpdateSnapshotRetention(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	for _, scenario := range []string{"second ready", "second receipt fails", "second restored", "cleanup interrupted", "prior unresolved", "prior restore in progress"} {
+		t.Run(scenario, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dataDir := filepath.Join(root, "data")
+			if err := os.Mkdir(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(dataDir, "ao.db")
+			db := openRawDatabase(t, dbPath)
+			mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('before first')`)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Release() }()
+
+			newAttempt := func(name string) *HostUpdateStartup {
+				release := filepath.Join(root, "releases", name)
+				binary := releaseExecutable(release)
+				if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binary, []byte("fixture executable"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				stamp, err := statUpdateCopyFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &HostUpdateStartup{
+					release: release,
+					record:  hostUpdateRecord{DataDir: dataDir, Candidate: stamp},
+					state:   hostUpdateState{PID: os.Getpid()},
+				}
+			}
+			first := newAttempt("20261230000000-1")
+			if err := writeHostUpdateFile(filepath.Join(first.release, hostUpdateRecordName), first.record, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := first.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "prior unresolved":
+			case "prior restore in progress":
+				first.state.Converted = "fixture restore in progress"
+				if err := first.saveState(); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := first.ReadyToServe(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db = openRawDatabase(t, dbPath)
+			mustExec(t, db, `UPDATE fixture SET value = 'before second'`)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			untracked := filepath.Join(filepath.Dir(first.snapshotPath()), "ao-before-update-untracked.db")
+			if err := os.WriteFile(untracked, []byte("untracked"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			second := newAttempt("20261231000000-2")
+			second.record.PreviousPath, second.record.Previous = first.release, first.record.Candidate
+			if scenario == "second receipt fails" {
+				if err := os.Mkdir(second.statePath(), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err == nil {
+					t.Fatal("published a tracking receipt despite failing to save the attempt")
+				}
+				current, err := readUpdateCopyReceipt(filepath.Dir(first.snapshotPath()))
+				if err != nil || !current.identifies(first.state.Snapshot) {
+					t.Fatalf("first receipt was replaced: %v", err)
+				}
+				if err := first.verifySnapshot(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := second.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := first.verifySnapshot(t.Context()); err != nil {
+				t.Fatalf("previous snapshot unavailable before second readiness: %v", err)
+			}
+			switch scenario {
+			case "second restored":
+				db = openRawDatabase(t, dbPath)
+				mustExec(t, db, `UPDATE fixture SET value = 'after second'`)
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.RecordFailure(); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.restoreDatabase(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				if err := openRawDatabase(t, dbPath).QueryRow(`SELECT value FROM fixture`).Scan(&got); err != nil || got != "before second" {
+					t.Fatalf("restored wrong snapshot: %q, %v", got, err)
+				}
+			case "cleanup interrupted":
+				second.state.Ready = true
+				if err := second.saveState(); err != nil {
+					t.Fatal(err)
+				}
+				retry := &HostUpdateStartup{release: second.release, record: second.record}
+				if err := readHostUpdateFile(retry.statePath(), &retry.state); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := retry.pruneSupersededCopy(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			default:
+				if err := second.ReadyToServe(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = os.Lstat(first.snapshotPath())
+			if scenario == "second ready" || scenario == "cleanup interrupted" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("resolved previous snapshot was not removed: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("protected previous snapshot was removed: %v", err)
+			}
+			if err := second.verifySnapshot(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if content, err := os.ReadFile(untracked); err != nil || string(content) != "untracked" {
+				t.Fatalf("untracked snapshot changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestCompletedHostUpdatePermitsOrdinaryStartup(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(root, "releases", "20261231000000-1")
+	binary := releaseExecutable(release)
+	if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("changed executable"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := hostUpdateRecord{DataDir: filepath.Join(root, "previous-data"), Build: "prior build"}
+	if err := writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false); err != nil {
+		t.Fatal(err)
+	}
+	state := &HostUpdateStartup{release: release, state: hostUpdateState{Ready: true}}
+	if err := state.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if update, err := BeginHostUpdate(binary, root, nil); update != nil || err != nil {
+		t.Fatalf("completed attempt blocks ordinary startup: %v", err)
+	}
+	if _, err := loadHostUpdate(binary, root, false); err == nil {
+		t.Fatal("recovery accepted mismatched completed attempt")
+	}
+	state.state.Ready = false
+	if err := state.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BeginHostUpdate(binary, root, nil); err == nil {
+		t.Fatal("pending attempt accepted another data directory")
+	}
+}
+
+func TestHostUpdatePreviousProcessIdentity(t *testing.T) {
+	pid := os.Getpid()
+	start := hostUpdateProcessStart(pid)
+	if start.IsZero() {
+		t.Skip("current process birth time unavailable")
+	}
+	record := hostUpdateRecord{PreviousPID: pid, PreviousBorn: start}
+	if record.previousProcessExited() {
+		t.Fatal("verified live previous process was treated as exited")
+	}
+	record.PreviousBorn = start.Add(-time.Hour)
+	if !record.previousProcessExited() {
+		t.Fatal("reused PID blocked upgrade")
+	}
+}
+
+func TestHostUpdatePreWriterOnlyAllowsEmptyWAL(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ao.db")
+	if err := os.WriteFile(path, []byte("unchanged database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := &HostUpdateStartup{
+		record: hostUpdateRecord{DataDir: dir},
+		state:  hostUpdateState{BeforeWriter: true, Initial: initial},
+	}
+	write := func(wal string) {
+		t.Helper()
+		if err := os.WriteFile(path+"-wal", []byte(wal), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files, err := updateDatabaseFiles(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update.state.Failed = files
+	}
+	write("")
+	if !update.unchangedBeforeWriter() {
+		t.Fatal("an empty WAL prevented release-only recovery")
+	}
+	update.state.BeforeWriter = false
+	if update.unchangedBeforeWriter() {
+		t.Fatal("possible writer startup allowed release-only recovery")
+	}
+	update.state.BeforeWriter = true
+	write("nonempty WAL")
+	if update.unchangedBeforeWriter() {
+		t.Fatal("an unverified WAL allowed release-only recovery")
+	}
+}
+
+func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	dir := t.TempDir()
+	db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
+	mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original')`)
+	files, err := updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := updateCopyReceipt{
+		SourceDB: files[""], RetryBuild: "fixture build", RetryLedger: "no-ledger", RetryWAL: committedCopyWAL(files["-wal"]),
+	}
+	path, err := copyDatabase(t.Context(), db, databaseCopyPath(dir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trackPendingCopy(dir, path, source); err != nil {
+		t.Fatal(err)
+	}
+	if !reusablePendingCopy(t.Context(), dir, source) {
+		t.Fatal("matching retry could not reuse its snapshot")
+	}
+	mustExec(t, db, `UPDATE fixture SET value = 'changed'`)
+	files, err = updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.SourceDB, source.RetryWAL = files[""], committedCopyWAL(files["-wal"])
+	if reusablePendingCopy(t.Context(), dir, source) {
+		t.Fatal("changed database generation reused a stale snapshot")
+	}
+}
+
 func TestOpenCopiesExistingDatabasesWithPendingMigrations(t *testing.T) {
 	for name, version := range map[string]int64{"new database": 0, "current database": embeddedHead(t), "before artifacts": 180, "no versions yet": artifactVersionsByIDMigration(t) - 1} {
 		t.Run(name, func(t *testing.T) {

@@ -38,7 +38,7 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 		return result, err
 	}
 	defer func() { _ = guard.Release() }()
-	update, err := loadHostUpdate(executable, dataDir)
+	update, err := loadHostUpdate(executable, dataDir, false)
 	if err != nil || update == nil {
 		return result, errors.Join(errors.New("no verified host update record"), err)
 	}
@@ -82,15 +82,13 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	if update.state.Snapshot.Name == "" {
-		files, err := updateDatabaseFiles(update.record.DataDir)
-		if err != nil || len(update.state.Initial) == 0 || !maps.Equal(files, update.state.Initial) || !maps.Equal(files, update.state.Failed) {
-			return result, errors.Join(errors.New("no verified pre-update snapshot or unchanged database generation"), err)
-		}
+	if update.unchangedBeforeWriter() {
 		update.state.Restored = true
 		if err := update.saveState(); err != nil {
 			return result, err
 		}
+	} else if update.state.Snapshot.Name == "" {
+		return result, errors.New("no verified pre-update snapshot or unchanged database generation")
 	} else {
 		if err := update.verifySnapshot(ctx); err != nil {
 			return result, errors.Errorf("verify recovery snapshot at %s: %w", update.snapshotPath(), err)
@@ -105,6 +103,20 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 			update.snapshotPath(), update.state.Converted, previous, err)
 	}
 	return HostUpdateRecovery{PreviousExecutable: prior, ConvertedDatabase: update.state.Converted}, nil
+}
+
+func (s *HostUpdateStartup) unchangedBeforeWriter() bool {
+	if !s.state.BeforeWriter || s.state.Initial[""].Inode == 0 || s.state.Converted != "" {
+		return false
+	}
+	files, err := updateDatabaseFiles(s.record.DataDir)
+	if err != nil || !maps.Equal(files, s.state.Failed) {
+		return false
+	}
+	initial := s.state.Initial
+	// Read-only SQLite may leave shared memory and an empty WAL, which hold no committed data.
+	return files[""] == initial[""] && files["-journal"] == initial["-journal"] &&
+		(files["-wal"] == initial["-wal"] || initial["-wal"].Inode == 0 && files["-wal"].Size == 0)
 }
 
 func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {

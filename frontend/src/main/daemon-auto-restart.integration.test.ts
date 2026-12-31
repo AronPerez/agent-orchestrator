@@ -845,13 +845,14 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.lifecycleLog).toHaveBeenCalledWith("daemon_restart_decision", expect.objectContaining({ cause: "ungraceful_exit", decision: "restart" }));
 	});
 
-	it("reports a staged update recovery only once the prior host child is ready", async () => {
+	it.each(["installer", "login item"])("reports %s staged update recovery only once the prior host child is ready", async (source) => {
 		const host = "/owned/home/.ao/host";
 		const candidate = `${host}/releases/20260102000000-2/resources/daemon/ao`;
 		const previous = `${host}/releases/20260101000000-1/resources/daemon/ao`;
 		const converted = "/owned/data/backups/converted/ao.db";
+		const selected = `${host}/current/resources/daemon/ao`;
 		const h = setup("darwin", {
-			shell: true, command: `exec '${host}/current/resources/daemon/ao' daemon`, staged: candidate,
+			shell: true, command: source === "installer" ? `exec ${selected} daemon` : `exec '${selected}' daemon`, staged: candidate,
 			env: { AO_KEEP_DAEMON: "1" },
 		});
 		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));

@@ -13,6 +13,7 @@ import (
 
 	moderncsqlite "modernc.org/sqlite"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
@@ -52,12 +53,27 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 			if !update.state.Snapshot.SourceDB.sameFile(current) {
 				return errors.New("database identity changed since the host update snapshot")
 			}
-			return update.verifySnapshot(ctx)
+			if err := update.verifySnapshot(ctx); err != nil {
+				return err
+			}
+			return update.trackSnapshot()
 		}
 	}
 	var bytes int64
 	if err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
 		return errors.Errorf("read database size: %w", err)
+	}
+	if update != nil {
+		if err := update.checkSnapshotSpace(bytes); err != nil {
+			return err
+		}
+	}
+	var retry updateCopyReceipt
+	if update == nil && updateCopyIdentitySupported {
+		retry = pendingCopySource(ctx, db, dataDir)
+		if reusablePendingCopy(ctx, dataDir, retry) {
+			return nil
+		}
 	}
 	started := time.Now()
 	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir), recoverLegacyStage)
@@ -65,17 +81,12 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 		return errors.Errorf("could not save a copy of the database before updating it, so nothing was changed; "+
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
 	}
-	if err := recordUpdateCopy(dataDir, target); err != nil {
-		if update != nil {
-			return errors.Errorf("save host update snapshot receipt: %w", err)
-		}
-		slog.Warn("update database copy will be retained without expiry tracking", "err", err)
-	}
 	if update != nil {
-		update.state.Snapshot, err = readUpdateCopyReceipt(filepath.Dir(databaseCopyPath(dataDir)))
+		update.state.Snapshot, err = newUpdateCopyReceipt(dataDir, target)
 		if err != nil {
 			return err
 		}
+		update.state.Snapshot.Attempt = update.release
 		update.state.Ledger, err = migrationLedgerDigest(ctx, db)
 		if err != nil {
 			return err
@@ -83,8 +94,19 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 		if err := update.verifySnapshot(ctx); err != nil {
 			return err
 		}
+		previous, err := readUpdateCopyReceipt(filepath.Dir(target))
+		if err == nil {
+			update.state.Superseded = &previous
+		}
 		if err := update.saveState(); err != nil {
 			return errors.Errorf("bind host update snapshot to its startup attempt: %w", err)
+		}
+		if err := update.trackSnapshot(); err != nil {
+			return err
+		}
+	} else if updateCopyIdentitySupported {
+		if err := trackPendingCopy(dataDir, target, retry); err != nil {
+			slog.Warn("update database copy will be retained without expiry tracking", "err", err)
 		}
 	}
 	if update == nil || update.record.PreviousPath == "" {
@@ -92,6 +114,60 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 	}
 	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "duration", time.Since(started))
 	return nil
+}
+
+func pendingCopySource(ctx context.Context, db *sql.DB, dataDir string) updateCopyReceipt {
+	build := daemonmeta.BuildIdentity()
+	ledger, err := migrationLedgerDigest(ctx, db)
+	if err != nil || build == "" {
+		return updateCopyReceipt{}
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil || files["-journal"].Inode != 0 {
+		return updateCopyReceipt{}
+	}
+	return updateCopyReceipt{SourceDB: files[""], RetryBuild: build, RetryLedger: ledger, RetryWAL: committedCopyWAL(files["-wal"])}
+}
+
+func committedCopyWAL(wal updateCopyFile) updateCopyFile {
+	if wal.Size == 0 {
+		return updateCopyFile{}
+	}
+	return wal
+}
+
+func reusablePendingCopy(ctx context.Context, dataDir string, source updateCopyReceipt) bool {
+	if source.RetryBuild == "" || source.RetryLedger == "" {
+		return false
+	}
+	dir := filepath.Dir(databaseCopyPath(dataDir))
+	receipt, err := readUpdateCopyReceipt(dir)
+	if err != nil || receipt.Attempt != "" || receipt.RetryBuild != source.RetryBuild || receipt.RetryLedger != source.RetryLedger ||
+		receipt.SourceDB != source.SourceDB || receipt.RetryWAL != source.RetryWAL {
+		return false
+	}
+	path := filepath.Join(dir, receipt.Name)
+	stamp, err := quietUpdateCopyFile(path)
+	if err != nil || stamp != receipt.Copy {
+		return false
+	}
+	ledger, err := snapshotLedger(ctx, path)
+	return err == nil && ledger == source.RetryLedger
+}
+
+func trackPendingCopy(dataDir, path string, source updateCopyReceipt) error {
+	receipt, err := newUpdateCopyReceipt(dataDir, path)
+	if err != nil {
+		return err
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err == nil && files["-journal"].Inode == 0 && receipt.SourceDB == source.SourceDB &&
+		files[""] == source.SourceDB && committedCopyWAL(files["-wal"]) == source.RetryWAL {
+		receipt.RetryBuild = source.RetryBuild
+		receipt.RetryLedger = source.RetryLedger
+		receipt.RetryWAL = source.RetryWAL
+	}
+	return writeUpdateCopyReceipt(filepath.Dir(path), receipt)
 }
 
 func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {

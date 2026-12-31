@@ -2,7 +2,7 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/setup-self-hosted.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/ao-installer-test.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/pkg/resources/daemon" "$tmp/pkg/resources/acp-runtime/node/bin" \
 	"$tmp/pkg/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist"
@@ -19,7 +19,15 @@ printf '%s\n' '#!/bin/sh' '[ "${TEST_GLIBC:-2.35}" = none ] && exit 1' 'echo "gl
 chmod +x "$tmp/bin/getconf"
 printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'  host-update)' \
+	'    if [ "${TEST_AO_UNVERIFIED_CAPABILITY:-}" = 1 ]; then exit 126; fi' \
+	'    if [ "${TEST_AO_LEGACY_CANDIDATE:-}" = 1 ]; then' \
+	'      if [ "${3:-}" = --help ]; then printf "%s\n" "Usage:" "  ao [command]"; exit 0; fi' \
+	'      printf "%s\n" '\''unknown command "host-update"'\'' >&2' \
+	'      exit 1' \
+	'    fi' \
+	'    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf "%s\n" "  --staged"; fi' \
 	'    if [ "$2" = restore ]; then' \
+	'      [ "${TEST_AO_RESTORE_REFUSE:-}" != 1 ] || exit 1' \
 	'      [ "$3" = --installer ] && [ -n "${TEST_AO_RESTORE_TARGET:-}" ] || exit 1' \
 	'      release="$(readlink "$TEST_AO_HOST_ROOT/current")" || exit 1' \
 	'      [ "$0" = "$release/resources/daemon/ao" ] && [ "$release" != "$TEST_AO_RESTORE_TARGET" ] || exit 1' \
@@ -467,6 +475,7 @@ SH
 #!/bin/sh
 case "$1" in
   host-update)
+    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf '%s\n' '  --staged'; fi
     if [ "$2" = restore ]; then
       [ "$3" = --installer ] && [ ! -f "$TEST_DAEMON_ALIVE" ] && [ -n "$TEST_PRIOR_RELEASE" ] || exit 1
       ln -sfn "$TEST_PRIOR_RELEASE" "$AO_HOST_INSTALL_DIR/current" || exit 1
@@ -878,7 +887,7 @@ PY
 		[[ -x "$prior/resources/daemon/ao" ]]
 		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
 		;;
-	failed-mac-bootstrap|failed-mac-readiness)
+	failed-mac-bootstrap|failed-mac-readiness|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability)
 		rm "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' \
@@ -894,6 +903,9 @@ PY
 		good="$(readlink "$tmp/host/current")"
 		fail_once=""
 		restore_target=""
+		legacy_candidate=0
+		refuse_restore=0
+		unverified_capability=0
 		args=(--bundle "$bundle")
 		plist="$tmp/home/Library/LaunchAgents/dev.aoagents.self-hosted.plist"
 		if [[ "$1" == failed-mac-bootstrap ]]; then
@@ -904,20 +916,36 @@ PY
 			chmod +x "$tmp/bin/sleep"
 			args+=(--upgrade)
 			restore_target="$good"
+			if [[ "$1" == legacy-mac-readiness ]]; then legacy_candidate=1; fi
+			if [[ "$1" == refused-mac-restore ]]; then refuse_restore=1; fi
+			if [[ "$1" == unverified-mac-capability ]]; then unverified_capability=1; fi
 			python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"] = {"CUSTOM": "1"}; plistlib.dump(d, open(sys.argv[1], "wb"))' "$plist"
 		fi
+		mkdir -p "$tmp/home/.ao/data"
+		printf '%s\n' 'original database fixture' > "$tmp/home/.ao/data/ao.db"
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
 			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_RESTORE_TARGET="$restore_target" \
+			TEST_AO_LEGACY_CANDIDATE="$legacy_candidate" TEST_AO_RESTORE_REFUSE="$refuse_restore" \
+			TEST_AO_UNVERIFIED_CAPABILITY="$unverified_capability" \
 			TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" TEST_LAUNCHCTL_FAIL_ONCE="$fail_once" \
 			/bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
-		if [[ "$1" == failed-mac-readiness ]]; then
+		if [[ "$1" != failed-mac-bootstrap ]]; then
 			grep -q CUSTOM "$plist" || { printf '%s\n' 'Mac upgrade replaced the installed LaunchAgent' >&2; exit 1; }
 		fi
 		[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
-		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'failed Mac upgrade left the new release active' >&2; exit 1; }
-		[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not restart the previous agent' >&2; exit 1; }
-		[[ "$(grep -c '^bootout$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not unload the failed agent' >&2; exit 1; }
+		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
+		if [[ "$1" == unverified-mac-capability ]]; then
+			[[ "$(readlink "$tmp/host/current")" == "$good" && ! -e "$tmp/upgrade-launch.log" ]]
+		elif [[ "$1" == refused-mac-restore ]]; then
+			[[ "$(readlink "$tmp/host/current")" != "$good" ]]
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]
+		else
+			[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'failed Mac upgrade left the new release active' >&2; exit 1; }
+			[[ -f "$tmp/upgrade-launch.log" ]] || { cat "$tmp/out" >&2; exit 1; }
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not restart the previous agent' >&2; exit 1; }
+			[[ "$(grep -c '^bootout$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not unload the failed agent' >&2; exit 1; }
+		fi
 		;;
 	slow-mac-readiness)
 		rm "$tmp/bin/uname" "$tmp/bin/sleep"

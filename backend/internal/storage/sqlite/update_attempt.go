@@ -7,18 +7,21 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+	"github.com/aoagents/agent-orchestrator/backend/internal/procmem"
 )
 
 const (
@@ -35,14 +38,17 @@ type hostUpdateRecord struct {
 	PreviousPath string         `json:"previous_path,omitempty"`
 	Previous     updateCopyFile `json:"previous,omitempty"`
 	PreviousPID  int            `json:"previous_pid,omitempty"`
+	PreviousBorn time.Time      `json:"previous_started_at,omitempty"`
 	Desktop      bool           `json:"desktop,omitempty"`
 }
 
 type hostUpdateState struct {
 	PID           int                       `json:"pid"`
 	Snapshot      updateCopyReceipt         `json:"snapshot"`
+	Superseded    *updateCopyReceipt        `json:"superseded,omitempty"`
 	Ledger        string                    `json:"source_ledger,omitempty"`
 	Initial       map[string]updateCopyFile `json:"initial,omitempty"`
+	BeforeWriter  bool                      `json:"before_writer,omitempty"`
 	Failed        map[string]updateCopyFile `json:"failed,omitempty"`
 	Ready         bool                      `json:"ready,omitempty"`
 	Converted     string                    `json:"converted,omitempty"`
@@ -147,6 +153,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 		}
 		record.PreviousPath = filepath.Dir(filepath.Dir(filepath.Dir(previous)))
 		record.PreviousPID = previousPID
+		record.PreviousBorn = hostUpdateProcessStart(previousPID)
 		record.Previous, err = statUpdateCopyFile(previous)
 		if err != nil {
 			return err
@@ -155,7 +162,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 	return writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false)
 }
 
-func loadHostUpdate(executable, dataDir string) (*HostUpdateStartup, error) {
+func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStartup, error) {
 	if !updateCopyIdentitySupported {
 		return nil, nil
 	}
@@ -170,30 +177,67 @@ func loadHostUpdate(executable, dataDir string) (*HostUpdateStartup, error) {
 		}
 		return nil, err
 	}
-	data, err := filepath.EvalSymlinks(dataDir)
-	if err != nil {
-		return nil, err
-	}
-	if update.record.DataDir != data {
-		return nil, errors.New("host update belongs to a different data directory")
-	}
-	candidate, err := statUpdateCopyFile(releaseExecutable(release))
-	if err != nil {
-		return nil, err
-	}
-	if candidate != update.record.Candidate || update.record.Build == "" || update.record.Build != daemonmeta.BuildIdentity() {
-		return nil, errors.New("host update candidate executable changed")
-	}
 	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := update.matchesStartup(dataDir); err != nil {
+		if starting && update.state.Ready {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return update, nil
 }
 
+func (s *HostUpdateStartup) matchesStartup(dataDir string) error {
+	data, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return err
+	}
+	if s.record.DataDir != data {
+		return errors.New("host update belongs to a different data directory")
+	}
+	candidate, err := statUpdateCopyFile(releaseExecutable(s.release))
+	if err != nil {
+		return err
+	}
+	if candidate != s.record.Candidate || s.record.Build == "" || s.record.Build != daemonmeta.BuildIdentity() {
+		return errors.New("host update candidate executable changed")
+	}
+	return nil
+}
+
+func hostUpdateProcessStart(pid int) time.Time {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	identities, err := procmem.Identities(ctx)
+	if err != nil {
+		return time.Time{}
+	}
+	return identities[pid].StartedAt
+}
+
+func (r hostUpdateRecord) previousProcessExited() bool {
+	if r.PreviousPID == 0 || processalive.Exited(r.PreviousPID) {
+		return true
+	}
+	if r.PreviousBorn.IsZero() {
+		return false
+	}
+	current := hostUpdateProcessStart(r.PreviousPID)
+	return !current.IsZero() && !current.Equal(r.PreviousBorn)
+}
+
 func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostUpdateStartup, error) {
-	update, err := loadHostUpdate(executable, dataDir)
-	if err != nil || update == nil || update.state.Ready {
+	update, err := loadHostUpdate(executable, dataDir, true)
+	if err != nil || update == nil {
 		return nil, err
+	}
+	if update.state.Ready {
+		if lock != nil {
+			update.pruneReadySnapshot()
+		}
+		return nil, nil
 	}
 	if update.state.Converted != "" || update.state.Restored {
 		return nil, errors.New("host update recovery has already started")
@@ -205,7 +249,7 @@ func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostU
 	if err != nil || selected != update.release {
 		return nil, errors.Join(errors.New("host update is no longer the selected release"), err)
 	}
-	if update.state.PID == 0 && update.record.PreviousPID != 0 && !processalive.Exited(update.record.PreviousPID) {
+	if update.state.PID == 0 && !update.record.previousProcessExited() {
 		return nil, errors.New("could not verify the prior host process exited")
 	}
 	if update.state.PID != 0 && !processalive.Exited(update.state.PID) {
@@ -217,6 +261,7 @@ func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostU
 			return nil, err
 		}
 		update.state.Initial = files
+		update.state.BeforeWriter = true
 	} else if len(update.state.Failed) != 0 {
 		files, err := updateDatabaseFiles(update.record.DataDir)
 		if err != nil || !maps.Equal(update.state.Failed, files) {
@@ -242,7 +287,17 @@ func (s *HostUpdateStartup) ReadyToServe() error {
 		return errors.New("host update startup no longer owns the update attempt")
 	}
 	s.state.Ready = true
-	return s.saveState()
+	if err := s.saveState(); err != nil {
+		return err
+	}
+	s.pruneReadySnapshot()
+	return nil
+}
+
+func (s *HostUpdateStartup) pruneReadySnapshot() {
+	if err := s.pruneSupersededCopy(); err != nil {
+		slog.Warn("could not prune the superseded update database copy", "err", err)
+	}
 }
 
 func (s *HostUpdateStartup) RecordFailure() error {
@@ -288,6 +343,14 @@ func (s *HostUpdateStartup) statePath() string {
 
 func (s *HostUpdateStartup) saveState() error {
 	return writeHostUpdateFile(s.statePath(), s.state, true)
+}
+
+func (s *HostUpdateStartup) beforeOpeningWriter() error {
+	if s == nil || !s.state.BeforeWriter {
+		return nil
+	}
+	s.state.BeforeWriter = false
+	return s.saveState()
 }
 
 func migrationLedgerDigest(ctx context.Context, db *sql.DB) (string, error) {

@@ -296,23 +296,41 @@ prune_old_releases() {
 }
 printf 'Installed Orchestrator host at %s\n' "$release"
 
+supports_host_update=false
 if "$upgrade"; then
-	prepare_update=(host-update prepare)
-	if [[ -n "$replace_running_app" ]]; then prepare_update+=(--staged); fi
-	"$release/resources/daemon/ao" "${prepare_update[@]}"
+	update_help_status=0
+	update_help="$("$release/resources/daemon/ao" host-update prepare --help 2>&1)" || update_help_status=$?
+	if [[ "$update_help_status" == 0 && "$update_help" == *"--staged"* ]]; then
+		supports_host_update=true
+		prepare_update=(host-update prepare)
+		if [[ -n "$replace_running_app" ]]; then prepare_update+=(--staged); fi
+		"$release/resources/daemon/ao" "${prepare_update[@]}"
+	elif [[ "$update_help_status" == 0 && "$update_help" == *"Usage:"* && "$update_help" == *"ao [command]"* ]] ||
+		[[ "$update_help_status" == 1 && "$update_help" == *'unknown command "host-update"'* ]]; then
+		printf '%s\n' 'This release does not support automatic database recovery.' >&2
+	else
+		printf '%s\n' 'Could not verify update recovery support. The current release remains selected.' >&2
+		exit 1
+	fi
 fi
 
 restore_failed_database() {
 	local restored
 	local args=(host-update restore --installer)
 	if [[ -n "${1:-}" ]]; then args+=(--pid "$1"); fi
-	restored="$("$release/resources/daemon/ao" "${args[@]}")" || return 1
+	if ! restored="$("$release/resources/daemon/ao" "${args[@]}")"; then
+		printf 'Recovery could not be verified. Inspect the selected release at %s/current and the database and backups in %s.\n' \
+			"$host_root" "${AO_DATA_DIR:-$HOME/.ao/data}" >&2
+		return 1
+	fi
 	printf '%s' "$restored" | python3 -c 'import json, sys; print(json.load(sys.stdin)["converted_database"])'
 }
 
 report_restored_database() {
 	if [[ -n "$1" ]]; then
 		printf 'Converted database retained at %s. Changes saved during the failed update are absent from the restored data.\n' "$1" >&2
+	else
+		printf '%s\n' 'The previous release was selected without replacing the database.' >&2
 	fi
 }
 
@@ -752,8 +770,13 @@ PY
 		fi
 		desktop_fallback_started=false
 		local converted
-		converted="$(restore_failed_database "$failed_pid")" || return 1
-		report_restored_database "$converted"
+		if "$supports_host_update"; then
+			converted="$(restore_failed_database "$failed_pid")" || return 1
+			report_restored_database "$converted"
+		else
+			select_desktop_release "$previous_target" || return 1
+			report_restored_database ""
+		fi
 		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
 		if launchctl enable "$gui/dev.aoagents.self-hosted" &&
 			launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
@@ -870,6 +893,16 @@ if ! "$ready"; then
 				restore_previous_launch_agent
 			fi
 		elif ! service_running && ! candidate_owns_startup_lock >/dev/null; then
+			if ! "$supports_host_update"; then
+				if [[ "$platform" == Linux ]]; then
+					restore_previous_service
+				else
+					restore_previous_launch_agent
+				fi
+				report_restored_database ""
+				printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
+				exit 1
+			fi
 			if [[ "$platform" == Linux ]]; then
 				systemctl --user stop ao-self-hosted.service || exit 1
 			else

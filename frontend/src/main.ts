@@ -3648,7 +3648,8 @@ async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<string | 
 	if (process.platform !== "darwin" || launch.source !== "configured" || daemonInstallHandoff) return;
 	const host = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
 	const selected = path.join(host, "current", "resources", "daemon", "ao");
-	if (launch.command !== `exec '${selected.replaceAll("'", "'\\''")}' daemon`) return;
+	const installerCommand = `exec ${selected.replace(/[\s"'\\`$&;|<>()*?\[\]{}!#~^,]/g, "\\$&")} daemon`;
+	if (launch.command !== installerCommand && launch.command !== `exec '${selected.replaceAll("'", "'\\''")}' daemon`) return;
 	try {
 		const executable = await realpath(selected);
 		const release = path.dirname(path.dirname(path.dirname(executable)));

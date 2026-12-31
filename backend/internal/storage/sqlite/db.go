@@ -197,6 +197,9 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 			return nil, err
 		}
 	}
+	if err := opts.hostUpdate.beforeOpeningWriter(); err != nil {
+		return nil, errors.Errorf("mark the host update database writer: %w", err)
+	}
 	dsn := databaseURI(dataDir) + pragmas
 
 	writeDB, err := sql.Open(opts.driver, dsn)
