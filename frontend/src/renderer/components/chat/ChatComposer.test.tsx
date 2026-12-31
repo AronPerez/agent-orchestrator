@@ -33,6 +33,8 @@ import {
 	markChatComposerDeliveryAccepted,
 	parkChatComposerDelivery,
 	prepareChatComposerDelivery,
+	heldPictureKey,
+	newChatDraftScope,
 	readChatSessionDraft,
 	writeChatComposerText,
 	writeChatAttachments,
@@ -3377,6 +3379,42 @@ describe("attachments", () => {
 			{ mimeType: "image/png", data: expect.any(String), name: "a.png" },
 			{ mimeType: "text/plain", data: btoa("hello"), name: "notes.txt" },
 		]);
+	});
+
+	it.each([
+		["Cloud", "Match PICTURE this", "Match this"],
+		["Cloud", "Match PICTURE", "Match"],
+		["Cloud", "PICTURE", ""],
+		["local", "Match PICTURE this", "Match .ao/attachments/attachment-1.png this"],
+	])("names a held picture in a %s task's brief only where the service gives it that name: %s", async (target, words, brief) => {
+		const scope = newChatDraftScope(`${target}-${words}`);
+		const composer = createRef<ChatComposerHandle>();
+		const { onSend, field } = renderComposer({
+			focusRef: composer, draftSessionId: scope.sessionId, draftSessionIncarnation: scope.incarnation, holdAttachments: true,
+			...(target === "Cloud" ? { cloudAttachments: { maxBytes: 25 * 1024 * 1024 } } : {}),
+		});
+		fireEvent.paste(field, { clipboardData: clipboardData([png("a.png")]) });
+		await screen.findByLabelText("Remove a.png");
+		// The place it had in a workspace that is gone.
+		const key = heldPictureKey(readChatSessionDraft(scope).composer.attachments[0]!.id);
+		act(() => composer.current!.setDraft(words.replace("PICTURE", key)));
+		await userEvent.click(field);
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+		expect(onSend.mock.calls[0]?.[0]).toBe(brief);
+		expect(onSend.mock.calls[0]?.[1]).toEqual([{ mimeType: "image/png", data: expect.any(String), name: "a.png" }]);
+	});
+
+	it.each([
+		["a follow-up chat", {}],
+		["New task", { draftSessionId: newChatDraftScope("pasted").sessionId, draftSessionIncarnation: newChatDraftScope("pasted").incarnation, holdAttachments: true }],
+	])("pastes a real file's path into %s as it is, and a held picture's name not at all", async (_box, props) => {
+		const { field } = renderComposer(props);
+		const real = "See .ao/attachments/attachment-3f2a.png and .ao/attachments/image-a1b2c3d4.png or .ao/attachments/image-2.png";
+		fireEvent.paste(field, { clipboardData: textClipboard(real) });
+		await waitFor(() => expect(composerWireText(field)).toBe(real));
+		fireEvent.paste(field, { clipboardData: textClipboard(`, then ${heldPictureKey(crypto.randomUUID())} this`) });
+		await waitFor(() => expect(composerWireText(field)).toBe(`${real}, then this`));
 	});
 
 	// A draft keeps its files when it moves to a chat that cannot take them (a

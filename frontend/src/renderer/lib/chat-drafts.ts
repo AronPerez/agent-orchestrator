@@ -2,6 +2,7 @@ import { isExcerptSnapshot, isFlowchartOnlySnapshot, type ChatExcerptSnapshot } 
 import type { ChatFileReference } from "../../shared/chat-file-reference";
 import type { ConversationContentSummary } from "../types/conversation";
 import type { ComposerMention } from "./cloud-mentions";
+import { splitInlineImagePaths } from "../components/chat/messageAttachments";
 import { isCloudAttachmentReference } from "./cloud-attachment-reference";
 
 /**
@@ -189,6 +190,8 @@ export interface ChatSessionDraft {
 		/** Changes whenever text or attachments change. Used for accepted-send CAS. */
 		revision: number;
 		text: string;
+		/** New task's `text` with its held pictures in place. Read it through `newTaskBoxText`: other writers change only `text`. */
+		pictured?: string;
 		attachments: ChatDraftAttachment[];
 		excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
@@ -1109,6 +1112,9 @@ function claimOrProveDraftScope(
 	);
 }
 
+/** The places of held pictures are extra: storage too full for them still takes the words. */
+const withoutPlaces = (draft: ChatSessionDraft): ChatSessionDraft => ({ ...draft, composer: { ...draft.composer, pictured: undefined } });
+
 function persistDraft(draft: ChatSessionDraft, storage: DraftStorage | undefined, leaseVerified = false): DraftWriteResult {
 	if (!draft.sessionId || !storage) return { ok: false, draft };
 	if (!leaseVerified && !claimOrProveDraftScope(draft, storage)) return { ok: false, draft };
@@ -1117,7 +1123,7 @@ function persistDraft(draft: ChatSessionDraft, storage: DraftStorage | undefined
 		else storage.removeItem(storageKey(draft.sessionId));
 		return { ok: true, draft };
 	} catch {
-		return { ok: false, draft };
+		return draft.composer.pictured ? persistDraft(withoutPlaces(draft), storage, true) : { ok: false, draft };
 	}
 }
 
@@ -1144,7 +1150,7 @@ function persistDraftProven(
 		}
 		return { ok: true, draft };
 	} catch {
-		return { ok: false, draft };
+		return draft.composer.pictured ? persistDraftProven(withoutPlaces(draft), storage) : { ok: false, draft };
 	}
 }
 
@@ -1734,6 +1740,22 @@ export function writeChatComposerResetContext(scope: ChatDraftScopeInput, resetC
 	return result;
 }
 
+/** Stands for a picture without a workspace path in New task's box. Only the box and its saved `pictured` may hold it. */
+export const heldPictureKey = (id: string) => `.ao/attachments/image-held-${id}.png`;
+
+/** Text without held pictures' names, for everything outside New task's box. */
+export const withoutHeldPictures = (text: string) => text.replace(/\.ao\/attachments\/image-held-[\w-]+?\.png ?/g, "");
+
+/** What New task's box shows: the saved text with its held pictures, or, if anything does not add up, without them. */
+export function newTaskBoxText({ text, pictured, attachments }: ChatSessionDraft["composer"]): string {
+	if (typeof pictured !== "string" || withoutHeldPictures(pictured) !== text) return text;
+	const held = attachments.filter(({ path }) => !path).map(({ id }) => heldPictureKey(id));
+	const parts = splitInlineImagePaths(pictured, (path) => held.includes(path));
+	const shown = parts.flatMap(({ path }) => path ?? []);
+	const words = parts.map((part) => part.text ?? "").join("");
+	return new Set(shown).size === shown.length && withoutHeldPictures(words) === words ? pictured : text;
+}
+
 export function writeChatComposerText(
 	scope: ChatDraftScopeInput,
 	text: string,
@@ -1745,7 +1767,9 @@ export function writeChatComposerText(
 	if (loaded.ok && expectedRevision !== undefined && loaded.draft.composer.revision !== expectedRevision) {
 		return { ok: true, draft: loaded.draft };
 	}
-	if (loaded.ok && loaded.draft.composer.text === text) {
+	const plain = isNewChatDraftScope(normalizeScope(scope)) ? withoutHeldPictures(text) : text;
+	const pictured = plain === text ? undefined : text;
+	if (loaded.ok && loaded.draft.composer.text === plain && loaded.draft.composer.pictured === pictured) {
 		return { ok: true, draft: loaded.draft };
 	}
 	const result = mutateDraft(
@@ -1755,7 +1779,8 @@ export function writeChatComposerText(
 			composer: {
 				...draft.composer,
 				revision: draft.composer.revision + 1,
-				text,
+				text: plain,
+				pictured,
 			},
 		}),
 		storage,
