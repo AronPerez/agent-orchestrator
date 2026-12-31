@@ -27,6 +27,8 @@ type wakingChat struct {
 	holds map[string]*wakeHold
 	// saved, when set, runs once a message is saved and before Send goes on.
 	saved func()
+	// changing, when set, runs just before a press changes the queue.
+	changing func()
 }
 
 type savedMessages struct {
@@ -40,6 +42,20 @@ func (s savedMessages) AppendUserMessage(ctx context.Context, conversationID str
 		s.w.saved()
 	}
 	return created, err
+}
+
+func (s savedMessages) CancelQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, harness domain.AgentHarness, by domain.QueueStop) error {
+	if s.w.changing != nil {
+		s.w.changing()
+	}
+	return s.Store.CancelQueuedTurns(ctx, conversationID, cutoff, now, harness, by)
+}
+
+func (s savedMessages) CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error {
+	if s.w.changing != nil {
+		s.w.changing()
+	}
+	return s.Store.CancelQueuedTurnByID(ctx, conversationID, turnID, now)
 }
 
 type wakeHold struct {
@@ -72,7 +88,9 @@ func newWakingChat(t *testing.T) *wakingChat {
 	var ids atomic.Int32
 	w.svc = chatsvc.New(chatsvc.Options{
 		Store: savedMessages{h.st, w}, Reader: fullSnapshotReader(h.st), Sessions: h.st,
-		Drivers:  fakeRegistry{driver: fakeDriver{conv: w.agent}},
+		Drivers: fakeRegistry{driver: fakeDriver{resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) {
+			return w.agent, nil
+		}}},
 		Activity: h.activity, Log: slog.New(slog.DiscardHandler), Now: h.now,
 		NewID: func() string { return fmt.Sprintf("waking-%d", ids.Add(1)) },
 	})
@@ -442,34 +460,91 @@ func TestAPlainlyStoppedChatStillRefusesDeleteAndStop(t *testing.T) {
 	}
 }
 
+// An agent that comes up while a press changes the queue waits for the change.
+func TestAnAgentThatStartsDuringADeleteOrAStopGetsWhatIsLeft(t *testing.T) {
+	for name, press := range map[string]func(*wakingChat, string) error{
+		"delete": func(w *wakingChat, turn string) error {
+			return w.svc.CancelQueuedTurn(context.Background(), testSession, turn)
+		},
+		"stop": (*wakingChat).press,
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWakingChat(t)
+			turn := w.send("first")
+			w.awaitHeld(beforeTheAgentStarts)
+			w.changing = func() {
+				w.release()
+				for range 30 { // Long enough for an agent that does not wait.
+					if len(w.agent.sentTexts()) != 0 {
+						return
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			if err := press(w, turn); err != nil {
+				t.Errorf("press: %v", err)
+			}
+			w.gets()
+		})
+	}
+}
+
+// sleepsAgain stops the agent and has the next message wake the chat with a new one.
+func (w *wakingChat) sleepsAgain() {
+	w.t.Helper()
+	ctx := context.Background()
+	if err := w.svc.Stop(ctx, testSession); err != nil {
+		w.t.Fatal(err)
+	}
+	record, _, err := w.st.GetSession(ctx, testSession)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	w.advance(time.Second)
+	at, turns := w.now(), w.agent.turnSeq
+	if asleep, err := w.st.SetSessionHibernated(ctx, testSession, record.Revision, &at); err != nil || !asleep {
+		w.t.Fatalf("mark the chat asleep = %v, %v", asleep, err)
+	}
+	w.agent = newFakeConversation()
+	w.agent.turnSeq = turns
+	w.holds = map[string]*wakeHold{beforeTheAgentStarts: newWakeHold(), beforeTheQueueIsSent: newWakeHold()}
+}
+
 // Whenever the press comes, a deleted message is never sent, and a stopped one
-// is not sent or its turn is stopped. No press is refused.
+// is not sent or its turn is stopped. No press is refused. Half the presses come
+// around the start of the agent, half around the moment it is sent the queue.
 func TestDeleteAndStopNeverLoseARaceWithTheWake(t *testing.T) {
+	const rounds = 80
 	for _, stop := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stop %v", stop), func(t *testing.T) {
+			w := newWakingChat(t)
 			sentFirst := 0
-			for round := range 60 {
-				w := newWakingChat(t)
-				interrupted := make(chan string, 4)
-				w.agent.onSend = func(turn string) {
-					go w.agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
+			for round := range rounds {
+				if round > 0 {
+					w.sleepsAgain()
 				}
-				w.agent.onInterrupt = func(turn string) { interrupted <- turn }
+				agent, interrupted := w.agent, make(chan string, 4)
+				agent.onSend = func(turn string) {
+					go agent.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
+				}
+				agent.onInterrupt = func(turn string) { interrupted <- turn }
 				turn := w.send("first")
 				w.awaitHeld(beforeTheAgentStarts)
+				if round%2 == 1 {
+					w.goesOnTo(beforeTheQueueIsSent)
+				}
 				w.release()
-				time.Sleep(time.Duration(round) * 25 * time.Microsecond)
+				time.Sleep(time.Duration(round/2) * 20 * time.Microsecond)
 				var err error
 				if stop {
 					err = w.press(turn)
 				} else {
 					err = w.svc.CancelQueuedTurn(context.Background(), testSession, turn)
 				}
-				for w.svc.WaitForWake(context.Background(), testSession) != nil {
-					time.Sleep(time.Millisecond)
+				if waitErr := w.svc.WaitForWake(context.Background(), testSession); waitErr != nil {
+					t.Fatal(waitErr)
 				}
-				time.Sleep(10 * time.Millisecond)
-				sent := len(w.agent.sentTexts()) != 0
+				sent := len(agent.sentTexts()) != 0
 				if sent {
 					sentFirst++
 				}
@@ -481,9 +556,8 @@ func TestDeleteAndStopNeverLoseARaceWithTheWake(t *testing.T) {
 				case !stop && (err == nil) == sent:
 					t.Fatalf("round %d: delete = %v, sent %v", round, err, sent)
 				}
-				_ = w.svc.Stop(context.Background(), testSession)
 			}
-			t.Logf("the agent got the message first in %d of 60 rounds", sentFirst)
+			t.Logf("the agent got the message first in %d of %d rounds", sentFirst, rounds)
 		})
 	}
 }
