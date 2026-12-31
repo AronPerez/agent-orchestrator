@@ -20,7 +20,7 @@ var orchestratorRefusedCommands = []string{
 	"connector connect", "connector disable", "connector disconnect", "connector enable", "connector import",
 	"connector remove", "connector test", "daemon", "decision answer", "decision dismiss", "decision identity",
 	"decision link", "decision observe", "decision overrule", "decision retire", "decision sync", "dev", "device setup",
-	"hooks", "import", "launch", "login", "logout", "mcp", "opencode-v2-auth", "pane run", "pane send", "pty-host",
+	"hooks", "host-update", "import", "launch", "login", "logout", "mcp", "opencode-v2-auth", "pane run", "pane send", "pty-host",
 	"remote", "remote-host", "repo-request", "secrets", "worker", "review post-github", "serve", "service", "setup", "skills", "start", "stop", "token create",
 	"token revoke", "triage", "unreal-provider", "update",
 }

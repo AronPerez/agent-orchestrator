@@ -7,6 +7,7 @@ export const DAEMON_EXIT_REASONS = [
 	"data_dir_locked",
 	"schema_newer",
 	"update_copy_failed",
+	"update_recovery_failed",
 	"store_open_failed",
 	"run_file_unreadable",
 	"working_dir_failed",

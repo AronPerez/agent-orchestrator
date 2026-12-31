@@ -15,6 +15,35 @@ import (
 	"time"
 )
 
+func TestCheckSupportedPreservesHandoff(t *testing.T) {
+	dir := t.TempDir()
+	held, err := Acquire(t.Context(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = held.Release() })
+	if err := held.RecordHandoff("previous-build"); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSupported(dir); err != nil {
+		t.Fatalf("check while lock is held: %v", err)
+	}
+	if err := held.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckSupported(dir); err != nil {
+		t.Fatalf("check while lock is free: %v", err)
+	}
+	next, err := Acquire(t.Context(), dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = next.Release() }()
+	if got := next.PreviousHandoff(); got != "previous-build" {
+		t.Fatalf("capability check consumed handoff: %q", got)
+	}
+}
+
 // A second acquirer retries for the whole wait, then fails with ErrLocked
 // naming the holder's PID. A different data dir is unaffected.
 func TestAcquireWaitsThenFailsWhileHeld(t *testing.T) {
