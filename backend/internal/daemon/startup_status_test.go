@@ -111,7 +111,7 @@ func TestStartupStatusWithoutARunFileDoesNothing(t *testing.T) {
 
 func TestStartupStatusClampsThePercent(t *testing.T) {
 	s, path := testStartupStatus(t)
-	for done, want := range map[int64]float64{150: 100, -5: 0} {
+	for done, want := range map[int64]float64{150: 99, 100: 99, -5: 0} {
 		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: done, Total: 100})
 		if got := readStartupStatus(t, path); got["percent"] != want {
 			t.Fatalf("percent for %d of 100 pages = %v, want %v", done, got["percent"], want)
@@ -129,7 +129,8 @@ func TestStartupStatusLogsAFailedWriteOnce(t *testing.T) {
 	}
 
 	got := logs.String()
-	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "level=WARN") || !strings.Contains(got, "starting.json") {
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "level=WARN") || !strings.Contains(got, "starting.json") ||
+		!strings.Contains(got, `msg="could not write the startup status file"`) {
 		t.Fatalf("want one warning naming the status file, log:\n%s", got)
 	}
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {

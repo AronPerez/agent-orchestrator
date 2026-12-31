@@ -55,15 +55,17 @@ func (s *startupStatus) reportCopy(p sqlite.UpdateCopyProgress) {
 	}
 	status := startupStatusFile{PID: s.pid, Phase: "database_backup", UpdatedAt: s.now().UTC().Format(time.RFC3339)}
 	if p.Total > 0 {
-		percent := min(max(p.Done*100/p.Total, 0), 100)
+		// 99 at most: the copy is still being saved, and a finished one removes the file.
+		percent := min(max(p.Done*100/p.Total, 0), 99)
 		status.Percent = &percent
 	}
 	data, err := json.Marshal(status)
 	if err == nil {
-		err = hookutil.AtomicWriteFile(s.path, data, 0o600)
+		// No sync: it would slow the copy, and a file lost in a crash is stale anyway.
+		err = hookutil.AtomicWriteFileNoSync(s.path, data, 0o600)
 	}
 	if err != nil {
-		s.warnOnce(&s.writeFailed, "could not write the startup status file; the app will show its generic startup message", err)
+		s.warnOnce(&s.writeFailed, "could not write the startup status file", err)
 	}
 }
 

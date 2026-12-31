@@ -192,6 +192,16 @@ func IsExecutableFile(path string) bool {
 // followed by a rename, so a crash or signal mid-write can't leave a truncated
 // or empty file that the agent then fails to parse (silently disabling hooks).
 func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return atomicWriteFile(path, data, perm, true)
+}
+
+// AtomicWriteFileNoSync is AtomicWriteFile without the flush to disk, for files
+// that are rewritten often and need not survive a power loss.
+func AtomicWriteFileNoSync(path string, data []byte, perm os.FileMode) error {
+	return atomicWriteFile(path, data, perm, false)
+}
+
+func atomicWriteFile(path string, data []byte, perm os.FileMode, syncFile bool) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".ao-tmp-*")
 	if err != nil {
 		return err
@@ -206,9 +216,11 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 		_ = tmp.Close()
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
+	if syncFile {
+		if err := tmp.Sync(); err != nil {
+			_ = tmp.Close()
+			return err
+		}
 	}
 	if err := tmp.Close(); err != nil {
 		return err
