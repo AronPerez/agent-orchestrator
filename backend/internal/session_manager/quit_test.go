@@ -3,10 +3,12 @@ package sessionmanager
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -143,5 +145,70 @@ func TestStopOrchestratorsForQuitSkipsWorkers(t *testing.T) {
 	}
 	if _, err := os.Stat(manager.resumeAfterQuitPath("mer-worker")); !os.IsNotExist(err) {
 		t.Fatalf("worker should not be marked resume-after-quit, err = %v", err)
+	}
+}
+
+// The service log is the only sign that a process stayed behind, so it must
+// name the one that hung: a hung reviewer once read as its worker (AO-805).
+func TestStopNamesWhoDidNotStop(t *testing.T) {
+	const (
+		reviewer = "reviewer of session mer-1"
+		worker   = "worker mer-1"
+		hung     = " did not stop in time: its process may still be running, and if it is a chat it stays blocked until that process wakes or the computer restarts"
+	)
+	timeout := errors.Errorf("chat host: %w", context.DeadlineExceeded)
+	refused := errors.New("host refused")
+	cases := []struct {
+		name                   string
+		reviewerErr, workerErr error
+		want, not              []string
+	}{
+		{"reviewer hangs", timeout, nil, []string{reviewer + hung}, []string{worker + hung}},
+		{"worker hangs", nil, timeout, []string{worker + hung}, []string{reviewer}},
+		{"both hang", timeout, timeout, []string{reviewer + hung, worker + hung}, nil},
+		{"reviewer fails at once", refused, nil, []string{"stop " + reviewer + ": host refused"}, []string{hung}},
+	}
+	stops := map[string]func(*Manager, string) error{
+		"quit": func(m *Manager, _ string) error { return m.StopAgentsForQuit(context.Background()) },
+		"force stop": func(m *Manager, dataDir string) error {
+			_, err := m.ForceStopWorkersForShutdown(context.Background(), dataDir, nil)
+			return err
+		},
+	}
+	for stopName, stop := range stops {
+		for _, tc := range cases {
+			t.Run(stopName+"/"+tc.name, func(t *testing.T) {
+				st := newFakeStore()
+				st.projects["mer"] = domain.ProjectRecord{ID: "mer", Config: testRoleAgents()}
+				st.sessions["mer-1"] = domain.SessionRecord{
+					ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat,
+					Activity: domain.Activity{State: domain.ActivityActive},
+					Metadata: domain.SessionMetadata{WorkspacePath: "/ws/mer-1", Branch: "ao/mer-1"},
+				}
+				dataDir := t.TempDir()
+				manager := New(Deps{
+					Runtime: &fakeRuntime{}, Agents: fakeAgents{}, Workspace: &fakeWorkspace{}, Store: st,
+					Messenger: &fakeMessenger{}, Lifecycle: &fakeLCM{store: st}, Chat: &recordingLauncher{stopErr: tc.workerErr},
+					DataDir:  dataDir,
+					LookPath: func(string) (string, error) { return "/bin/true", nil },
+				})
+				manager.SetReviewerTerminator(&fakeReviewerTerminator{teardownErr: tc.reviewerErr})
+
+				err := stop(manager, dataDir)
+				if err == nil {
+					t.Fatal("a failed stop was not reported")
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("error does not say %q:\n%v", want, err)
+					}
+				}
+				for _, not := range tc.not {
+					if strings.Contains(err.Error(), not) {
+						t.Errorf("error wrongly says %q:\n%v", not, err)
+					}
+				}
+			})
+		}
 	}
 }

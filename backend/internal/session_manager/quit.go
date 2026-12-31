@@ -79,7 +79,7 @@ func (m *Manager) stopAgentsForQuit(ctx context.Context, keep func(domain.Sessio
 					stopErr = nil
 				}
 			}
-			if err := errors.Join(shellErr, reviewErr, stopErr); err != nil {
+			if err := errors.Join(shellErr, stopFailures(rec, reviewErr, stopErr)); err != nil {
 				errs <- errors.Errorf("stop agent %s for quit: %w", rec.ID, err)
 			}
 		})
@@ -91,4 +91,24 @@ func (m *Manager) stopAgentsForQuit(ctx context.Context, keep func(domain.Sessio
 		failures = append(failures, err)
 	}
 	return errors.Join(failures...)
+}
+
+// stopFailures says which of a session's agents did not stop, so a hung
+// reviewer does not read as its worker.
+func stopFailures(rec domain.SessionRecord, reviewErr, agentErr error) error {
+	return errors.Join(
+		stopFailure("reviewer of session "+string(rec.ID), reviewErr),
+		stopFailure(string(rec.Kind)+" "+string(rec.ID), agentErr),
+	)
+}
+
+func stopFailure(who string, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.Errorf("%s did not stop in time: its process may still be running, and if it is a chat it stays blocked until that process wakes or the computer restarts: %w", who, err)
+	default:
+		return errors.Errorf("stop %s: %w", who, err)
+	}
 }
