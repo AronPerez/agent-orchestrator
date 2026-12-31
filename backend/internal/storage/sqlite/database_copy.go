@@ -27,10 +27,19 @@ const copyProgressLogInterval = 10 * time.Second
 // Replaced in tests.
 var (
 	cloneDatabaseFile          = platformCloneDatabaseFile
+	cloneSupported             = platformCloneSupported // false skips the clone attempt
 	cloneFreeSpace             = updateCopyFreeSpace
 	backupStepPages      int32 = 16384       // 64 MB at 4 KiB pages
 	copyProgressInterval       = time.Second // minimum gap between progress reports
 )
+
+type readOnlySnapshotKey struct{}
+
+// withReadOnlySnapshot marks copies made under ctx as reading a database whose
+// files must stay as they are, because a host rollback compares them.
+func withReadOnlySnapshot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlySnapshotKey{}, true)
+}
 
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
@@ -64,7 +73,7 @@ func (s *HostUpdateStartup) snapshotBeforeOpeningWriter(ctx context.Context, dat
 			return err
 		}
 	}
-	return copyBeforeMigration(ctx, db, dataDir, true, true, s)
+	return copyBeforeMigration(withReadOnlySnapshot(ctx), db, dataDir, true, true, s)
 }
 
 func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage, locked bool, update *HostUpdateStartup) error {
@@ -99,7 +108,7 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 	if update == nil && updateCopyIdentitySupported {
 		// The copy may checkpoint the WAL. Doing it first, where possible, keeps the
 		// source stamp below valid afterwards, which retry tracking depends on.
-		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+		_ = checkpointLiveWAL(ctx, db, dataDir)
 		retry = pendingCopySource(ctx, db, dataDir)
 		snapshot, exact := verifiedPendingCopy(ctx, dataDir, retry)
 		if exact {
@@ -306,7 +315,7 @@ func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLeg
 	defer func() { _ = conn.Close() }()
 	finished := UpdateCopyProgress{Method: "clone", Finished: true}
 	cloned := false
-	if liveDataDir != "" {
+	if liveDataDir != "" && cloneSupported {
 		if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
 			slog.Info("database clone not used; copying instead", "reason", err)
 			if err := recreateUpdateCopyStage(partial); err != nil {
@@ -393,7 +402,8 @@ func stepBackup(ctx context.Context, backup *moderncsqlite.Backup) error {
 				return errors.New("database copy made no progress")
 			}
 			// Another connection wrote between steps, so SQLite started again. Copy the
-			// rest in one step, which holds a read lock, so writers cannot repeat that.
+			// rest in one step: it reads one snapshot, so a write cannot make SQLite
+			// start again inside it. Nothing is reported until that step ends.
 			pages = -1
 			continue
 		}
@@ -415,9 +425,9 @@ func stepBackup(ctx context.Context, backup *moderncsqlite.Backup) error {
 // ao.db. A clone holds only the main file, so any error, including doubt about
 // rows outside that file, means the caller must copy through SQLite instead.
 func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial string) error {
-	// A checkpoint that fails or is blocked leaves rows in the WAL, which
-	// quietLiveDatabase refuses. An already empty WAL needs no checkpoint.
-	_, checkpointErr := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	// A checkpoint that is skipped, fails or is blocked leaves rows in the WAL,
+	// which quietLiveDatabase refuses.
+	checkpointErr := checkpointLiveWAL(ctx, conn, liveDataDir)
 	before, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
 		if checkpointErr != nil {
@@ -430,7 +440,7 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 		return err
 	}
 	if err := checkFullCopyFits(filepath.Dir(partial), bytes); err != nil {
-		return errors.Errorf("a full copy would not fit: %w", err)
+		return err
 	}
 	if err := os.Remove(partial); err != nil {
 		return err
@@ -469,15 +479,32 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	return nil
 }
 
+// checkpointLiveWAL moves the rows in dataDir's WAL into ao.db. It leaves an empty
+// WAL alone: SQLite would still truncate it, and a host rollback reads the new
+// file times as a change. For the same reason a read-only snapshot never runs it.
+func checkpointLiveWAL(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, dataDir string) error {
+	if ctx.Value(readOnlySnapshotKey{}) != nil {
+		return nil
+	}
+	wal, err := os.Stat(filepath.Join(dataDir, "ao.db-wal"))
+	if err != nil || wal.Size() == 0 {
+		return nil //nolint:nilerr // quietLiveDatabase decides whether the files can be cloned
+	}
+	_, err = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
+}
+
 // checkFullCopyFits keeps a clone, which takes no space at first, from letting an
 // update start where a full copy would have been refused.
 func checkFullCopyFits(dir string, bytes int64) error {
 	free, err := cloneFreeSpace(dir)
 	if err != nil {
-		return err
+		return errors.Errorf("could not read the free space: %w", err)
 	}
 	if free < bytes {
-		return errors.Errorf("it needs %d bytes and %d are free", bytes, free)
+		return errors.Errorf("a full copy would not fit: it needs %d bytes and %d are free", bytes, free)
 	}
 	return checkCloneFileSizeLimit(bytes)
 }
