@@ -2118,6 +2118,7 @@ for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager n
 			return JSON.stringify(last) === before;
 		}, { intervals: [150] }).toBe(true);
 		const [box, line, beside] = last;
+		if (folder) expect(await folderPicker.getByText(folder, { exact: true }).evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
 		expect(box!.height).toBeLessThanOrEqual(24);
 		expect(Math.abs(box!.y + box!.height / 2 - (beside!.y + beside!.height / 2))).toBeLessThanOrEqual(2);
 		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
