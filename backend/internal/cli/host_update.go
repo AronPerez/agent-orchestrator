@@ -75,7 +75,7 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 	}
 	restore.Flags().IntVar(&pid, "pid", 0, "Exact candidate child process observed by the desktop")
 	restore.Flags().BoolVar(&installer, "installer", false, "Use the installer's inherited lock")
-	parent.AddCommand(prepare, restore)
+	parent.AddCommand(prepare, markJSON(restore))
 	return parent
 }
 
