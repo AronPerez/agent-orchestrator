@@ -304,7 +304,11 @@ WHERE state = 'failed'
            AND r.delivered_turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(starting_turn_ids) AS TEXT)) AS j)));
 
 -- name: SelectSwarmSubagentStarts :many
-SELECT created_at FROM sessions WHERE parent_session_id = sqlc.arg(session_id) AND kind = 'subagent';
+SELECT sessions.created_at FROM sessions
+WHERE sessions.parent_session_id = sqlc.arg(session_id) AND kind = 'subagent'
+UNION ALL
+SELECT swarm_deleted_subagent_starts.created_at FROM swarm_deleted_subagent_starts
+WHERE swarm_deleted_subagent_starts.parent_session_id = sqlc.arg(session_id);
 
 -- name: SelectSwarmSessionFacts :many
 SELECT CAST(id || ' ' || activity_state || ' ' || is_terminated || ' ' || provision_state || ' ' || updated_at AS TEXT)
