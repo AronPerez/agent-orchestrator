@@ -454,3 +454,106 @@ func TestAReportTakenButNotSentAtARestartComesByItself(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleRefusalHoldsReportUntilNextMessage(t *testing.T) {
+	for carrier, send := range carriers {
+		t.Run(carrier, func(t *testing.T) {
+			q := newQueuedReports(t)
+			q.endRunningTurn(domain.TurnStateCompleted)
+			q.report("tests pass")
+			q.refuseSends(errRefused)
+			err := send(q, q.startWakes())
+			if carrier == "with a typed message" && !errors.Is(err, errRefused) {
+				t.Fatalf("typed send = %v, want refusal", err)
+			}
+			q.refuseSends(nil)
+			q.staysHeld(1, "tests pass")
+			q.owes("tests pass", q.send("go on"))
+			q.comesOnce("tests pass", []string{"provider-turn-2"})
+			q.got(0, "and then this")
+		})
+	}
+}
+
+func TestIdleRefusalLeavesOneFailedTimer(t *testing.T) {
+	q := newQueuedReports(t)
+	wakes := q.startWakes()
+	ctx := context.Background()
+	if err := wakes.reports.DeliverEvent(ctx, testProject, "build ended", "event-1"); err != nil {
+		t.Fatal(err)
+	}
+	q.failRunningTurn()
+	q.report("tests pass")
+	timer := &buildTimer{}
+	wakes.reports.SetEventSource(timer)
+	q.refuseSends(errRefused)
+	if err := wakes.reports.DeliverEvent(ctx, testProject, "routine due", "event-2"); err != nil {
+		t.Fatal(err)
+	}
+	if !timer.fired {
+		t.Fatal("the timer would fire again")
+	}
+	q.refuseSends(nil)
+	q.staysHeld(3, "tests pass")
+	q.send("go on")
+	q.comesOnce("tests pass", []string{"provider-turn-2"})
+	q.got(0, timerText)
+}
+
+func TestFailedTurnKeepsAcceptedReport(t *testing.T) {
+	q := newQueuedReports(t)
+	q.endRunningTurn(domain.TurnStateCompleted)
+	q.report("tests pass")
+	q.startWakes().retry()
+	turnID := q.reportTurn("tests pass")
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-2", TurnState: domain.TurnStateFailed})
+	q.awaitFailed(turnID)
+	q.send("go on")
+	q.owes("tests pass", turnID)
+	q.comesOnce("tests pass", []string{"provider-turn-3"})
+}
+
+func TestIdleRefusalWithoutReportsKeepsTheError(t *testing.T) {
+	q := newQueuedReports(t)
+	q.endRunningTurn(domain.TurnStateCompleted)
+	wakes := q.startWakes()
+	q.refuseSends(errRefused)
+	ctx := context.Background()
+	if err := wakes.reports.DeliverEvent(ctx, testProject, "timer due", "timer"); !errors.Is(err, errRefused) {
+		t.Fatalf("bare timer = %v, want refusal", err)
+	}
+	if _, err := q.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "go on", Origin: domain.MessageOriginHuman}); !errors.Is(err, errRefused) {
+		t.Fatalf("typed send = %v, want refusal", err)
+	}
+	if _, err := q.svc.RelayChatTurnWithID(ports.WithReportClaim(ctx, "expired"), testSession, "stale wake", "old"); !errors.Is(err, errRefused) {
+		t.Fatalf("stale claim = %v, want refusal", err)
+	}
+	drop := errors.New("connection reset")
+	q.refuseSends(drop)
+	if _, err := q.svc.RelayChatTurnWithID(ports.WithReportClaim(ctx, "expired"), testSession, "lost wake", "lost"); !errors.Is(err, drop) {
+		t.Fatalf("stale claim on dropped send = %v, want connection error", err)
+	}
+}
+
+func TestRefusedWakeCannotUseAnotherQueuedTurnsReport(t *testing.T) {
+	ctx := context.Background()
+	q := newQueuedReports(t)
+	w := q.startWakes()
+	q.report("prior report")
+	if err := w.reports.DeliverEvent(ctx, testProject, "earlier", "earlier-key"); err != nil {
+		t.Fatal(err)
+	}
+	prior := q.reportTurn("prior report")
+	q.failRunningTurn()
+	q.refuseSends(errRefused)
+	_, err := q.svc.RelayChatTurnWithID(ports.WithReportClaim(ctx, "expired"), testSession, "stale wake", "old")
+	if !errors.Is(err, errRefused) {
+		t.Errorf("stale wake returned %v, want refusal", err)
+	}
+	q.awaitFailed(prior)
+	q.awaitBack("prior report")
+	q.refuseSends(nil)
+	q.staysHeld(3, "prior report")
+	q.send("go on")
+	q.comesOnce("prior report", []string{"provider-turn-2"})
+}
