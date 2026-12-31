@@ -1655,21 +1655,27 @@ func (c *commandContext) followChildQuestions(ctx context.Context, sess taskSess
 		return err
 	}
 	var asking []string
-	if conv.waitsForUser("") {
-		if c.turnless != nil {
-			work, err := c.turnless(ctx, []string{sess.ID})
-			if err != nil {
-				return err
+	var ambiguous bool
+	if conv.waitsForUser("") && c.turnless != nil {
+		work, err := c.turnless(ctx, []string{sess.ID})
+		if err != nil {
+			return err
+		}
+		for _, request := range work.Waiting {
+			asking = append(asking, request.AskedIn)
+		}
+	} else if c.turnless == nil {
+		for _, act := range conv.Activities {
+			if act.TurnID != "" || !act.pendingRequest() {
+				continue
 			}
-			for _, request := range work.Waiting {
-				asking = append(asking, request.AskedIn)
+			if slices.ContainsFunc(conv.Turns, func(turn taskTurn) bool {
+				return turn.StartedAt != nil && turn.StartedAt.Equal(act.CreatedAt)
+			}) {
+				ambiguous = true
+				continue
 			}
-		} else {
-			for _, act := range conv.Activities {
-				if act.TurnID == "" && act.pendingRequest() {
-					asking = append(asking, conv.questionTurn(act))
-				}
-			}
+			asking = append(asking, conv.questionTurn(act))
 		}
 	}
 	for _, report := range reports {
@@ -1687,6 +1693,16 @@ func (c *commandContext) followChildQuestions(ctx context.Context, sess taskSess
 		if answer.status == taskStatusNeedsInput || slices.Contains(asking, answer.turnID) {
 			eval.status, eval.reason = taskStatusNeedsInput, taskReasonAsking
 			return nil
+		}
+		if ambiguous && c.local == nil && !c.noTaskRoute {
+			obs, ok := c.observeTaskRoute(ctx, taskID{session: sess.ID, turn: eval.goal})
+			if ok && obs.result.Status == taskStatusNeedsInput {
+				eval.status, eval.reason, eval.fix = obs.result.Status, obs.result.Reason, obs.result.Fix
+			}
+			if ok || c.routeErr != nil {
+				return c.routeErr
+			}
+			ambiguous = false
 		}
 	}
 	return nil

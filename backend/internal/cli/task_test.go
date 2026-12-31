@@ -3644,6 +3644,42 @@ func TestTaskQuestionAboutAWorkersOwnWorker(t *testing.T) {
 	}
 }
 
+func TestTaskWaitForAQuestionInTheSameSecondAsAReport(t *testing.T) {
+	ctx := context.Background()
+	w := newDeletedWorkers(t)
+	parent := w.worker("work")
+	child, err := w.store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "repo", ParentSessionID: parent, Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode,
+		Mode: domain.SessionModeChat, ProvisionState: domain.SessionProvisionReady, CreatedAt: w.tick(), UpdatedAt: w.now,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: w.now},
+	})
+	w.must(err)
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	w.archive(parent)
+	batch := w.report(child.ID)
+	w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+	_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.now.Add(100*time.Millisecond), "answer")
+	w.must(err)
+
+	check := func(turn, want string) {
+		t.Helper()
+		w.must(w.store.SettleTurnByID(ctx, turn, domain.TurnStateCompleted, "", w.now.Add(250*time.Millisecond)))
+		w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "", domain.ConversationActivity{
+			ID: turn, ProviderItemID: turn, RequestID: turn, Kind: domain.ActivityKindUserInput,
+			Status: domain.ActivityStatusPending, Summary: "Proceed?", Detail: []byte(`{}`),
+		}, w.now.Add(600*time.Millisecond)))
+		out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", string(w.boss.ID)+":goal", "--json", "--timeout", "5s")
+		if got := taskJSON(t, out); got.Status != want || !slices.Equal(got.SessionIDs, []string{string(w.boss.ID), string(parent)}) {
+			t.Errorf("question from %s: %+v, %v, want %s and only the direct worker", turn, got, err, want)
+		}
+	}
+	check("answer", taskStatusNeedsInput)
+	w.must(w.store.ResolveApproval(ctx, w.goalIn.ID, "answer", `{"action":"accept"}`, w.tick()))
+	w.turn(w.boss, w.goalIn, "other", "typed", "different request")
+	check("other", taskStatusDone)
+}
+
 func TestTaskDoneRule(t *testing.T) {
 	task := `{"id":"t1","state":"completed"}`
 	reply := `{"id":"m1","turnId":"t1","sequence":3,"role":"assistant","text":"started a worker"}`
