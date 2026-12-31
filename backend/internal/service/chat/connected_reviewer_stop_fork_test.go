@@ -127,6 +127,38 @@ func TestAConnectedReviewerWhoseStopTimesOut(t *testing.T) {
 	}
 }
 
+// A cancel can come right after the connection dropped by itself, while the service
+// still holds it. A host that does not answer then fails the stop, not the cancel: the
+// looks close the turn once the agent is gone.
+func TestCancellingAReviewerWhoseConnectionJustDropped(t *testing.T) {
+	const running, failed = domain.TurnStateRunning, domain.TurnStateFailed
+	r := newConnectedReviewer(t).underEngine(t, domain.ReviewRunFailed)
+	r.stopErr = errors.New("no answer")
+	// The event stream stays open, so the dropped connection is not let go of.
+	r.conv.emit(lostConnection)
+	for deadline := time.Now().Add(5 * time.Second); r.svc.HasLiveControllerForOwner(r.owner()); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the connection did not drop")
+		}
+	}
+	if _, err := r.svc.ControllerForOwner(r.owner()); err != nil {
+		t.Fatalf("the service let go of the connection: %v", err)
+	}
+
+	if _, err := r.engine.Cancel(t.Context(), testSession); err != nil {
+		t.Fatalf("the cancel returned %v", err)
+	}
+
+	if r.stops.Load() != 1 {
+		t.Fatalf("hosts told to stop = %d, want one", r.stops.Load())
+	}
+	r.awaitLooks(3)
+	r.await(running)
+	r.proven.Store(true)
+	r.await(failed)
+	r.awaitNoLooks()
+}
+
 // A quit does not wait for proof. The next service start takes the turn over.
 func TestAServiceStartFindsAReviewerThatAQuitDidNotStop(t *testing.T) {
 	for name, ended := range map[string]bool{"its worker goes on": false, "its worker has ended": true} {
