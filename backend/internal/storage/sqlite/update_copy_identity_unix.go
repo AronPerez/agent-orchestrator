@@ -5,6 +5,7 @@ package sqlite
 import (
 	"fmt"
 	"math"
+	"os"
 
 	"golang.org/x/sys/unix"
 
@@ -43,5 +44,7 @@ func updateCopyAvailableBytes[T ~int32 | ~int64 | ~uint32](available uint64, blo
 	}
 	return blocks * size, nil
 }
+
+func removeUpdateCopyFile(path string, _ updateCopyFile) error { return os.Remove(path) }
 
 const updateCopyIdentitySupported = true
