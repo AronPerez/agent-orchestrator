@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
@@ -23,11 +24,30 @@ type HostUpdateRecovery struct {
 
 // RestoreHostUpdate recovers a verified failed attempt under the installer and data directory locks.
 func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string, expectedPID int, installer bool) (HostUpdateRecovery, error) {
-	var result HostUpdateRecovery
 	release, err := hostRelease(executable)
 	if err != nil || release == "" {
-		return result, errors.Join(errors.New("host update candidate release is unavailable"), err)
+		return HostUpdateRecovery{}, errors.Join(errors.New("host update candidate release is unavailable"), err)
 	}
+	return restoreHostUpdate(ctx, release, "", dataDir, runFile, expectedPID, installer)
+}
+
+// RestorePreparedHostUpdate uses the separately packaged candidate to restore release selection only.
+func RestorePreparedHostUpdate(ctx context.Context, helper, candidateRelease, dataDir, runFile string, expectedPID int, installer bool) (HostUpdateRecovery, error) {
+	if helper == "" {
+		return HostUpdateRecovery{}, errors.New("packaged recovery executable is missing")
+	}
+	release, err := filepath.EvalSymlinks(candidateRelease)
+	if err != nil {
+		return HostUpdateRecovery{}, err
+	}
+	if !hostReleaseName.MatchString(filepath.Base(release)) || filepath.Base(filepath.Dir(release)) != "releases" {
+		return HostUpdateRecovery{}, errors.New("host update candidate is not a managed release")
+	}
+	return restoreHostUpdate(ctx, release, helper, dataDir, runFile, expectedPID, installer)
+}
+
+func restoreHostUpdate(ctx context.Context, release, helper, dataDir, runFile string, expectedPID int, installer bool) (HostUpdateRecovery, error) {
+	var result HostUpdateRecovery
 	host := filepath.Dir(filepath.Dir(release))
 	installation, err := lockHostInstallation(filepath.Join(host, ".install.lock"), installer)
 	if err != nil {
@@ -39,26 +59,46 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 		return result, err
 	}
 	defer func() { _ = guard.Release() }()
-	update, err := loadHostUpdate(executable, dataDir, false)
+	update, err := readHostUpdate(release, false)
 	if err != nil || update == nil {
 		return result, errors.Join(errors.New("no verified host update record"), err)
 	}
-	previous := update.record.PreviousPath
-	if previous == "" {
-		return result, errors.New("no prior ready host release was verified for this update")
+	if helper == "" {
+		if err := update.matchesStartup(dataDir); err != nil {
+			return result, err
+		}
+	} else if err := update.verifyPreparedRecoveryHelper(dataDir, helper); err != nil {
+		return result, err
 	}
 	if update.state.Ready || update.record.Desktop == installer {
 		return result, errors.New("host update is not eligible for recovery by this starter")
 	}
-	if !installer && expectedPID <= 1 {
+	prepared := update.state.PreparedOnly && update.state.PID == 0 && update.state.Snapshot.Name == "" &&
+		!update.state.BeforeWriter && !update.state.Restored && update.state.Converted == ""
+	if update.state.PreparedOnly && !prepared {
+		return result, errors.New("host update preparation state is inconsistent")
+	}
+	releaseOnly := prepared || update.unchangedBeforeWriter() || update.state.Restored && update.state.Converted == ""
+	if helper != "" && !releaseOnly {
+		return result, errors.New("the packaged recovery command requires an update that has not opened its writer")
+	}
+	noChild := helper != "" && !installer && expectedPID == 0 && update.state.PID == 0 && releaseOnly
+	if !installer && expectedPID <= 1 && !noChild {
 		return result, errors.New("desktop recovery requires an exact candidate child process")
+	}
+	previous, previousFile := update.record.PreviousPath, update.record.Previous
+	if previous == "" && releaseOnly {
+		previous, previousFile = update.record.SelectedPath, update.record.Selected
+	}
+	if previous == "" {
+		return result, errors.New("no eligible prior host release was verified for this update")
 	}
 	if filepath.Dir(previous) != filepath.Dir(release) || !hostReleaseName.MatchString(filepath.Base(previous)) {
 		return result, errors.New("prior release path is outside the recorded host")
 	}
 	prior := releaseExecutable(previous)
 	priorFile, err := statUpdateCopyFile(prior)
-	if err != nil || priorFile != update.record.Previous {
+	if err != nil || priorFile != previousFile {
 		return result, errors.Join(errors.New("prior verified executable changed or is unavailable"), err)
 	}
 	current := filepath.Join(host, "current")
@@ -72,7 +112,7 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	if selected != release {
 		return result, errors.New("another host release is now selected")
 	}
-	if !update.candidateExited(expectedPID, installer) {
+	if !noChild && !update.candidateExited(expectedPID, installer) {
 		return result, errors.New("the exact candidate process has not been verified to exit")
 	}
 	if _, err := os.Lstat(runFile); err == nil {
@@ -83,11 +123,11 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	if update.state.PreparedOnly || update.unchangedBeforeWriter() {
-		if update.state.PreparedOnly && !update.record.previousProcessExited() {
+	if releaseOnly {
+		if prepared && !update.record.previousProcessExited() {
 			return result, errors.New("could not verify the prior host process exited")
 		}
-		if update.state.PreparedOnly {
+		if prepared {
 			update.state.PID = expectedPID
 			update.state.PreparedOnly = false
 		}
@@ -95,12 +135,17 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 		if err := update.saveState(); err != nil {
 			return result, err
 		}
-	} else if !update.state.Restored || update.state.Converted != "" {
+	} else {
 		if update.state.Snapshot.Name == "" {
 			return result, errors.New("no verified pre-update snapshot or unchanged database generation")
 		}
 		if err := update.verifySnapshot(ctx); err != nil {
 			return result, errors.Errorf("verify recovery snapshot at %s: %w", update.snapshotPath(), err)
+		}
+		if len(update.state.Failed) == 0 && update.state.Converted == "" && !update.state.Restored {
+			if err := update.recordAbruptExit(); err != nil {
+				return result, err
+			}
 		}
 		if err := update.restoreDatabase(ctx); err != nil {
 			return result, errors.Errorf("host update recovery stopped; live database %s, snapshot %s, converted database %s: %w",
@@ -112,6 +157,34 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 			update.snapshotPath(), update.state.Converted, previous, err)
 	}
 	return HostUpdateRecovery{PreviousExecutable: prior, ConvertedDatabase: update.state.Converted}, nil
+}
+
+func (s *HostUpdateStartup) verifyPreparedRecoveryHelper(dataDir, helper string) error {
+	if err := s.matchesDataDirectory(dataDir); err != nil {
+		return err
+	}
+	if s.record.Release != s.release || s.record.Build == "" || s.record.Build != daemonmeta.BuildIdentity() {
+		return errors.New("packaged recovery command does not match the prepared host update")
+	}
+	path, err := filepath.EvalSymlinks(helper)
+	if err != nil {
+		return err
+	}
+	digest, err := hostExecutableDigest(path)
+	if err != nil || digest != s.record.CandidateDigest {
+		return errors.Join(errors.New("packaged recovery executable does not match the prepared release"), err)
+	}
+	candidate, err := statUpdateCopyFile(releaseExecutable(s.release))
+	if errors.Is(err, os.ErrNotExist) || err == nil && candidate == s.record.Candidate {
+		return nil
+	}
+	if err == nil && sameExchangedDatabase(candidate, s.record.Candidate) {
+		digest, err := hostExecutableDigest(releaseExecutable(s.release))
+		if err == nil && digest == s.record.CandidateDigest {
+			return nil
+		}
+	}
+	return errors.Join(errors.New("prepared candidate executable was replaced"), err)
 }
 
 func (s *HostUpdateStartup) candidateExited(expectedPID int, installer bool) bool {
@@ -136,6 +209,20 @@ func (s *HostUpdateStartup) unchangedBeforeWriter() bool {
 	// Read-only SQLite may leave shared memory and an empty WAL, which hold no committed data.
 	return files[""] == initial[""] && files["-journal"] == initial["-journal"] &&
 		(files["-wal"] == initial["-wal"] || initial["-wal"].Inode == 0 && files["-wal"].Size == 0)
+}
+
+func (s *HostUpdateStartup) recordAbruptExit() error {
+	source := s.state.Snapshot.SourceDB
+	if s.state.BeforeWriter || s.state.Ready || s.state.PID <= 1 ||
+		s.state.Snapshot.Attempt != s.release || !source.sameFile(s.state.Initial[""]) {
+		return errors.New("the pre-ready exit is not bound to the snapshot's database and update attempt")
+	}
+	files, err := updateDatabaseFiles(s.record.DataDir)
+	if err != nil || !source.sameFile(files[""]) {
+		return errors.Join(errors.New("database identity changed since the failed update began"), err)
+	}
+	s.state.Failed = files
+	return s.saveState()
 }
 
 func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
@@ -275,6 +362,14 @@ func lockFailedSQLite(ctx context.Context, path string, expected map[string]upda
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
+	if expected["-shm"].Inode != 0 {
+		// Attach the crashed writer's WAL index before switching to exclusive locking.
+		var schemaVersion int
+		if err := db.QueryRowContext(ctx, `PRAGMA schema_version`).Scan(&schemaVersion); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
 	var mode string
 	if err := db.QueryRowContext(ctx, `PRAGMA locking_mode=EXCLUSIVE`).Scan(&mode); err != nil || mode != "exclusive" {
 		_ = db.Close()

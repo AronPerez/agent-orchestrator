@@ -51,6 +51,7 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 	prepare.Flags().BoolVar(&desktop, "staged", false, "The desktop starts the update after setup exits")
 	var pid int
 	var installer bool
+	var preparedRelease string
 	restore := &cobra.Command{
 		Use:  "restore",
 		Args: noArgs,
@@ -66,7 +67,12 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			result, err := sqlite.RestoreHostUpdate(cmd.Context(), candidate, cfg.DataDir, cfg.RunFilePath, pid, installer)
+			var result sqlite.HostUpdateRecovery
+			if preparedRelease != "" {
+				result, err = sqlite.RestorePreparedHostUpdate(cmd.Context(), candidate, preparedRelease, cfg.DataDir, cfg.RunFilePath, pid, installer)
+			} else {
+				result, err = sqlite.RestoreHostUpdate(cmd.Context(), candidate, cfg.DataDir, cfg.RunFilePath, pid, installer)
+			}
 			if err != nil {
 				return err
 			}
@@ -75,6 +81,7 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 	}
 	restore.Flags().IntVar(&pid, "pid", 0, "Exact candidate child process observed by the desktop")
 	restore.Flags().BoolVar(&installer, "installer", false, "Use the installer's inherited lock")
+	restore.Flags().StringVar(&preparedRelease, "prepared-release", "", "Restore release selection before the candidate opened SQLite")
 	parent.AddCommand(prepare, markJSON(restore))
 	return parent
 }

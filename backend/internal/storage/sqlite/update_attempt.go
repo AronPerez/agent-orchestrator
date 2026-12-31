@@ -33,8 +33,12 @@ var hostReleaseName = regexp.MustCompile(`^\d{14}-\d+$`)
 
 type hostUpdateRecord struct {
 	DataDir         string         `json:"data_dir"`
+	Release         string         `json:"release,omitempty"`
 	Candidate       updateCopyFile `json:"candidate"`
+	CandidateDigest string         `json:"candidate_digest,omitempty"`
 	Build           string         `json:"build"`
+	SelectedPath    string         `json:"selected_path,omitempty"`
+	Selected        updateCopyFile `json:"selected,omitempty"`
 	PreviousPath    string         `json:"previous_path,omitempty"`
 	Previous        updateCopyFile `json:"previous,omitempty"`
 	PreviousPID     int            `json:"previous_pid,omitempty"`
@@ -147,7 +151,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 	if err != nil {
 		return false, err
 	}
-	record := hostUpdateRecord{DataDir: data, Candidate: candidate, Build: daemonmeta.BuildIdentity(), Desktop: desktop, LockUnsupported: lockUnsupported}
+	record := hostUpdateRecord{DataDir: data, Release: release, Candidate: candidate, Build: daemonmeta.BuildIdentity(), Desktop: desktop, LockUnsupported: lockUnsupported}
 	if record.Build == "" {
 		return false, errors.New("cannot identify the host update build")
 	}
@@ -171,6 +175,25 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 		}
 	}
 	if !lockUnsupported {
+		record.CandidateDigest, err = hostExecutableDigest(releaseExecutable(release))
+		if err != nil {
+			return false, err
+		}
+		if current, err := statUpdateCopyFile(releaseExecutable(release)); err != nil || current != candidate {
+			return false, errors.Join(errors.New("host update candidate changed during preparation"), err)
+		}
+		selected := releaseExecutable(filepath.Join(filepath.Dir(filepath.Dir(release)), "current"))
+		previous, err := PreviousHostExecutable(executable, selected)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		if previous != "" {
+			record.SelectedPath = filepath.Dir(filepath.Dir(filepath.Dir(previous)))
+			record.Selected, err = statUpdateCopyFile(previous)
+			if err != nil {
+				return false, err
+			}
+		}
 		update := HostUpdateStartup{release: release, state: hostUpdateState{PreparedOnly: true}}
 		if err := writeHostUpdateFile(update.statePath(), update.state, false); err != nil {
 			return false, err
@@ -187,6 +210,20 @@ func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStart
 	if err != nil || release == "" {
 		return nil, err
 	}
+	update, err := readHostUpdate(release, starting)
+	if err != nil || update == nil {
+		return update, err
+	}
+	if err := update.matchesStartup(dataDir); err != nil {
+		if starting && update.state.Ready {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return update, nil
+}
+
+func readHostUpdate(release string, starting bool) (*HostUpdateStartup, error) {
 	update := &HostUpdateStartup{release: release}
 	if err := readHostUpdateFile(filepath.Join(release, hostUpdateRecordName), &update.record); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -203,22 +240,23 @@ func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStart
 	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil {
 		return nil, err
 	}
-	if err := update.matchesStartup(dataDir); err != nil {
-		if starting && update.state.Ready {
-			return nil, nil
-		}
-		return nil, err
-	}
 	return update, nil
 }
 
-func (s *HostUpdateStartup) matchesStartup(dataDir string) error {
+func (s *HostUpdateStartup) matchesDataDirectory(dataDir string) error {
 	data, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
 		return err
 	}
 	if s.record.DataDir != data {
 		return errors.New("host update belongs to a different data directory")
+	}
+	return nil
+}
+
+func (s *HostUpdateStartup) matchesStartup(dataDir string) error {
+	if err := s.matchesDataDirectory(dataDir); err != nil {
+		return err
 	}
 	candidate, err := statUpdateCopyFile(releaseExecutable(s.release))
 	if err != nil {
@@ -443,6 +481,33 @@ func (s *HostUpdateStartup) verifySnapshot(ctx context.Context) error {
 		return errors.New("host update snapshot migration ledger does not match the attempt")
 	}
 	return nil
+}
+
+func hostExecutableDigest(path string) (string, error) {
+	stamp, err := statUpdateCopyFile(path)
+	if err != nil {
+		return "", err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = file.Close() }()
+	opened, openErr := file.Stat()
+	named, nameErr := os.Lstat(path)
+	if err := errors.Join(openErr, nameErr); err != nil || !os.SameFile(opened, named) {
+		return "", errors.Join(errors.New("host executable changed while opening it"), err)
+	}
+	hash := sha256.New()
+	n, err := io.Copy(hash, file)
+	if err != nil {
+		return "", err
+	}
+	after, err := statUpdateCopyFile(path)
+	if err != nil || after != stamp || n != stamp.Size {
+		return "", errors.Join(errors.New("host executable changed while reading it"), err)
+	}
+	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
 func readHostUpdateFile(path string, out any) error {

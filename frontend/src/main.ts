@@ -3510,7 +3510,12 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "child_error", daemonPid: child.pid ?? null, current: daemonProcess === child }, error);
 		if (daemonProcess !== child) return;
 		daemonProcess = null;
-		if (daemonStoppingProcess === child) daemonStoppingProcess = null;
+		const requestedStop = daemonStoppingProcess === child;
+		if (requestedStop) daemonStoppingProcess = null;
+		if (!requestedStop && stagedUpdate && !stagedUpdate.lockUnsupported && child.pid === undefined) {
+			void recoverStagedHost(stagedUpdate.executable, 0, keep, stagedUpdate.release);
+			return;
+		}
 		setDaemonStatus({
 			state: "error",
 			message: lockUnsupportedMessage ? `${error.message}. ${lockUnsupportedMessage}` : error.message,
@@ -3649,38 +3654,49 @@ async function recordDesktopInstallChildFailure(pid: number): Promise<void> {
 	}
 }
 
-async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<{ executable: string; lockUnsupported: boolean } | undefined> {
+async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<{ executable: string; release: string; lockUnsupported: boolean } | undefined> {
 	if (process.platform !== "darwin" || launch.source !== "configured" || daemonInstallHandoff) return;
 	const host = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
 	const selected = path.join(host, "current", "resources", "daemon", "ao");
 	const installerCommand = `exec ${selected.replace(/[\s"'\\`$&;|<>()*?\[\]{}!#~^,]/g, "\\$&")} daemon`;
 	if (launch.command !== installerCommand && launch.command !== `exec '${selected.replaceAll("'", "'\\''")}' daemon`) return;
 	try {
-		const executable = await realpath(selected);
-		const release = path.dirname(path.dirname(path.dirname(executable)));
+		const release = await realpath(path.join(host, "current"));
 		const expectedDir = await realpath(path.join(host, "releases"));
 		if (path.dirname(release) !== expectedDir || !/^\d{14}-\d+$/.test(path.basename(release))) return;
+		const executable = path.join(release, "resources", "daemon", "ao");
+		try {
+			if (await realpath(executable) !== executable) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
 		const record = JSON.parse(await readFile(path.join(release, ".ao-update.json"), "utf8"));
 		if (record?.desktop !== true) return;
-		if (record.lock_unsupported === true) return { executable, lockUnsupported: true };
+		if (record.lock_unsupported === true) return { executable, release, lockUnsupported: true };
 		try {
 			const state = JSON.parse(await readFile(path.join(release, ".ao-update-state.json"), "utf8"));
 			if (state?.ready || state?.restored) return;
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
 		}
-		return { executable, lockUnsupported: false };
+		return { executable, release, lockUnsupported: false };
 	} catch {
 		return;
 	}
 }
 
-async function recoverStagedHost(executable: string, pid: number, keep: boolean): Promise<void> {
+async function recoverStagedHost(executable: string, pid: number, keep: boolean, preparedRelease?: string): Promise<void> {
 	if (daemonHostRestoreRunning || daemonProcess || browserQuitRequested) return;
 	daemonHostRestoreRunning = true;
 	try {
 		setDaemonStatus({ state: "starting", message: "Recovering the previous Orchestrator service after an update failed." });
-		const { stdout } = await execFileAsync(executable, ["host-update", "restore", "--pid", String(pid)], { env: daemonEnv(keep) });
+		const helper = preparedRelease
+			? ((!app.isPackaged && process.env.AO_DEV_DAEMON_BINARY?.trim()) ||
+				path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)))
+			: executable;
+		const args = ["host-update", "restore", "--pid", String(pid)];
+		if (preparedRelease) args.push("--prepared-release", preparedRelease);
+		const { stdout } = await execFileAsync(helper, args, { env: daemonEnv(keep) });
 		const restored = JSON.parse(stdout);
 		if (typeof restored?.previous_executable !== "string" || typeof restored?.converted_database !== "string") {
 			throw new AoError("HOST_UPDATE_RESTORE_RESPONSE_INVALID", "The recovery command did not report the restored release and converted database.");

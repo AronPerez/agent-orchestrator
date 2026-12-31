@@ -60,7 +60,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon; staged?: string; lockUnsupported?: boolean } = {}) {
+function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon; staged?: string; lockUnsupported?: boolean; missingStagedExecutable?: boolean } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
 	let selected = options.staged;
@@ -119,7 +119,13 @@ function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shel
 		shouldReplaceDaemonForStartup, keepAliveForReplacement, gracefullyReplaceDaemonForBrowser: replace,
 		shouldLinkOnAttach: () => false, establishSupervisorLink, resolveDaemonFromPort: direct,
 		waitForDesktopInstallDaemon: options.handoff ?? waitForDesktopInstallDaemon,
-		realpath: async (filename: string) => filename.includes("/current/") ? selected : filename,
+		realpath: async (filename: string) => {
+			if (selected && filename.endsWith("/host/current")) return path.dirname(path.dirname(path.dirname(selected)));
+			if (options.missingStagedExecutable && filename === options.staged) {
+				throw Object.assign(new Error("missing executable"), { code: "ENOENT" });
+			}
+			return filename.includes("/current/") ? selected : filename;
+		},
 		execFileAsync: restore, sameCanonicalPath: (first: string, second: string) =>
 			(first.includes("/current/") ? selected : first) === second,
 		resolvedDaemonPort: () => 3001, readDaemonProbe: probe, daemonIdentityError: () => null, APP_BUILD_IDENTITY: "",
@@ -876,6 +882,39 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.setMarker(JSON.stringify({ pid: 43, port: 3001, startedAt: new Date().toISOString() }));
 		await vi.advanceTimersByTimeAsync(100);
 		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted });
+	});
+
+	it("uses the packaged helper to recover a staged candidate that cannot spawn", async () => {
+		const host = "/owned/home/.ao/host";
+		const release = `${host}/releases/20260102000000-2`;
+		const candidate = `${release}/resources/daemon/ao`;
+		const previous = `${host}/releases/20260101000000-1/resources/daemon/ao`;
+		const h = setup("darwin", {
+			shell: true, command: `exec '${host}/current/resources/daemon/ao' daemon`, staged: candidate,
+			missingStagedExecutable: true, env: { AO_KEEP_DAEMON: "1" },
+		});
+		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
+		h.restore.mockImplementation(async () => {
+			h.selectHost(previous);
+			return { stdout: JSON.stringify({ previous_executable: previous, converted_database: "" }) };
+		});
+		await h.start();
+		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
+		const child = h.children.at(-1)!;
+		Object.defineProperty(child, "pid", { value: undefined });
+		child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+		await vi.advanceTimersByTimeAsync(250);
+		expect(h.restore).toHaveBeenCalledExactlyOnceWith(
+			"/owned/lab/daemon/ao", ["host-update", "restore", "--pid", "0", "--prepared-release", release], expect.anything(),
+		);
+		expect(h.spawn).toHaveBeenLastCalledWith(previous, ["daemon"], expect.objectContaining({ shell: false }));
+		expect(h.status().hostUpdateRecovery).toBeUndefined();
+		h.probe.mockImplementation(async (_port, endpoint) => endpoint === "readyz"
+			? { service: "agent-orchestrator-daemon", status: "ready", pid: 43, executablePath: previous }
+			: null);
+		h.setMarker(JSON.stringify({ pid: 43, port: 3001, startedAt: new Date().toISOString() }));
+		await vi.advanceTimersByTimeAsync(100);
+		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted: "" });
 	});
 
 	it.each(["exit code", "signal", "spawn error"])("preserves the staged upgrade %s alongside the recovery notice", async (failure) => {

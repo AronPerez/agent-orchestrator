@@ -321,10 +321,12 @@ if "$upgrade"; then
 fi
 
 restore_failed_database() {
-	local restored
+	local restored recovery_error="$stage/prepared-recovery-error"
 	local args=(host-update restore --installer)
 	if [[ -n "${1:-}" ]]; then args+=(--pid "$1"); fi
-	if ! restored="$("$release/resources/daemon/ao" "${args[@]}")"; then
+	if ! restored="$("$resources/daemon/ao" "${args[@]}" --prepared-release "$release" 2>"$recovery_error")" &&
+		! restored="$("$release/resources/daemon/ao" "${args[@]}")"; then
+		if [[ -s "$recovery_error" ]]; then printf '%s\n' "$(< "$recovery_error")" >&2; fi
 		printf 'Recovery could not be verified. Inspect the selected release at %s/current and the database and backups in %s.\n' \
 			"$host_root" "${AO_DATA_DIR:-$HOME/.ao/data}" >&2
 		return 1
@@ -549,7 +551,7 @@ launch_agent_owns_pid() {
 }
 candidate_owns_startup_lock() {
 	local binary="$release/resources/daemon/ao" status pid pattern pids
-	status="$(desktop_status 5 "$binary")" || return 1
+	status="$(desktop_status 5 "$resources/daemon/ao")" || return 1
 	pid="$(python3 -c '
 import fcntl, json, os, stat, sys
 
@@ -603,7 +605,7 @@ desktop_host_stopped() {
 	local gui="$1" budget="${2:-5}" status
 	! launchctl print "$gui/dev.aoagents.self-hosted" >/dev/null 2>&1 &&
 		desktop_processes_gone &&
-		status="$(desktop_status "$budget" "$release/resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
+		status="$(desktop_status "$budget" "$resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
 }
 desktop_upgrade_ready() {
 	local binary="$release/resources/daemon/ao" status
@@ -871,9 +873,11 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 			desktop_progress=$((SECONDS + 10))
 		fi
 	else
-		status="$("$host_root/current/resources/daemon/ao" status --json)"
-		state="$(status_state <<< "$status")"
-		if [[ "$state" == ready ]] && { ! "$upgrade" || status_matches_release "$release/resources/daemon/ao" <<< "$status"; }; then ready=true; break; fi
+		if status="$("$resources/daemon/ao" status --json)" && state="$(status_state <<< "$status")" &&
+			[[ "$state" == ready ]] && { ! "$upgrade" || status_matches_release "$release/resources/daemon/ao" <<< "$status"; }; then
+			ready=true
+			break
+		fi
 		# Give the service manager a few seconds to spawn the process before trusting "not running".
 		if ((attempt > 5)) && ! service_running; then
 			break
