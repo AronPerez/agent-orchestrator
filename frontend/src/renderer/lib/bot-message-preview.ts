@@ -13,7 +13,7 @@
 import { withoutWakeTag } from "../../../../packages/shared/chat/wake-tags";
 import { daemonTurnIds, hidesReply, isOrchestratorMessage, isPlaceholderTell, replacedBotNotices, shownWakeItems, turnFacts } from "../components/chat/background-turns";
 import { stagedAttachmentParts } from "../components/chat/messageAttachments";
-import { askingTurns, orchestratorMessageText, orchestratorModeMarker, type ConversationItem, type ConversationSnapshot } from "../types/conversation";
+import { askingTurns, hiddenTimelineTurnIds, isTurnlessQuestion, orchestratorMessageText, orchestratorModeMarker, type ConversationItem, type ConversationSnapshot } from "../types/conversation";
 import { botEras, withoutTag } from "./bot-chat";
 import { findBlocks } from "./chat-find";
 import { markSessionLinks, type SessionLinkTarget } from "./session-links";
@@ -51,7 +51,12 @@ export type BotMessagePreview = {
 export function shownChatMessages(snapshot: Pick<ConversationSnapshot, "items" | "turns">, hideWakes: boolean): PreviewableMessage[] {
 	const daemonTurns = daemonTurnIds(snapshot, hideWakes);
 	const eras = botEras(snapshot.items, orchestratorModeMarker, hideWakes);
-	const askedIn = daemonTurns.size ? askingTurns(snapshot) : undefined;
+	let askedIn: ReadonlyMap<ConversationItem, string> | undefined;
+	if (daemonTurns.size && snapshot.items.some(isTurnlessQuestion)) {
+		const notDrawn = hiddenTimelineTurnIds(snapshot);
+		for (const turn of snapshot.turns) if (turn.rolledBack) notDrawn.add(turn.id);
+		askedIn = askingTurns(snapshot, notDrawn);
+	}
 	const wakes = new Map<string, ConversationItem[]>();
 	for (const item of snapshot.items) {
 		const turnId = item.turnId ?? askedIn?.get(item);

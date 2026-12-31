@@ -1349,24 +1349,23 @@ export const isTurnlessQuestion = (item: ConversationItem | undefined): boolean 
 export function askingTurns(
 	{ items, turns }: Pick<ConversationSnapshot, "items" | "turns">,
 	notDrawn?: ReadonlySet<string>,
-	carriedInto?: WeakMap<ConversationItem, string>,
+	carriedInto: WeakMap<ConversationItem, string> = new WeakMap(),
 ): ReadonlyMap<ConversationItem, string> {
 	const questions = items.filter(isTurnlessQuestion);
 	const askedIn = new Map<ConversationItem, string>();
 	if (questions.length === 0) return askedIn;
-	const hidden = notDrawn ?? hiddenTimelineTurnIds({ items, turns });
 	const childTurns = new Set<string>();
 	const firstRow = new Map<string, number>();
 	const firstWritten = new Map<string, number>();
 	for (const item of items) {
-		const turnId = carriedInto?.get(item) ?? item.turnId;
+		const turnId = carriedInto.get(item) ?? item.turnId;
 		if (turnId === undefined) continue;
 		if (isChildTurnStep(item)) childTurns.add(turnId);
 		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
 		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
 	}
 	const ran = turns
-		.filter((turn) => !childTurns.has(turn.id) && !turn.rolledBack && !hidden.has(turn.id))
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
 		.map((turn) => ({
 			id: turn.id,
 			startedAt: Date.parse(turn.startedAt ?? ""),

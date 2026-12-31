@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ConversationItem, ConversationTurn } from "../types/conversation";
+import { askingTurns, type ConversationItem, type ConversationTurn } from "../types/conversation";
 import { assistantMessageTimes, countUnreadAssistantMessages, latestBotMessagePreview, messagePreviewText, shownChatMessages, type PreviewableMessage } from "./bot-message-preview";
 
 function message(overrides: Partial<PreviewableMessage> & Pick<PreviewableMessage, "sequence">): PreviewableMessage {
@@ -133,6 +133,10 @@ describe("shownChatMessages", () => {
 		item(3, "wake", "user", "automation", "Reports since your previous turn:\n\n[checkpoint] [website](ao://sessions/site/site-10)\nPR #12 is live."),
 		item(4, "wake", "assistant", "provider", "These are the same two reports again, with nothing new."),
 	];
+	const question: ConversationItem = {
+		kind: "activity", id: "q", sequence: 6, revision: 1, activityKind: "user_input", status: "pending",
+		summary: "Which repo first?", requestId: "ao-ask-1", createdAt: at(6),
+	};
 	const read = (items: ConversationItem[], hideWakes: boolean) => {
 		const messages = shownChatMessages({ items, turns }, hideWakes);
 		const preview = latestBotMessagePreview(messages);
@@ -144,10 +148,6 @@ describe("shownChatMessages", () => {
 	});
 
 	it("counts the reply before a turnless ask_user once, leaving other wakes and digest text hidden", () => {
-		const question: ConversationItem = {
-			kind: "activity", id: "q", sequence: 6, revision: 1, activityKind: "user_input", status: "pending",
-			summary: "Which repo first?", requestId: "ao-ask-1", createdAt: at(6),
-		};
 		const items = [
 			...chat,
 			item(5, "wake", "assistant", "provider", "[digest] Internal details."),
@@ -157,7 +157,27 @@ describe("shownChatMessages", () => {
 			item(9, "next", "assistant", "provider", "Noted privately."),
 		];
 		expect(read(items, true)).toEqual({ text: "These are the same two reports again, with nothing new.", unread: 1 });
+		expect(assistantMessageTimes(shownChatMessages({ items, turns }, true))).toEqual([Date.parse(at(2)), Date.parse(at(4))]);
 		expect(read([...chat, { ...question, createdAt: at(8) }], true)).toEqual({ text: "PR #12 is deployed.", unread: 0 });
+	});
+
+	it("does not let a cancelled prompt hidden by chat claim the wake's question", () => {
+		const cancelled: ConversationTurn = { id: "cancelled", state: "cancelled", requestedAt: at(5), startedAt: at(5), completedAt: at(6) };
+		const step: ConversationItem = { kind: "activity", id: "step", turnId: cancelled.id, sequence: 6, revision: 1, activityKind: "command", status: "completed", summary: "Check", createdAt: at(6) };
+		const items = [...chat, item(5, cancelled.id, "user", "human", "Stop"), step, { ...question, sequence: 7 }];
+		expect(assistantMessageTimes(shownChatMessages({ items, turns: [...turns, cancelled] }, true))).toEqual([Date.parse(at(2)), Date.parse(at(4))]);
+	});
+
+	it("keeps a rolled-back wake hidden even when its question survives", () => {
+		const messages = shownChatMessages({ items: [...chat, question], turns: [{ ...turns[1]!, rolledBack: true }] }, true);
+		expect(assistantMessageTimes(messages)).toEqual([Date.parse(at(2))]);
+	});
+
+	it("uses a carried row to place a question only when chat supplies its delivery map", () => {
+		const row = item(4, "source", "user", "automation", "Batched feedback");
+		const snapshot = { items: [row, question], turns };
+		expect(askingTurns(snapshot, undefined, new WeakMap([[row, "wake"]])).get(question)).toBe("wake");
+		expect(askingTurns(snapshot).has(question)).toBe(false);
 	});
 
 	it("keeps that reply where the chat shows it", () => {
