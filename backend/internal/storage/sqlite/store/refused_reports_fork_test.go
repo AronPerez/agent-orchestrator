@@ -2,6 +2,8 @@ package store_test
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,59 @@ func carriedReport(t *testing.T, s *sqlite.Store, session domain.SessionRecord, 
 	mustNoError(t, err)
 }
 
+// refused fails a message its agent refused.
+func refused(ctx context.Context, s *sqlite.Store, turnID string) error {
+	_, err := s.FailRefusedBatch(ctx, turnID, "not now", nil, "", []string{turnID}, testNow)
+	return err
+}
+
+// A refused batch fails and gives its reports back together or not at all. Only
+// the messages it names give theirs back.
+func TestARefusedBatchFailsAndGivesItsReportsBackInOneWrite(t *testing.T) {
+	ctx := context.Background()
+	s, session, conversation := seededChatConversation(t)
+	for _, suffix := range []string{"first", "second", "third"} {
+		carriedReport(t, s, session, conversation, suffix)
+	}
+	turns := []string{"turn-first", "turn-second", "turn-third"}
+	if batch, err := s.ClaimQueuedBatch(ctx, conversation.ID, true, 0, testNow); err != nil || len(batch) != len(turns) {
+		t.Fatalf("took %d messages, %v", len(batch), err)
+	}
+	check := func(when string, failed bool, back map[string]bool) {
+		t.Helper()
+		for _, turnID := range turns {
+			turn, err := s.TurnByID(ctx, turnID)
+			mustNoError(t, err)
+			if got := turn.State == domain.TurnStateFailed; got != failed {
+				t.Errorf("%s: %s failed = %v, want %v", when, turnID, got, failed)
+			}
+			report, _, err := s.GetReport(ctx, "report-"+strings.TrimPrefix(turnID, "turn-"))
+			mustNoError(t, err)
+			if got := report.DeliveryState == domain.ReportPending; got != back[turnID] {
+				t.Errorf("%s: the report of %s is back = %v, want %v", when, turnID, got, back[turnID])
+			}
+		}
+	}
+	fail := func(ctx context.Context) ([]string, error) {
+		return s.FailRefusedBatch(ctx, turns[0], "not now", turns[1:], "not now either", turns[:2], testNow)
+	}
+
+	cancelled, cancel := context.WithCancel(ctx)
+	s.OnMessagesUndelivered(func(domain.SessionID, time.Time) { cancel() }) // After the reports went back, before the commit.
+	appendBranchPrompt(t, s, session, conversation, "generation-root", "waits", "waits")
+	if gave, err := fail(cancelled); err == nil || len(gave) != 0 {
+		t.Fatalf("gave back %v, %v, want the write to fail", gave, err)
+	}
+	check("the write failed", false, nil)
+
+	s.OnMessagesUndelivered(nil)
+	gave, err := fail(ctx)
+	if err != nil || !slices.Equal(gave, turns[:2]) {
+		t.Fatalf("gave back %v, %v, want %v", gave, err, turns[:2])
+	}
+	check("refused", true, map[string]bool{"turn-first": true, "turn-second": true})
+}
+
 // A message that failed before the agent got any of it gives its report back. The
 // report starts nothing by itself, unless a message of the person's still waits
 // that it can follow.
@@ -41,10 +96,7 @@ func TestAMessageTheAgentNeverGotGivesItsReportBack(t *testing.T) {
 			if err := s.MarkTurnProviderDeliveryAttempted(ctx, turnID); err != nil {
 				return err
 			}
-			if err := s.SettleRefusedBatchLead(ctx, turnID, nil, "not now", testNow); err != nil {
-				return err
-			}
-			return s.ReturnUnsentTurns(ctx, []string{turnID}, testNow)
+			return refused(ctx, s, turnID)
 		},
 		"failed unsent": func(ctx context.Context, s *sqlite.Store, _ string) error {
 			return s.FailUnsentTurn(ctx, turnID, "could not wake the agent", testNow)
@@ -125,10 +177,7 @@ func TestAMessageThatFailsInAReviewersChatLeavesTheWorkersReports(t *testing.T) 
 			if _, err := s.ClaimQueuedBatch(ctx, conversation, true, 1, testNow); err != nil {
 				return err
 			}
-			if err := s.SettleRefusedBatchLead(ctx, "turn-review", nil, "not now", testNow); err != nil {
-				return err
-			}
-			return s.ReturnUnsentTurns(ctx, []string{"turn-review"}, testNow)
+			return refused(ctx, s, "turn-review")
 		},
 		"failed unsent": func(ctx context.Context, s *sqlite.Store, _ string) error {
 			return s.FailUnsentTurn(ctx, "turn-review", "could not wake the agent", testNow)
@@ -298,7 +347,7 @@ func TestClosingAnUnknownSendLeavesOtherBatchesTheirReports(t *testing.T) {
 func TestAReportGivenBackGoesToTheManagerItsWorkerHasNow(t *testing.T) {
 	for name, fail := range map[string]func(context.Context, *sqlite.Store, domain.SessionID, string) error{
 		"refused": func(ctx context.Context, s *sqlite.Store, _ domain.SessionID, _ string) error {
-			return s.ReturnUnsentTurns(ctx, []string{"turn-first"}, testNow)
+			return refused(ctx, s, "turn-first")
 		},
 		"not asked, the agent is gone": func(ctx context.Context, s *sqlite.Store, session domain.SessionID, conversation string) error {
 			return s.SettleOrphanedTurns(ctx, session, conversation, testNow)
@@ -355,7 +404,7 @@ func TestWhichMessagesGaveTheirReportsBack(t *testing.T) {
 	gave("turn-first", false)
 	fail("turn-first")
 	gave("turn-first", false) // The agent may have it.
-	mustNoError(t, s.ReturnUnsentTurns(ctx, []string{"turn-first"}, testNow))
+	mustNoError(t, refused(ctx, s, "turn-first"))
 	gave("turn-first", true)
 
 	created, err := s.AppendRetryUserMessage(ctx, conversation.ID, session.ID, "generation-root",
