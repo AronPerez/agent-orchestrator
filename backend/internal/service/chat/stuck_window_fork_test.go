@@ -136,6 +136,41 @@ func TestAStuckReportWaitingOutItsWindowDoesNotStopThePersonsNextTurn(t *testing
 	}
 }
 
+func TestAStuckReportWaitsForThePersonsTurnAfterAUsageLimit(t *testing.T) {
+	for name, queue := range map[string]func(w *stuckWindow){
+		"typed": func(w *stuckWindow) { w.send("fix the login") },
+		"ao send in a terminal": func(w *stuckWindow) {
+			w.post("send", "", map[string]any{"message": "[via Sam] go on", "senderName": "Sam", "userAuthored": true})
+		},
+		"typed and another agent": func(w *stuckWindow) {
+			w.send("fix the login")
+			w.advance(time.Second)
+			automaticSenders["another agent's ao send"](w.queuedReports)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newStuckWindow(t, true)
+			queue(w)
+			w.repeat()
+			w.end("provider-turn-2", ports.ChatEvent{TurnState: domain.TurnStateFailed, Err: errors.New(timedUsageLimit)})
+			if _, err := w.svc.PromoteQueuedTurn(context.Background(), testSession, w.nextQueued()); err != nil {
+				t.Fatal(err)
+			}
+			w.started(3)
+			w.closeWindow()
+			w.stopped("provider-turn-1")
+			w.got(0, "no disk space")
+			w.end("provider-turn-3", ports.ChatEvent{TurnState: domain.TurnStateCompleted})
+			w.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return sentTo("no disk space", w.conv) == 1 })
+			w.wakes.retry()
+			w.got(1, "no disk space")
+			if w.wakes.failed != 0 {
+				t.Fatalf("%d batches failed", w.wakes.failed)
+			}
+		})
+	}
+}
+
 // In every other case the second report stops what runs when its window ends.
 func TestAStuckReportWaitingOutItsWindowStillStopsATurn(t *testing.T) {
 	for name, next := range map[string]func(w *stuckWindow){
@@ -163,14 +198,6 @@ func TestAStuckReportWaitingOutItsWindowStillStopsATurn(t *testing.T) {
 			w.stops = w.stops[:1]
 			w.advance(time.Second)
 			w.send("go on")
-		},
-		"a usage limit held the message": func(w *stuckWindow) {
-			held := w.send("fix the login")
-			w.repeat()
-			w.end("provider-turn-2", ports.ChatEvent{TurnState: domain.TurnStateFailed, Err: errors.New(timedUsageLimit)})
-			if _, err := w.svc.PromoteQueuedTurn(context.Background(), testSession, held); err != nil {
-				w.t.Fatal(err)
-			}
 		},
 		"the message waited before the report": func(w *stuckWindow) {
 			held := w.send("fix the login")
