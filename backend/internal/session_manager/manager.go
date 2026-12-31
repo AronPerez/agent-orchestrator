@@ -7524,8 +7524,7 @@ func (m *Manager) ReconcileBackground(ctx context.Context) (resultErr error) {
 			rec.IsTerminated || rec.IsTaskPreparation || !rec.ProvisionState.IsProvisioning() {
 			continue
 		}
-		if _, err := m.setProvisionState(ctx, id, domain.SessionProvisionFailed,
-			"Orchestrator restarted before this session finished starting"); err != nil {
+		if err := m.settleInterruptedStart(ctx, rec); err != nil {
 			m.logger.Warn("reconcile: interrupted session start retry failed", "sessionID", id, "error", err)
 		}
 	}
