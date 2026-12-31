@@ -79,7 +79,7 @@ func BeginUpdateCopyStartup(dataDir, build, handoff string) (*UpdateCopyStartup,
 		return startup, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, keptUpdateCopyError(startup.dir, err)
 	}
 	if handoff != "" && handoff == previous.Handoff {
 		startup.before, _ = quietUpdateCopyFile(startup.dbPath)
@@ -110,7 +110,7 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, keptUpdateCopyError(s.dir, err)
 	}
 	if receipt.Attempt != "" && !resolvedUpdateCopy(filepath.Dir(s.dbPath), receipt) {
 		return 0, nil
@@ -118,7 +118,7 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 	copyPath := filepath.Join(s.dir, receipt.Name)
 	db, err := statUpdateCopyFile(s.dbPath)
 	if err != nil {
-		return 0, err
+		return 0, keptUpdateCopyError(copyPath, err)
 	}
 	if !receipt.SourceDB.sameFile(db) {
 		reportKeptUpdateCopy(copyPath, errors.New("the database is not the one it was copied from"))
@@ -130,7 +130,7 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, keptUpdateCopyError(copyPath, err)
 	}
 	if copyFile != receipt.Copy {
 		reportKeptUpdateCopy(copyPath, errUpdateCopyMismatch)
@@ -157,7 +157,7 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 	}
 	if now.Sub(first) >= updateCopyWindow {
 		if err := removeUpdateCopyFile(copyPath, copyFile); err != nil {
-			return 0, err
+			return 0, keptUpdateCopyError(copyPath, err)
 		}
 		return copyFile.Size, removeUpdateCopyReceipt(s.dir)
 	}
@@ -324,19 +324,27 @@ func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older upd
 		return nil
 	}
 	if err != nil {
-		return err
+		return keptUpdateCopyError(path, err)
 	}
 	if stamp != older.Copy {
 		reportKeptUpdateCopy(path, errUpdateCopyMismatch)
 		return nil
 	}
 	if err := removeUpdateCopyFile(path, stamp); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+		return keptUpdateCopyError(path, err)
 	}
 	return syncUpdateCopyDirectory(dir)
 }
 
-// reportKeptUpdateCopy explains a refused deletion in the log. macOS and Linux have always refused silently.
+// keptUpdateCopyError names the kept copy on Windows. macOS and Linux keep the messages they had.
+func keptUpdateCopyError(path string, reason error) error {
+	if runtime.GOOS != "windows" {
+		return reason
+	}
+	return errors.Errorf("kept %s: %w", path, reason)
+}
+
+// reportKeptUpdateCopy logs a refusal that macOS and Linux make silently.
 func reportKeptUpdateCopy(path string, reason error) {
 	if runtime.GOOS != "windows" || errors.Is(reason, os.ErrNotExist) {
 		return

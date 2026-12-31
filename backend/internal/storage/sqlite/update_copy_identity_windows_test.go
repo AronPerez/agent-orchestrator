@@ -216,6 +216,9 @@ func TestWindowsUpdateCopyRemoval(t *testing.T) {
 			if removed != 0 || statErr != nil || !strings.Contains(explained, tc.reason) {
 				t.Fatalf("refusal: removed %d bytes, stat %v, explained %q, want %q", removed, statErr, explained, tc.reason)
 			}
+			if strings.Count(explained, "kept ") != 1 || !strings.Contains(explained, "backups") {
+				t.Fatalf("one line must name what was kept: %q", explained)
+			}
 			t.Logf("kept: %s", strings.TrimSpace(explained))
 		})
 	}

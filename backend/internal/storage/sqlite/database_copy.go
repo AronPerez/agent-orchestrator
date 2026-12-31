@@ -129,7 +129,7 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 		}
 	} else if updateCopyIdentitySupported {
 		if err := trackPendingCopy(ctx, dataDir, target, retry); err != nil {
-			slog.Warn("update database copy will be retained without expiry tracking", "err", err)
+			slog.Warn("update database copy will be retained without expiry tracking", "err", keptUpdateCopyError(target, err))
 		}
 	}
 	if update == nil || update.record.PreviousPath == "" {

@@ -127,23 +127,20 @@ func updateCopyFreeSpace(path string) (int64, error) {
 // Sharing nothing makes the open fail while another program has the copy open.
 func removeUpdateCopyFile(path string, expected updateCopyFile) error {
 	if _, err := updateCopyFreeSpace(filepath.Dir(path)); err != nil {
-		return errors.Errorf("kept %s because the free space could not be read: %v", path, err)
+		return errors.Errorf("the free space could not be read: %v", err)
 	}
 	handle, err := openUpdateCopyFile(path, windows.DELETE|windows.FILE_READ_ATTRIBUTES, 0)
 	if err != nil {
-		return errors.Errorf("kept %s because it could not be opened alone: %w", path, err)
+		return errors.Errorf("it could not be opened alone: %w", err)
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 	current, err := identifyUpdateCopyFile(handle)
 	if err != nil {
-		return errors.Errorf("kept %s: %w", path, err)
+		return err
 	}
 	if current != expected {
-		return errors.Errorf("kept %s: %w", path, errUpdateCopyMismatch)
+		return errUpdateCopyMismatch
 	}
 	deleteFile := byte(1)
-	if err := windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1); err != nil {
-		return errors.Errorf("kept %s: %w", path, err)
-	}
-	return nil
+	return windows.SetFileInformationByHandle(handle, windows.FileDispositionInfo, &deleteFile, 1)
 }
