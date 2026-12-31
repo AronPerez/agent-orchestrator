@@ -10,10 +10,12 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { statSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
 import type { CloudSignInFailureReason, CloudSignInLinkResult, CloudSignInLinkSource, CloudSignInState } from "../shared/cloud-sign-in";
 import { isLinuxAppImage } from "./linux-url-handler";
+import { localOnly } from "./local-only";
 import { isWebDistinctId, type CloudAccount, type CloudSignInContext } from "../shared/cloud-account";
 import { FORK_BUILD } from "../shared/fork-build";
 // Static import (not dynamic): the dynamic import created a static+dynamic
@@ -109,7 +111,7 @@ const AUTH_STORE_FILE = "cloud-auth.bin";
 const LEGACY_SESSION_FILE = "cloud-session.json";
 const ACTIVE_CLOUD_ACCOUNT_FILE = "cloud_active_user";
 const PKCE_TTL_MS = 10 * 60 * 1000;
-const workos = CLIENT_ID ? createWorkOS({ clientId: CLIENT_ID }) : null;
+const workos = CLIENT_ID && !localOnly ? createWorkOS({ clientId: CLIENT_ID }) : null;
 
 // Set by installCloudIPC so the loopback callback server can push the new
 // session to the renderer exactly like the deep-link path does.
@@ -449,7 +451,12 @@ function noteFileRead(dataDir: string, store: AuthStore): void {
  * sign-out. Callers that would clear account data on a signed-out read wait.
  */
 export function isSavedSignInHidden(dataDir: string): boolean {
-  return unreadFiles.has(dataDir);
+  if (!unreadFiles.has(dataDir)) return false;
+  try {
+    return statSync(storePath(dataDir), { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return true;
+  }
 }
 
 /**
