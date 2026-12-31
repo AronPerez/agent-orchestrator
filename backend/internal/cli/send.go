@@ -432,7 +432,11 @@ func (c *commandContext) messageSource(ctx context.Context, markSession bool) (m
 	if err := c.requireRemoteCoordinationCapability(ctx, coordinationCapabilityAutomationAuthored); err != nil {
 		return messageSource{}, fmt.Errorf("remote automation provenance is unavailable: %w", err)
 	}
-	return messageSource{prefix: "[from " + session + " on " + sourceHostID + "] ", automationAuthored: true}, nil
+	source := messageSource{prefix: "[from " + session + " on " + sourceHostID + "] ", automationAuthored: true}
+	if c.remote.hostID != "" {
+		source.senderName, source.senderHost = c.briefSender(ctx, sourceHostID)
+	}
+	return source, nil
 }
 
 func (c *commandContext) sender(ctx context.Context) (name, session string, host *senderHostAPI) {
