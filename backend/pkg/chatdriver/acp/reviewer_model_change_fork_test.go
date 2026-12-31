@@ -87,14 +87,6 @@ func (p *reviewPasses) PreflightReviewChat(context.Context, domain.AgentHarness,
 	return nil
 }
 
-func (p *reviewPasses) StartReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
-	id, err := p.RestoreReviewChat(ctx, start)
-	if err != nil {
-		return "", err
-	}
-	return id, p.SendReviewChat(ctx, start.ReviewID, start.Prompt, start.BatchID)
-}
-
 func (p *reviewPasses) SendReviewChat(ctx context.Context, _, message, batch string) error {
 	_, err := p.svc.SendForOwner(ctx, p.owner(), ports.ChatUserMessage{
 		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(batch),

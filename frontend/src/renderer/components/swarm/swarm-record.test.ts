@@ -377,6 +377,16 @@ describe("waiting chat questions", () => {
 		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
 	});
 
+	it("keeps a local question's display hint out of the waiting count", () => {
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const question = activity("ao-ask-goal", undefined as never, { createdAt: goal.startedAt, detail: { askedInTurnId: goal.id } });
+		const waiting = (turns: typeof goal[]) =>
+			pendingSwarmQuestions(swarm(), new Map([["orch", { activities: [question], turns, messages: [] } as never]]));
+		expect(waiting([before, goal])).toHaveLength(0);
+		expect(waiting([goal])).toHaveLength(1);
+	});
+
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
 		const approval = (id: string, turnId: string, overrides: Record<string, unknown> = {}) => activity(id, turnId, { activityKind: "approval", ...overrides });
 		const found = pendingSwarmQuestions(

@@ -14,7 +14,7 @@ import (
 )
 
 const archiveReviewsBySession = `-- name: ArchiveReviewsBySession :exec
-UPDATE review SET is_archived = TRUE, reviewer_handle_id = '', reviewer_launch_id = '',
+UPDATE review SET is_archived = TRUE, idle_stopped_at = NULL, reviewer_handle_id = '', reviewer_launch_id = '',
     controller_generation = '', reviewer_activity_state = 'exited', updated_at = ? WHERE session_id = ?
 `
 
@@ -29,7 +29,7 @@ func (q *Queries) ArchiveReviewsBySession(ctx context.Context, arg ArchiveReview
 }
 
 const claimReviewChatController = `-- name: ClaimReviewChatController :execrows
-UPDATE review SET provider_conversation_id = ?, controller_generation = ?, controller_error = '', updated_at = ?
+UPDATE review SET provider_conversation_id = ?, controller_generation = ?, controller_error = '', idle_stopped_at = NULL, updated_at = ?
 WHERE id = ? AND interface_mode = 'chat' AND is_archived = FALSE
 `
 
@@ -89,7 +89,7 @@ func (q *Queries) ClearReviewRunNotice(ctx context.Context, arg ClearReviewRunNo
 }
 
 const clearReviewerHandle = `-- name: ClearReviewerHandle :exec
-UPDATE review SET reviewer_handle_id = '', updated_at = CURRENT_TIMESTAMP WHERE session_id = ?
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?
 `
 
 func (q *Queries) ClearReviewerHandle(ctx context.Context, sessionID domain.SessionID) error {
@@ -98,7 +98,7 @@ func (q *Queries) ClearReviewerHandle(ctx context.Context, sessionID domain.Sess
 }
 
 const clearReviewerHandleByHarness = `-- name: ClearReviewerHandleByHarness :exec
-UPDATE review SET reviewer_handle_id = '', updated_at = CURRENT_TIMESTAMP WHERE session_id = ? AND harness = ?
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ? AND harness = ?
 `
 
 type ClearReviewerHandleByHarnessParams struct {
@@ -112,25 +112,27 @@ func (q *Queries) ClearReviewerHandleByHarness(ctx context.Context, arg ClearRev
 }
 
 const clearStoppedReviewerHandle = `-- name: ClearStoppedReviewerHandle :execrows
-UPDATE review SET reviewer_handle_id = '', updated_at = ?1
-WHERE id = ?2 AND interface_mode = 'chat' AND NOT is_archived
-  AND reviewer_handle_id = ?3
-  AND reviewer_launch_id = ?4
-  AND controller_generation = ?5
-  AND provider_conversation_id = ?6
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = ?1, updated_at = ?2
+WHERE id = ?3 AND interface_mode = 'chat' AND NOT is_archived
+  AND reviewer_handle_id = ?4
+  AND reviewer_launch_id = ?5
+  AND controller_generation = ?6
+  AND provider_conversation_id = ?7
 `
 
 type ClearStoppedReviewerHandleParams struct {
-	StoppedAt  time.Time
-	ID         string
-	HandleID   string
-	LaunchID   string
-	Generation string
-	ProviderID string
+	IdleStoppedAt sql.NullTime
+	StoppedAt     time.Time
+	ID            string
+	HandleID      string
+	LaunchID      string
+	Generation    string
+	ProviderID    string
 }
 
 func (q *Queries) ClearStoppedReviewerHandle(ctx context.Context, arg ClearStoppedReviewerHandleParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, clearStoppedReviewerHandle,
+		arg.IdleStoppedAt,
 		arg.StoppedAt,
 		arg.ID,
 		arg.HandleID,
@@ -192,7 +194,7 @@ func (q *Queries) FailUnsubmittedReviewBatchForChatTurn(ctx context.Context, arg
 }
 
 const getReviewByID = `-- name: GetReviewByID :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE id = ?
 `
 
@@ -214,6 +216,7 @@ type GetReviewByIDRow struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 func (q *Queries) GetReviewByID(ctx context.Context, id string) (GetReviewByIDRow, error) {
@@ -237,12 +240,13 @@ func (q *Queries) GetReviewByID(ctx context.Context, id string) (GetReviewByIDRo
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.WorkspaceCheckoutRunID,
+		&i.IdleStoppedAt,
 	)
 	return i, err
 }
 
 const getReviewBySession = `-- name: GetReviewBySession :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1
 `
 
@@ -264,6 +268,7 @@ type GetReviewBySessionRow struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 func (q *Queries) GetReviewBySession(ctx context.Context, sessionID domain.SessionID) (GetReviewBySessionRow, error) {
@@ -287,12 +292,13 @@ func (q *Queries) GetReviewBySession(ctx context.Context, sessionID domain.Sessi
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.WorkspaceCheckoutRunID,
+		&i.IdleStoppedAt,
 	)
 	return i, err
 }
 
 const getReviewBySessionAndHarness = `-- name: GetReviewBySessionAndHarness :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? AND harness = ?
 `
 
@@ -319,6 +325,7 @@ type GetReviewBySessionAndHarnessRow struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 func (q *Queries) GetReviewBySessionAndHarness(ctx context.Context, arg GetReviewBySessionAndHarnessParams) (GetReviewBySessionAndHarnessRow, error) {
@@ -342,6 +349,7 @@ func (q *Queries) GetReviewBySessionAndHarness(ctx context.Context, arg GetRevie
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.WorkspaceCheckoutRunID,
+		&i.IdleStoppedAt,
 	)
 	return i, err
 }
@@ -996,7 +1004,7 @@ func (q *Queries) ListPendingReviewRunNoticesBySession(ctx context.Context, arg 
 }
 
 const listRecoverableChatReviews = `-- name: ListRecoverableChatReviews :many
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE interface_mode = 'chat' AND is_archived = FALSE AND provider_conversation_id != '' ORDER BY updated_at, id
 `
 
@@ -1018,6 +1026,7 @@ type ListRecoverableChatReviewsRow struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 func (q *Queries) ListRecoverableChatReviews(ctx context.Context) ([]ListRecoverableChatReviewsRow, error) {
@@ -1047,6 +1056,7 @@ func (q *Queries) ListRecoverableChatReviews(ctx context.Context) ([]ListRecover
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.WorkspaceCheckoutRunID,
+			&i.IdleStoppedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1187,7 +1197,7 @@ func (q *Queries) ListReviewRunsBySession(ctx context.Context, sessionID domain.
 }
 
 const listReviewsBySession = `-- name: ListReviewsBySession :many
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC
 `
 
@@ -1209,6 +1219,7 @@ type ListReviewsBySessionRow struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 func (q *Queries) ListReviewsBySession(ctx context.Context, sessionID domain.SessionID) ([]ListReviewsBySessionRow, error) {
@@ -1238,6 +1249,7 @@ func (q *Queries) ListReviewsBySession(ctx context.Context, sessionID domain.Ses
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.WorkspaceCheckoutRunID,
+			&i.IdleStoppedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -1898,6 +1910,7 @@ ON CONFLICT (session_id, harness) DO UPDATE SET
     project_id = excluded.project_id,
     pr_url = excluded.pr_url,
     reviewer_handle_id = excluded.reviewer_handle_id,
+    idle_stopped_at = CASE WHEN excluded.reviewer_handle_id != '' THEN NULL ELSE review.idle_stopped_at END,
     agent_session_id = CASE WHEN excluded.agent_session_id != '' THEN excluded.agent_session_id ELSE review.agent_session_id END,
     reviewer_activity_state = CASE WHEN excluded.reviewer_activity_state != '' THEN excluded.reviewer_activity_state ELSE review.reviewer_activity_state END,
     reviewer_launch_id = CASE WHEN excluded.reviewer_launch_id != '' THEN excluded.reviewer_launch_id ELSE review.reviewer_launch_id END,

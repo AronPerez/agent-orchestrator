@@ -152,7 +152,7 @@ func (c *Controller) joinReviewQuestion(ctx context.Context, asked askuser.Quest
 	joined.PRs = append(slices.Clone(joined.PRs), offer.PRs...)
 	joined.Remember = joined.Remember && offer.Remember
 	input := reviewInput([]askuser.Question{merged}, &joined)
-	updated, err := c.store.UpdatePendingInput(ctx, c.conversation.ID, requestID, input.Message, string(inputDetail(input)), c.now())
+	updated, err := c.store.UpdatePendingInput(ctx, c.conversation.ID, requestID, input.Message, string(inputDetail(input, "")), c.now())
 	if err != nil {
 		return "", errors.Errorf("add to review question: %w", err)
 	}

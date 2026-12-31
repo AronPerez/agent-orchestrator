@@ -142,14 +142,6 @@ func (b reviewPassBridge) RestoreReviewChat(ctx context.Context, cfg reviewcore.
 	return started.ProviderConversationID, nil
 }
 
-func (b reviewPassBridge) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
-	providerID, err := b.RestoreReviewChat(ctx, cfg)
-	if err != nil {
-		return "", err
-	}
-	return providerID, b.SendReviewChat(ctx, cfg.ReviewID, cfg.Prompt, cfg.BatchID)
-}
-
 func (b reviewPassBridge) SendReviewChat(ctx context.Context, reviewID, message, batchID string) error {
 	_, err := b.svc.SendForOwner(ctx, domain.ReviewConversationOwner(reviewID), ports.ChatUserMessage{
 		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: reviewcore.BatchMessageID(batchID),

@@ -107,6 +107,7 @@ type Service struct {
 	sides                 *sideManager
 	sideCleanupStartDelay time.Duration
 	wakeChat              func(context.Context, domain.SessionID) error
+	wakeReviewer          func(context.Context, domain.Review) error
 	resumeAgent           func(context.Context, domain.SessionID) error
 	coldSwitchLaunch      ColdSwitchLauncher
 	hibernationEnabled    func() bool
@@ -134,6 +135,8 @@ type Service struct {
 	draftGen           uint64
 	draftCleared       func(domain.SessionID)
 	wakeMu             sync.Mutex
+	wakeLifetime       context.Context
+	cancelWakes        context.CancelFunc
 	waking             map[domain.SessionID]int
 	sendHolds          map[domain.SessionID]chan struct{}
 	hibernatedAppends  map[domain.SessionID]int
@@ -468,7 +471,10 @@ func New(opts Options) *Service {
 	if media == nil {
 		media, _ = opts.Renders.(MediaFiles)
 	}
+	wakeLifetime, cancelWakes := context.WithCancel(context.Background())
 	svc := &Service{
+		wakeLifetime:           wakeLifetime,
+		cancelWakes:            cancelWakes,
 		store:                  opts.Store,
 		reader:                 opts.Reader,
 		pageReader:             opts.PageReader,
@@ -2118,7 +2124,9 @@ func (s *Service) Send(
 			return domain.ConversationTurn{}, errors.Errorf("prepare worker reports: %w", err)
 		}
 		msg.Text = reports.AppendToUserMessage(msg.Text)
-		msg.ReportClaimToken = reports.Token
+		if len(reports.Reports) > 0 {
+			msg.ReportClaimToken = reports.Token
+		}
 	}
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
@@ -2190,8 +2198,7 @@ func (s *Service) releasePiggyback(ctx context.Context, id domain.SessionID, rep
 	}
 }
 
-// SendForOwner sends a user message to an owner-specific chat controller.
-func (s *Service) SendForOwner(ctx context.Context, owner domain.ConversationOwner, msg ports.ChatUserMessage) (domain.ConversationTurn, error) {
+func (s *Service) sendForOwner(ctx context.Context, owner domain.ConversationOwner, msg ports.ChatUserMessage) (domain.ConversationTurn, error) {
 	for _, block := range msg.Content {
 		if block.Type == "file_reference" {
 			return domain.ConversationTurn{}, errors.Errorf("%w: file annotations require the main chat", ErrExcerptInvalid)
@@ -3120,6 +3127,8 @@ func (s *Service) snapshotForReviewRows(review domain.Review, rows ConversationR
 	if controller, err := s.ControllerForOwner(domain.ReviewConversationOwner(review.ID)); err == nil {
 		state, caps = controller.State(), controller.Capabilities()
 		dispatching = controller.DispatchingTurnIDs()
+	} else if review.IdleStoppedAt != nil {
+		state = ports.ChatControllerHibernated
 	}
 	return Snapshot{Conversation: rows.Conversation, ActiveBranch: rows.ActiveBranch, EditFloorSequence: rows.EditFloorSequence, NativeForkAvailableAfterSequence: rows.NativeForkAvailableAfterSequence, SessionID: review.SessionID, Harness: domain.AgentHarness(review.Harness), Mode: domain.SessionModeChat, Controller: state, Turns: withDispatchingTurnRunning(rows.Turns, dispatching...), Messages: rows.Messages, Activities: rows.Activities, BranchPoints: rows.BranchPoints, BranchedFromEarlierMessage: rows.BranchedFromEarlierMessage, OldestSequence: rows.OldestSequence, HasMoreBefore: rows.HasMoreBefore, BatchedDeliveries: rows.BatchedDeliveries, Capabilities: caps, Usage: rows.Conversation.Usage, RateLimits: rows.Conversation.RateLimits}
 }
@@ -4448,6 +4457,9 @@ func (s *Service) relayChatTurn(
 		turn, err := controller.Send(ctx, msg)
 		release()
 		if err != nil {
+			if msg.ReportClaimToken != "" && errors.Is(err, errWakeReportsReturned) {
+				return retriedTurn(turn), nil
+			}
 			return domain.ConversationTurn{}, err
 		}
 		if turn.ID == "" {

@@ -5479,6 +5479,16 @@ describe("ChatWorkspace timeline", () => {
 		},
 	);
 
+	it("keeps the next turn's first question between its prompt and reply when both turns share a second", async () => {
+		const snapshot = nextTurnAtOnce(3.5);
+		const question = snapshot.items.find((item): item is ConversationActivity => item.kind === "activity" && item.activityKind === "user_input")!;
+		question.detail = { ...question.detail, askedInTurnId: "next" };
+		render(<ChatWorkspace snapshot={snapshot} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+		expect(showsAbove("Second task", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Second task is done.")).toBe(true);
+	});
+
 	it("files an ask_user question under the next turn once that turn's agent wrote before it in the same second", async () => {
 		render(<ChatWorkspace
 			snapshot={nextTurnAtOnce(2.5, [{

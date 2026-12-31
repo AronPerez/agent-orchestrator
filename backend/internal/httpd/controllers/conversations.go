@@ -1297,6 +1297,7 @@ func (c *ConversationsController) readPage(ctx context.Context, session domain.S
 	if err != nil {
 		return ConversationSnapshotResponse{}, err
 	}
+	domain.RecordTaskCompletions(ctx, snapshot.Turns)
 	response := conversationTailResponse(snapshot, settledThrough, settledDigest)
 	if outputLimit > 0 {
 		for _, activity := range response.Activities {

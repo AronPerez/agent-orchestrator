@@ -115,7 +115,11 @@ func (h *hostedChat) killAgent() {
 }
 
 // prompts returns the requests of the prompts the agent was sent.
-func (h *hostedChat) prompts() (ids []json.RawMessage) {
+func (h *hostedChat) prompts() []json.RawMessage {
+	return h.requestIDs(acpsdk.AgentMethodSessionPrompt)
+}
+
+func (h *hostedChat) requestIDs(method string) (ids []json.RawMessage) {
 	h.t.Helper()
 	inbox, err := os.ReadFile(filepath.Join(h.agent, "inbox"))
 	if err != nil {
@@ -126,7 +130,7 @@ func (h *hostedChat) prompts() (ids []json.RawMessage) {
 			ID     json.RawMessage `json:"id"`
 			Method string          `json:"method"`
 		}
-		if json.Unmarshal(line, &call) == nil && call.Method == acpsdk.AgentMethodSessionPrompt {
+		if json.Unmarshal(line, &call) == nil && call.Method == method {
 			ids = append(ids, call.ID)
 		}
 	}

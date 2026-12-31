@@ -18,6 +18,8 @@ import (
 
 const askRequestPrefix = "ao-ask-"
 
+type askingProviderKey struct{}
+
 type askQuestion struct {
 	questions []askuser.Question
 	review    *reviewOffer
@@ -119,9 +121,56 @@ func (c *Controller) showOrJoinQuestion(ctx context.Context, question *askQuesti
 		if err != nil || open != "" {
 			return open, open != "", err
 		}
+	} else if from := caller.From(ctx); from == "" || from == string(c.sessionID) {
+		review := slices.ContainsFunc(question.questions, func(q askuser.Question) bool { return q.ReviewPR != "" || q.ReviewAsked })
+		if provider := c.askingProvider(); !review && provider != "" {
+			ctx = context.WithValue(ctx, askingProviderKey{}, provider)
+		}
 	}
 	requestID, err = c.showQuestion(ctx, askRequestPrefix, question)
 	return requestID, false, err
+}
+
+// A restored controller can be busy without having seen the root turn start.
+func (c *Controller) askingProvider() string {
+	if !c.mu.TryLock() {
+		return ""
+	}
+	defer c.mu.Unlock()
+	if c.reviewID != "" || c.state != ports.ChatControllerBusy || c.observedRoot != c.pendingTurnID || c.ackedTurnID != c.pendingTurnID ||
+		c.dispatchingTurnID != "" || c.handoff != controllerHandoffNone || c.compactionPending || c.interrupts != 0 ||
+		c.stopCleanups != 0 || c.daemonStoppedTurn != "" || c.pauseDrainForSwitch || c.endpointRefreshInFlight || c.suppressStoppedActivity {
+		return ""
+	}
+	return c.pendingTurnID
+}
+
+// Only the display hint belongs to the turn. The question must outlive it.
+func (c *Controller) askingTurn(ctx context.Context) string {
+	provider, _ := ctx.Value(askingProviderKey{}).(string)
+	if provider == "" || c.askingProvider() != provider {
+		return ""
+	}
+	conv, err := c.store.ConversationForSession(ctx, c.sessionID)
+	if err != nil || conv.ID != c.conversation.ID || conv.SessionID != c.sessionID || conv.ReviewID != "" ||
+		conv.ActiveBranchID == "" || conv.ActiveBranchID != c.conversation.ActiveBranchID {
+		return ""
+	}
+	running, err := c.store.ListVisibleRunningTurnProviderIDs(ctx, conv.ID)
+	if err != nil || len(running) != 1 || running[0] != provider {
+		return ""
+	}
+	turn, err := c.store.TurnByProviderID(ctx, conv.ID, provider)
+	if err != nil || turn.ID == "" || turn.ProviderTurnID != provider || turn.ConversationID != conv.ID || turn.BranchID != conv.ActiveBranchID ||
+		turn.HandledBySessionID != c.sessionID || turn.HandledByReviewID != "" || turn.DeliveredWithTurnID != "" || turn.RolledBackAt != nil ||
+		turn.State != domain.TurnStateRunning || turn.StartedAt == nil || turn.CompletedAt != nil || turn.ProviderDeliveryState != domain.ProviderDeliveryAccepted {
+		return ""
+	}
+	start, ok, err := c.store.TurnStart(ctx, conv.ID, provider)
+	if err != nil || !ok || start.TurnID != turn.ID || !start.UserSent() || c.askingProvider() != provider {
+		return ""
+	}
+	return turn.ID
 }
 
 // AskReport asks the user, in a worker's chat, what its blocked report says. The answer is the worker's next message.

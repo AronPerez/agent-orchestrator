@@ -22,8 +22,7 @@ func (c *commandContext) recordsStarting(ctx context.Context, project, worker st
 	return got.Swarms
 }
 
-// endedAsDone returns when the record of a finished goal ended as done, to the
-// second, as a chat's times are. It is zero when the goal went on since.
+// endedAsDone returns the saved finish time, or zero if the goal continued.
 func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *taskConversation, eval taskEvaluation) time.Time {
 	if !eval.readsQueue || eval.status != taskStatusDone {
 		return time.Time{}
@@ -36,7 +35,7 @@ func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *
 			if record.State != domain.SwarmDone || record.EndedAt == nil {
 				return time.Time{}
 			}
-			eval.ended = record.EndedAt.Truncate(time.Second)
+			eval.ended = *record.EndedAt
 			if conv.wentOn(eval) {
 				return time.Time{}
 			}
@@ -47,22 +46,28 @@ func (c *commandContext) endedAsDone(ctx context.Context, project string, conv *
 }
 
 // wentOn reports that a goal went on after its record ended: a turn of its own
-// started, or its agent woke by itself and started or queued a worker for it. One
-// in that same second counts as after.
+// started and ran past the end, or its agent woke and started or queued a worker for it.
 func (conv *taskConversation) wentOn(eval taskEvaluation) bool {
 	if eval.ended.IsZero() {
 		return false
 	}
-	return !eval.lastQueued.Before(eval.ended) ||
+	second := eval.ended.Truncate(time.Second)
+	return !eval.lastQueued.Before(second) ||
 		slices.ContainsFunc(eval.turns, func(turn string) bool { return conv.startedSince(turn, eval.ended) }) ||
 		slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
-			return !act.CreatedAt.Before(eval.ended) && slices.Contains(eval.turns, detailString(act.Detail, "originTurnId"))
+			return !act.CreatedAt.Before(second) && slices.Contains(eval.turns, detailString(act.Detail, "originTurnId"))
 		})
 }
 
 func (conv *taskConversation) startedSince(turnID string, at time.Time) bool {
 	i := conv.findTurn(turnID)
-	return i >= 0 && conv.Turns[i].StartedAt != nil && !conv.Turns[i].StartedAt.Before(at)
+	if i < 0 {
+		return false
+	}
+	turn := conv.Turns[i]
+	completed := conv.completed[turnID]
+	return turn.StartedAt != nil && !turn.StartedAt.Before(at.Truncate(time.Second)) &&
+		(completed == nil || completed.After(at))
 }
 
 // reportsOf keeps the reports made by the time the goal's record ended. If one of

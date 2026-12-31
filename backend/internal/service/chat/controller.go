@@ -389,7 +389,8 @@ type Controller struct {
 	// pendingTurnID by the round trip between turn/start returning and the
 	// turn-started notification arriving. Interrupt needs the distinction: a
 	// provider refuses to cancel a turn it has not acknowledged yet.
-	ackedTurnID string
+	ackedTurnID  string
+	observedRoot string
 	// artifactsShown holds the artifact paths the thread already shows in
 	// provider turn artifactsShownTurn: pages reported there, and renders
 	// kept as artifacts. A new turn replaces the set.
@@ -793,6 +794,7 @@ func (c *Controller) restoreLiveTurnOwnership(turns []domain.ConversationTurn) s
 	}
 	c.pendingTurnID = latest.ProviderTurnID
 	c.ackedTurnID = latest.ProviderTurnID
+	c.observedRoot = ""
 	c.state = ports.ChatControllerBusy
 	return latest.ProviderTurnID
 }
@@ -2264,6 +2266,9 @@ func (c *Controller) sendLocked(
 			RequestedAt:        now,
 		}
 		if (queuedAhead || waitsForSwitch || needsRefresh) && !c.busy() && !msg.Parked {
+			if msg.ReportClaimToken != "" && ports.ReportClaimFromContext(ctx) != "" {
+				ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)
+			}
 			if err := c.drainLocked(ctx, true); err != nil {
 				return queuedTurn, c.queuedSendError(ctx, turnID, err)
 			}
@@ -2279,6 +2284,14 @@ func (c *Controller) sendLocked(
 	}
 	turn, err := c.dispatch(ctx, turnID, providerMessage, now, false, followers, append([]string{msg.ClientMessageID}, followerClientIDs...))
 	dispatched = err == nil
+	if msg.ReportClaimToken != "" && c.neverSent(turn, err) {
+		if ports.ReportClaimFromContext(ctx) != "" {
+			ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)
+		}
+		if c.returnUnsent(ctx, turnID) {
+			return turn, errWakeReportsReturned
+		}
+	}
 	return turn, err
 }
 
@@ -2696,12 +2709,29 @@ func (c *Controller) neverSent(turn domain.ConversationTurn, err error) bool {
 	return turn.State == domain.TurnStateFailed && sendNeverArrived(c.conv, err)
 }
 
+type reportWakeTurnKey struct{}
+
+var errWakeReportsReturned = errors.New("refused wake returned its reports")
+
 // returnUnsent has the one-time notes and worker reports in queued messages that
 // failed before the agent got them go out with the next message.
-func (c *Controller) returnUnsent(ctx context.Context, turnIDs ...string) {
-	if err := c.store.ReturnUnsentTurns(context.WithoutCancel(ctx), turnIDs, c.now()); err != nil {
-		c.log.Error("failed to return what undelivered messages carried", "session", c.sessionID, "error", err)
+func (c *Controller) returnUnsent(ctx context.Context, turnIDs ...string) bool {
+	ctx = context.WithoutCancel(ctx)
+	wakeID, _ := ctx.Value(reportWakeTurnKey{}).(string)
+	linked := false
+	if wakeID != "" && slices.Contains(turnIDs, wakeID) {
+		empty, err := c.store.TurnGaveReportsBack(ctx, wakeID)
+		linked = err == nil && !empty
 	}
+	if err := c.store.ReturnUnsentTurns(ctx, turnIDs, c.now()); err != nil {
+		c.log.Error("failed to return what undelivered messages carried", "session", c.sessionID, "error", err)
+		return false
+	}
+	if !linked {
+		return false
+	}
+	returned, err := c.store.TurnGaveReportsBack(ctx, wakeID)
+	return err == nil && returned
 }
 
 // ActiveTurnSettings reports the resolved model and reasoning effort the
@@ -2975,6 +3005,7 @@ func (c *Controller) dispatch(
 	// Dispatched, not yet acknowledged: turn/start returning is AO's fact, and the
 	// provider's own turn-started notification is the one an interrupt needs.
 	c.ackedTurnID = ""
+	c.observedRoot = ""
 	c.mu.Unlock()
 
 	// ACP's session/prompt request stays open until the turn finishes, so an ACP
@@ -3381,7 +3412,9 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
 	if err != nil {
 		if c.neverSent(turn, err) {
-			c.returnUnsent(ctx, queuedBatchIDs(batch)...)
+			if c.returnUnsent(ctx, queuedBatchIDs(batch)...) {
+				return errWakeReportsReturned
+			}
 			if c.reviewID != "" {
 				if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
 					c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
@@ -4497,6 +4530,7 @@ func (c *Controller) reconcileDurableTurnsLocked(
 	}
 	if c.ackedTurnID == targetProviderTurnID {
 		c.ackedTurnID = ""
+		c.observedRoot = ""
 	}
 	if c.pendingTurnID == "" {
 		c.state = ports.ChatControllerReady
@@ -5149,6 +5183,7 @@ func (c *Controller) applyCommittedTurnLifecycle(event ports.ChatEvent) bool {
 		c.pendingTurnID = event.ProviderTurnID
 		c.compactionPending = false
 		c.ackedTurnID = event.ProviderTurnID
+		c.observedRoot = event.ProviderTurnID
 		c.state = ports.ChatControllerBusy
 		return true
 	case ports.ChatEventTurnCompleted:
@@ -5167,6 +5202,7 @@ func (c *Controller) applyCommittedTurnLifecycle(event ports.ChatEvent) bool {
 		c.activeTurnEffort = ""
 		if c.ackedTurnID == event.ProviderTurnID {
 			c.ackedTurnID = ""
+			c.observedRoot = ""
 		}
 		c.state = ports.ChatControllerReady
 		c.signalSwitchContinueDoneLocked()
@@ -5621,7 +5657,7 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 				Kind:           domain.ActivityKindUserInput,
 				Status:         domain.ActivityStatusPending,
 				Summary:        firstNonEmpty(event.Input.Message, "The agent needs more information"),
-				Detail:         inputDetail(event.Input),
+				Detail:         inputDetail(event.Input, c.askingTurn(ctx)),
 				RequestID:      event.RequestID,
 				ProviderItemID: event.ProviderItemID,
 			}, now)
@@ -6724,13 +6760,17 @@ func commandDetailCreatedPRs(detail []byte) []string {
 	return domain.CreatedPRURLs(d.Command, d.Output)
 }
 
-func inputDetail(input *ports.ChatInputRequest) json.RawMessage {
-	detail, _ := json.Marshal(map[string]any{
+func inputDetail(input *ports.ChatInputRequest, askedInTurnID string) json.RawMessage {
+	fields := map[string]any{
 		"inputMode":     input.Mode,
 		"message":       input.Message,
 		"schema":        input.Schema,
 		"url":           input.URL,
 		"elicitationId": input.ElicitationID,
-	})
+	}
+	if askedInTurnID != "" {
+		fields["askedInTurnId"] = askedInTurnID
+	}
+	detail, _ := json.Marshal(fields)
 	return detail
 }
