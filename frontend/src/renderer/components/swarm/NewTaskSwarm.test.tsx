@@ -6,6 +6,7 @@ import { createRef, useRef, useState, type ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiBaseUrl } from "../../lib/api-client";
 import { chatDraftScopeKey, newChatDraftScope, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "../../lib/chat-drafts";
+import * as heldFiles from "../../lib/held-files";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon } from "../../test/swarm-daemon";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import { ChatComposer, type ChatComposerHandle } from "../chat/ChatComposer";
@@ -617,6 +618,52 @@ describe("the files in New task's box after a swarm", () => {
 		expect(tile("staged.txt")).not.toBeInTheDocument();
 		expect(tile("later.txt")).toBeInTheDocument();
 		expect(boxText()).toBe(rewritten ?? "");
+	});
+
+	it.each([true, false])("retries a refused goal without reloading after its prepared session disappears (copy available: %s)", async (copied) => {
+		const path = ".ao/attachments/attachment-kept.bin";
+		const bytes = new Uint8Array([0, 255, 42, 128]);
+		const mimeType = "application/octet-stream";
+		h.stagedFrom = { origin: "http://127.0.0.1:3001", sessionId: "prep-1" };
+		const preview = vi.fn().mockResolvedValueOnce(new Response(bytes))
+			.mockImplementation(async () => Response.json({ code: "SESSION_NOT_FOUND" }, { status: 404 }));
+		vi.stubGlobal("fetch", preview);
+		h.daemon.send = { status: 409, code: "CHAT_CONTROLLER_NOT_READY", message: "The agent is not running" };
+		const { user } = renderBox({ onStageAttachments: async () => [path] });
+		fireEvent.change(document.querySelector('input[type="file"]')!, { target: { files: [new File([bytes], "kept.bin", { type: mimeType })] } });
+		await waitFor(() => expect(tile("kept.bin")).toBeInTheDocument());
+		const send = () => press(user, "Send and start swarm");
+		await send();
+		await screen.findByRole("alert");
+		const [file] = readChatSessionDraft(draftScope).composer.attachments;
+		expect(file.path).toBe(path);
+		expect(swarmSends(h.daemon)).toHaveLength(1);
+
+		const data = btoa(String.fromCharCode(...bytes));
+		const read = vi.spyOn(heldFiles, "readHeldFiles").mockResolvedValue(copied ? [{ ...file, data }] : []);
+		try {
+			h.daemon.send = "accept";
+			await send();
+			await waitFor(() => expect(preview).toHaveBeenCalledTimes(2));
+			expect(preview).toHaveBeenLastCalledWith(`http://127.0.0.1:3001/api/v1/sessions/prep-1/preview/files/${path}?raw=true`);
+			await waitFor(() => expect(useSwarmStore.getState().requests).toEqual({}));
+			if (!copied) {
+				expect(screen.getByRole("alert")).toHaveTextContent("The saved attachment could not be read");
+				expect(boxText()).toBe(GOAL);
+				expect(readChatSessionDraft(draftScope).composer.attachments).toEqual([file]);
+				expect(swarmSends(h.daemon)).toHaveLength(1);
+				return;
+			}
+			const sends = swarmSends(h.daemon);
+			expect(sends).toHaveLength(2);
+			expect(sends[1].body!.text).toBe(withAttachmentReferences(GOAL, [".ao/attachments/new-2.png"]));
+			const stages = h.daemon.calls.filter((call) => call.path.endsWith("/attachments"));
+			expect(stages).toHaveLength(2);
+			expect(stages[1].body!.attachments).toEqual([{ mimeType, data }]);
+			expect(boxText()).toBe("");
+		} finally {
+			read.mockRestore();
+		}
 	});
 
 	it("keeps a pasted picture a picture after a refused swarm send, and sends it again", async () => {
