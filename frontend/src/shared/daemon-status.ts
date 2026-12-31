@@ -24,6 +24,7 @@ export type DaemonStatus = {
 	executablePath?: string;
 	workingDirectory?: string;
 	message?: string;
+	hostUpdateRecovery?: { previous: string; converted: string };
 	// Recent daemon stdout/stderr retained by the Electron supervisor for local
 	// troubleshooting. It is never sent to telemetry.
 	details?: string;

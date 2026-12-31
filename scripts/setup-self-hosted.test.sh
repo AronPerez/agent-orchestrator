@@ -18,6 +18,14 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 printf '%s\n' '#!/bin/sh' '[ "${TEST_GLIBC:-2.35}" = none ] && exit 1' 'echo "glibc ${TEST_GLIBC:-2.35}"' > "$tmp/bin/getconf"
 chmod +x "$tmp/bin/getconf"
 printf '%s\n' '#!/bin/sh' 'case "$1" in' \
+	'  host-update)' \
+	'    if [ "$2" = restore ]; then' \
+	'      [ "$3" = --installer ] && [ -n "${TEST_AO_RESTORE_TARGET:-}" ] || exit 1' \
+	'      release="$(readlink "$TEST_AO_HOST_ROOT/current")" || exit 1' \
+	'      [ "$0" = "$release/resources/daemon/ao" ] && [ "$release" != "$TEST_AO_RESTORE_TARGET" ] || exit 1' \
+	'      ln -sfn "$TEST_AO_RESTORE_TARGET" "$TEST_AO_HOST_ROOT/current" || exit 1' \
+	'      printf '\''{"converted_database":""}\n'\''' \
+	'    fi ;;' \
 	'  status)' \
 	'    if [ -n "${TEST_AO_BLOCK_FILE:-}" ]; then' \
 	'      : > "${TEST_AO_BLOCK_FILE}.ready"' \
@@ -458,6 +466,12 @@ SH
 		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
 #!/bin/sh
 case "$1" in
+  host-update)
+    if [ "$2" = restore ]; then
+      [ "$3" = --installer ] && [ ! -f "$TEST_DAEMON_ALIVE" ] && [ -n "$TEST_PRIOR_RELEASE" ] || exit 1
+      ln -sfn "$TEST_PRIOR_RELEASE" "$AO_HOST_INSTALL_DIR/current" || exit 1
+      printf '{"converted_database":"%s/converted.db"}\n' "$AO_DATA_DIR"
+    fi ;;
   status)
     if [ -f "$TEST_STALE_PUBLISHED" ]; then
       if [ -f "$TEST_STALE_OBSERVED" ]; then
@@ -878,21 +892,24 @@ PY
 			TEST_AO_READY_AFTER_INSTALL=1 TEST_LAUNCHCTL_LOG="$tmp/initial-launch.log" \
 			/bin/bash "$script" --bundle "$bundle" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
 		good="$(readlink "$tmp/host/current")"
-		failure=()
+		fail_once=""
+		restore_target=""
 		args=(--bundle "$bundle")
 		plist="$tmp/home/Library/LaunchAgents/dev.aoagents.self-hosted.plist"
 		if [[ "$1" == failed-mac-bootstrap ]]; then
-			failure=(TEST_LAUNCHCTL_FAIL_ONCE="$tmp/fail-once")
+			fail_once="$tmp/fail-once"
 		else
 			rm "$tmp/bin/sleep"
 			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/sleep"
 			chmod +x "$tmp/bin/sleep"
 			args+=(--upgrade)
+			restore_target="$good"
 			python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"] = {"CUSTOM": "1"}; plistlib.dump(d, open(sys.argv[1], "wb"))' "$plist"
 		fi
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
-			TEST_AO_READY_FOR_TARGET="$good" TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" "${failure[@]}" \
+			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_RESTORE_TARGET="$restore_target" \
+			TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" TEST_LAUNCHCTL_FAIL_ONCE="$fail_once" \
 			/bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" == failed-mac-readiness ]]; then
 			grep -q CUSTOM "$plist" || { printf '%s\n' 'Mac upgrade replaced the installed LaunchAgent' >&2; exit 1; }

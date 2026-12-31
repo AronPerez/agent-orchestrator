@@ -365,7 +365,22 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			log.Warn("update database copy continuity check failed", "err", err)
 		}
 	}
-	store, err := openStore(cfg, log, dataDirLock)
+	executable, err := os.Executable()
+	if err != nil {
+		return errors.Errorf("identify host update candidate: %w", err)
+	}
+	hostUpdate, err := sqlite.BeginHostUpdate(executable, cfg.DataDir, dataDirLock)
+	if err != nil {
+		return errors.Errorf("begin host update: %w", err)
+	}
+	defer func() {
+		if retErr != nil {
+			if err := hostUpdate.RecordFailure(); err != nil {
+				log.Warn("record failed host update database generation", "err", err)
+			}
+		}
+	}()
+	store, err := openStore(cfg, log, dataDirLock, hostUpdate)
 	if err != nil {
 		return err
 	}
@@ -2167,9 +2182,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// proxy never gets pinned to a dead port after an ephemeral fallback.
 	// Saved wake ownership is restored even when Connect Mobile is off.
 	// Best-effort: never blocks boot.
-	if err := restoreMobileOnBoot(mobilebridge.Path(cfg.DataDir), bs); err != nil {
-		log.Warn("restore mobile and awake settings on boot failed", "err", err)
-	}
 	go func() {
 		defer sentryobs.RecoverBackground()
 		runRemoteHostAddressPublisher(ctx, bs, cfg.CloudControlPlaneURL, log)
@@ -2201,8 +2213,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 
 	var startupReconcileDone <-chan struct{}
 	var usageLimitResumeDone <-chan struct{}
-	runErr := srv.RunWithReady(ctx, func() {
+	runErr := srv.RunWithReady(ctx, hostUpdate.ReadyToServe, func() {
 		steps.done(stepListen)
+		if err := restoreMobileOnBoot(mobilebridge.Path(cfg.DataDir), bs); err != nil {
+			log.Warn("restore mobile and awake settings on boot failed", "err", err)
+		}
 		emitStartupSteps(telemetrySink, daemonReadyEvent, steps, daemonReadyTotal)
 		if updateCopy.HasTrackedCopy() {
 			updateCopyDone = make(chan struct{})

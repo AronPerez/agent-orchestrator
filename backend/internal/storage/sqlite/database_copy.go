@@ -24,25 +24,36 @@ func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
 }
 
-// copyBeforeArtifactVersionsMove saves a copy of ao.db while its artifact
-// versions are still keyed by path, before any migration or repair runs, so the
-// copy is one the build that wrote it can open. Without the copy the database
-// is not updated.
-func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool) error {
-	var byPath bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
-		SELECT 1 FROM pragma_table_info('session_artifact_versions') WHERE name = 'session_id')`).Scan(&byPath); err != nil {
-		return errors.Errorf("inspect artifact versions: %w", err)
+func (s *HostUpdateStartup) snapshotBeforeOpeningWriter(ctx context.Context, dataDir string, allowNewerSchema bool) error {
+	db, err := sql.Open("sqlite", databaseURI(dataDir)+readOnlyPragmas)
+	if err != nil {
+		return err
 	}
-	if !byPath {
-		return nil
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if !allowNewerSchema {
+		if err := refuseNewerSchema(db, filepath.Join(dataDir, "ao.db")); err != nil {
+			return err
+		}
 	}
-	var hasVersions bool
-	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_artifact_versions)`).Scan(&hasVersions); err != nil {
-		return errors.Errorf("inspect artifact versions: %w", err)
-	}
-	if !hasVersions {
-		return nil
+	return copyBeforeMigration(ctx, db, dataDir, true, s)
+}
+
+func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool, update *HostUpdateStartup) error {
+	if update != nil {
+		if update.state.PID != os.Getpid() || update.state.Ready {
+			return errors.New("host update snapshot requires an owned startup attempt")
+		}
+		if update.state.Snapshot.Name != "" {
+			current, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+			if err != nil {
+				return err
+			}
+			if !update.state.Snapshot.SourceDB.sameFile(current) {
+				return errors.New("database identity changed since the host update snapshot")
+			}
+			return update.verifySnapshot(ctx)
+		}
 	}
 	var bytes int64
 	if err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
@@ -55,7 +66,29 @@ func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir str
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
 	}
 	if err := recordUpdateCopy(dataDir, target); err != nil {
+		if update != nil {
+			return errors.Errorf("save host update snapshot receipt: %w", err)
+		}
 		slog.Warn("update database copy will be retained without expiry tracking", "err", err)
+	}
+	if update != nil {
+		update.state.Snapshot, err = readUpdateCopyReceipt(filepath.Dir(databaseCopyPath(dataDir)))
+		if err != nil {
+			return err
+		}
+		update.state.Ledger, err = migrationLedgerDigest(ctx, db)
+		if err != nil {
+			return err
+		}
+		if err := update.verifySnapshot(ctx); err != nil {
+			return err
+		}
+		if err := update.saveState(); err != nil {
+			return errors.Errorf("bind host update snapshot to its startup attempt: %w", err)
+		}
+	}
+	if update == nil || update.record.PreviousPath == "" {
+		slog.Info("automatic host rollback is unavailable for this database copy", "path", target)
 	}
 	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "duration", time.Since(started))
 	return nil

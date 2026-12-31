@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -427,7 +428,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				store, err := Open(dataDir)
+				store, err := OpenWithDataDirLock(dataDir, false, lock)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -528,7 +529,7 @@ func TestProtectedUpdateCopyRollsBackWithConversationHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := Open(dataDir)
+		store, err := OpenWithDataDirLock(dataDir, false, lock)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -651,8 +652,67 @@ func TestOpenChangesNothingWhenTheDatabaseCopyFails(t *testing.T) {
 	}
 }
 
-func TestOpenMakesNoCopyWithoutArtifactVersions(t *testing.T) {
-	for name, version := range map[string]int64{"new database": 0, "before artifacts": 180, "no versions yet": artifactVersionsByIDMigration(t) - 1} {
+func TestHostUpdateRestoreKeepsConvertedDatabase(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "ao.db")
+	db := openRawDatabase(t, path)
+	mustExec(t, db, `CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('before update')`)
+	backup, err := copyDatabase(t.Context(), db, databaseCopyPath(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `UPDATE fixture SET value = 'after migration'`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(t.TempDir(), "20260101000000-1")
+	if err := os.Mkdir(release, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	update := &HostUpdateStartup{
+		release: release, record: hostUpdateRecord{DataDir: dataDir},
+		state: hostUpdateState{Snapshot: updateCopyReceipt{Name: filepath.Base(backup)}, Ledger: "no-ledger", Failed: files},
+	}
+	if err := update.restoreDatabase(t.Context()); err != nil {
+		t.Fatalf("restore failed update: %v", err)
+	}
+	update.state.Restored = false
+	if err := update.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &HostUpdateStartup{release: release, record: update.record}
+	if err := readHostUpdateFile(restarted.statePath(), &restarted.state); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.restoreDatabase(t.Context()); err != nil {
+		t.Fatalf("resume after exchange before the restored marker: %v", err)
+	}
+	if !restarted.state.Restored {
+		t.Fatal("recovery did not complete its durable marker")
+	}
+	for file, want := range map[string]string{path: "before update", update.state.Converted: "after migration", backup: "before update"} {
+		uri := url.URL{Path: file}
+		reader, err := sql.Open("sqlite", "file:"+uri.EscapedPath()+"?mode=ro&immutable=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reader.Close() })
+		var got string
+		if err := reader.QueryRow(`SELECT value FROM fixture`).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s: got %q, %v, want %q", file, got, err, want)
+		}
+	}
+}
+
+func TestOpenCopiesExistingDatabasesWithPendingMigrations(t *testing.T) {
+	for name, version := range map[string]int64{"new database": 0, "current database": embeddedHead(t), "before artifacts": 180, "no versions yet": artifactVersionsByIDMigration(t) - 1} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := t.TempDir()
 			if version != 0 {
@@ -667,8 +727,13 @@ func TestOpenMakesNoCopyWithoutArtifactVersions(t *testing.T) {
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Dir(databaseCopyPath(dataDir))); !os.IsNotExist(err) {
-				t.Fatalf("a copy was made: %v", err)
+			_, err = os.Stat(databaseCopyPath(dataDir))
+			if version == 0 || version == embeddedHead(t) {
+				if !os.IsNotExist(err) {
+					t.Fatalf("unexpected database copy: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("missing database copy: %v", err)
 			}
 		})
 	}

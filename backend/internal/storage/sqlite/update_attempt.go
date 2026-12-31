@@ -1,0 +1,419 @@
+package sqlite
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
+	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+)
+
+const (
+	hostUpdateRecordName = ".ao-update.json"
+	hostUpdateStateName  = ".ao-update-state.json"
+)
+
+var hostReleaseName = regexp.MustCompile(`^[0-9]{14}-[0-9]+$`)
+
+type hostUpdateRecord struct {
+	DataDir      string         `json:"data_dir"`
+	Candidate    updateCopyFile `json:"candidate"`
+	Build        string         `json:"build"`
+	PreviousPath string         `json:"previous_path,omitempty"`
+	Previous     updateCopyFile `json:"previous,omitempty"`
+	PreviousPID  int            `json:"previous_pid,omitempty"`
+	Desktop      bool           `json:"desktop,omitempty"`
+}
+
+type hostUpdateState struct {
+	PID           int                       `json:"pid"`
+	Snapshot      updateCopyReceipt         `json:"snapshot"`
+	Ledger        string                    `json:"source_ledger,omitempty"`
+	Initial       map[string]updateCopyFile `json:"initial,omitempty"`
+	Failed        map[string]updateCopyFile `json:"failed,omitempty"`
+	Ready         bool                      `json:"ready,omitempty"`
+	Converted     string                    `json:"converted,omitempty"`
+	Prepared      updateCopyFile            `json:"prepared,omitempty"`
+	ConvertedFile updateCopyFile            `json:"converted_file,omitempty"`
+	Restored      bool                      `json:"restored,omitempty"`
+}
+
+type HostUpdateStartup struct {
+	release string
+	record  hostUpdateRecord
+	state   hostUpdateState
+}
+
+func hostRelease(executable string) (string, error) {
+	path, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return "", err
+	}
+	release := filepath.Dir(filepath.Dir(filepath.Dir(path)))
+	if path != releaseExecutable(release) || !hostReleaseName.MatchString(filepath.Base(release)) || filepath.Base(filepath.Dir(release)) != "releases" {
+		return "", nil
+	}
+	return release, nil
+}
+
+func releaseExecutable(release string) string {
+	return filepath.Join(release, "resources", "daemon", "ao")
+}
+
+func PreviousHostExecutable(executable, previousExecutable string) (string, error) {
+	release, err := hostRelease(executable)
+	if err != nil || release == "" {
+		return "", err
+	}
+	previous, err := hostRelease(previousExecutable)
+	if err != nil {
+		return "", err
+	}
+	if previous == "" || previous == release || filepath.Dir(previous) != filepath.Dir(release) {
+		return "", nil
+	}
+	return releaseExecutable(previous), nil
+}
+
+func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid int) (string, error) {
+	selected, err := hostRelease(selectedExecutable)
+	if err != nil || selected == "" {
+		return "", err
+	}
+	var pending hostUpdateRecord
+	if err := readHostUpdateFile(filepath.Join(selected, hostUpdateRecordName), &pending); err != nil {
+		return "", err
+	}
+	if pending.PreviousPID != pid || pending.PreviousPath == "" {
+		return "", nil
+	}
+	previous, err := PreviousHostExecutable(executable, releaseExecutable(pending.PreviousPath))
+	if err != nil || previous == "" {
+		return "", err
+	}
+	stamp, err := statUpdateCopyFile(previous)
+	if err != nil || stamp != pending.Previous {
+		return "", err
+	}
+	return previous, nil
+}
+
+func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) error {
+	if !updateCopyIdentitySupported {
+		return errUpdateCopyIdentity
+	}
+	release, err := hostRelease(executable)
+	if err != nil {
+		return err
+	}
+	if release == "" {
+		return errors.New("update candidate is not a managed host release")
+	}
+	data, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return fmt.Errorf("locate update data directory: %w", err)
+	}
+	candidate, err := statUpdateCopyFile(releaseExecutable(release))
+	if err != nil {
+		return err
+	}
+	record := hostUpdateRecord{DataDir: data, Candidate: candidate, Build: daemonmeta.BuildIdentity(), Desktop: desktop}
+	if record.Build == "" {
+		return errors.New("cannot identify the host update build")
+	}
+	if previousExecutable != "" {
+		if previousPID <= 1 {
+			return errors.New("previous host process is unverified")
+		}
+		previous, err := PreviousHostExecutable(executable, previousExecutable)
+		if err != nil {
+			return err
+		}
+		if previous == "" {
+			return errors.New("previous executable is not a different release from the same host")
+		}
+		record.PreviousPath = filepath.Dir(filepath.Dir(filepath.Dir(previous)))
+		record.PreviousPID = previousPID
+		record.Previous, err = statUpdateCopyFile(previous)
+		if err != nil {
+			return err
+		}
+	}
+	return writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false)
+}
+
+func loadHostUpdate(executable, dataDir string) (*HostUpdateStartup, error) {
+	if !updateCopyIdentitySupported {
+		return nil, nil
+	}
+	release, err := hostRelease(executable)
+	if err != nil || release == "" {
+		return nil, err
+	}
+	update := &HostUpdateStartup{release: release}
+	if err := readHostUpdateFile(filepath.Join(release, hostUpdateRecordName), &update.record); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	data, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	if update.record.DataDir != data {
+		return nil, errors.New("host update belongs to a different data directory")
+	}
+	candidate, err := statUpdateCopyFile(releaseExecutable(release))
+	if err != nil {
+		return nil, err
+	}
+	if candidate != update.record.Candidate || update.record.Build == "" || update.record.Build != daemonmeta.BuildIdentity() {
+		return nil, errors.New("host update candidate executable changed")
+	}
+	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return update, nil
+}
+
+func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostUpdateStartup, error) {
+	update, err := loadHostUpdate(executable, dataDir)
+	if err != nil || update == nil || update.state.Ready {
+		return nil, err
+	}
+	if update.state.Converted != "" || update.state.Restored {
+		return nil, errors.New("host update recovery has already started")
+	}
+	if lock == nil {
+		return nil, errors.New("cannot start the host update without the data directory lock")
+	}
+	selected, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(filepath.Dir(update.release)), "current"))
+	if err != nil || selected != update.release {
+		return nil, errors.Join(errors.New("host update is no longer the selected release"), err)
+	}
+	if update.state.PID == 0 && update.record.PreviousPID != 0 && !processalive.Exited(update.record.PreviousPID) {
+		return nil, errors.New("could not verify the prior host process exited")
+	}
+	if update.state.PID != 0 && !processalive.Exited(update.state.PID) {
+		return nil, errors.New("could not verify the previous host update process exited")
+	}
+	if update.state.PID == 0 {
+		files, err := updateDatabaseFiles(update.record.DataDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		update.state.Initial = files
+	} else if len(update.state.Failed) != 0 {
+		files, err := updateDatabaseFiles(update.record.DataDir)
+		if err != nil || !maps.Equal(update.state.Failed, files) {
+			return nil, errors.Join(errors.New("database changed after the previous startup attempt"), err)
+		}
+	}
+	update.state.PID = os.Getpid()
+	update.state.Failed = nil
+	if err := update.saveState(); err != nil {
+		return nil, err
+	}
+	return update, nil
+}
+
+func (s *HostUpdateStartup) ReadyToServe() error {
+	if s == nil {
+		return nil
+	}
+	if err := readHostUpdateFile(s.statePath(), &s.state); err != nil {
+		return err
+	}
+	if s.state.PID != os.Getpid() || s.state.Converted != "" || s.state.Restored {
+		return errors.New("host update startup no longer owns the update attempt")
+	}
+	s.state.Ready = true
+	return s.saveState()
+}
+
+func (s *HostUpdateStartup) RecordFailure() error {
+	if s == nil {
+		return nil
+	}
+	if err := readHostUpdateFile(s.statePath(), &s.state); err != nil {
+		return err
+	}
+	if s.state.Ready || s.state.PID != os.Getpid() {
+		return nil
+	}
+	files, err := updateDatabaseFiles(s.record.DataDir)
+	if err != nil {
+		return err
+	}
+	if s.state.Snapshot.Name != "" && !s.state.Snapshot.SourceDB.sameFile(files[""]) {
+		return errors.New("database was replaced during host update startup")
+	}
+	s.state.Failed = files
+	return s.saveState()
+}
+
+func updateDatabaseFiles(dataDir string) (map[string]updateCopyFile, error) {
+	path := filepath.Join(dataDir, "ao.db")
+	files := make(map[string]updateCopyFile, 4)
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		stamp, err := statUpdateCopyFile(path + suffix)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[suffix] = stamp
+	}
+	return files, nil
+}
+
+func (s *HostUpdateStartup) statePath() string {
+	return filepath.Join(s.release, hostUpdateStateName)
+}
+
+func (s *HostUpdateStartup) saveState() error {
+	return writeHostUpdateFile(s.statePath(), s.state, true)
+}
+
+func migrationLedgerDigest(ctx context.Context, db *sql.DB) (string, error) {
+	var exists bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'goose_db_version')`).Scan(&exists); err != nil {
+		return "", err
+	}
+	if !exists {
+		return "no-ledger", nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT id, version_id, is_applied FROM goose_db_version ORDER BY id`)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	digest := sha256.New()
+	for rows.Next() {
+		var id, version int64
+		var applied bool
+		if err := rows.Scan(&id, &version, &applied); err != nil {
+			return "", err
+		}
+		_, _ = fmt.Fprintf(digest, "%d:%d:%t\n", id, version, applied)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil)), rows.Err()
+}
+
+func snapshotLedger(ctx context.Context, path string) (string, error) {
+	uri := url.URL{Path: path}
+	db, err := sql.Open("sqlite", "file:"+uri.EscapedPath()+"?mode=ro&immutable=1")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = db.Close() }()
+	return migrationLedgerDigest(ctx, db)
+}
+
+func (s *HostUpdateStartup) snapshotPath() string {
+	return filepath.Join(filepath.Dir(databaseCopyPath(s.record.DataDir)), s.state.Snapshot.Name)
+}
+
+func (s *HostUpdateStartup) verifySnapshot(ctx context.Context) error {
+	name := s.state.Snapshot.Name
+	if filepath.Base(name) != name || !strings.HasPrefix(name, "ao-before-update") || !strings.HasSuffix(name, ".db") {
+		return errors.New("host update snapshot has an invalid file name")
+	}
+	path := s.snapshotPath()
+	if err := checkBackupDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	stamp, err := quietUpdateCopyFile(path)
+	if err != nil {
+		return err
+	}
+	if stamp != s.state.Snapshot.Copy {
+		return errors.New("host update snapshot identity changed")
+	}
+	ledger, err := snapshotLedger(ctx, path)
+	if err != nil {
+		return err
+	}
+	if ledger != s.state.Ledger {
+		return errors.New("host update snapshot migration ledger does not match the attempt")
+	}
+	return nil
+}
+
+func readHostUpdateFile(path string, out any) error {
+	stamp, err := statUpdateCopyFile(path)
+	if err != nil {
+		return err
+	}
+	const limit = 8 << 10
+	if stamp.Size > limit {
+		return errors.New("host update record is too large")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o600 {
+		return errors.New("host update record is not private")
+	}
+	named, err := os.Lstat(path)
+	if err != nil || !os.SameFile(info, named) {
+		return errors.Join(errors.New("host update record changed while opening it"), err)
+	}
+	body, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err != nil {
+		return err
+	}
+	after, err := statUpdateCopyFile(path)
+	if err != nil {
+		return err
+	}
+	if stamp != after || int64(len(body)) != stamp.Size {
+		return errors.New("host update record changed while reading it")
+	}
+	return json.Unmarshal(body, out)
+}
+
+func writeHostUpdateFile(path string, record any, replace bool) error {
+	dir := filepath.Dir(path)
+	file, err := os.CreateTemp(dir, ".ao-update-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(file.Name()) }()
+	writeErr := json.NewEncoder(file).Encode(record)
+	if writeErr == nil {
+		writeErr = file.Sync()
+	}
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return err
+	}
+	rename := fspath.RenameNoReplace
+	if replace {
+		rename = os.Rename
+	}
+	if err := rename(file.Name(), path); err != nil {
+		return err
+	}
+	return syncUpdateCopyDirectory(dir)
+}
