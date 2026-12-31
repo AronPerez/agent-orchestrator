@@ -45,6 +45,7 @@ type server struct {
 	daemon Daemon
 	cfg    SessionConfig
 	mcp    *mcp.Server
+	hosted bool
 
 	toolCalled func(name string, failed bool)
 	cuaTools   func(ctx context.Context) ([]cuaAgentTool, error)
@@ -67,7 +68,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, daemon Daemon, vers
 // daemon stand-in answers through its control plane. The tools, their
 // arguments and their answers are the daemon's here.
 func ServeRender(ctx context.Context, in io.Reader, out io.Writer, daemon Daemon, version string, render, ask bool) error {
-	s := &server{daemon: daemon, cfg: SessionConfigFromEnv()}
+	s := &server{daemon: daemon, cfg: SessionConfigFromEnv(), hosted: true}
 	s.mcp = mcp.NewServer(&mcp.Implementation{Name: "ao", Version: version}, &mcp.ServerOptions{
 		Capabilities: &mcp.ServerCapabilities{Tools: &mcp.ToolCapabilities{}},
 	})

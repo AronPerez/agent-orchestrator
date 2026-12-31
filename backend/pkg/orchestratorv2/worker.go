@@ -5,27 +5,23 @@ import "fmt"
 // WorkerReports is a V2 worker's "Worker Reports" section: it reports done, blocked or waiting to reportsTo. usersOwn:
 // the user started the task, so it answers them, and its reports reach the orchestrator without waking it.
 func WorkerReports(reportsTo string, usersOwn bool) string {
-	return workerReports(reportsTo, usersOwn, "When you have a question, need a decision, or cannot proceed, run", " It wakes the orchestrator.")
+	return workerReports(reportsTo, usersOwn, "When you cannot proceed, run", " It wakes the orchestrator.")
 }
 
 // WorkerReportsAndQuestions is WorkerReports for a host that shows the orchestrator a worker's question card before the user.
 func WorkerReportsAndQuestions(reportsTo string, host Host) string {
-	wakesBlocked := " It wakes the orchestrator, unless the user asked you for this work in this chat: then they are asked here."
-	ask := "When you have a question or need a decision, ask it with your ask-the-user question tool (ao's ask_user, else your own). "
-	if host == Cloud {
-		wakesBlocked = " It wakes the orchestrator."
-	} else {
-		ask = "When you need clarification about your task, ask with your ask-the-user question tool (ao's ask_user, else your own). For choices reserved to the human, follow Decisions for the Human instead. "
+	if host == Local {
+		return workerReports(reportsTo, false, "Use `ao send` for technical clarification from your orchestrator. If blocked without shell access, use the report tool with state blocked. For human input follow Decisions for the Human. When you cannot proceed, run", " It wakes the orchestrator.")
 	}
-	return workerReports(reportsTo, false, ask+
+	return workerReports(reportsTo, false, "When you have a question or need a decision, ask it with your ask-the-user question tool (ao's ask_user, else your own). "+
 		"The user answers it in this chat; unless it is about work they asked you for here themselves, your orchestrator sees it first and answers what it can. "+QuestionRule+" Give it a header that names the decision, such as \"Clear old build files?\". "+
-		"When you cannot proceed for another reason, or have no such tool, run", wakesBlocked)
+		"When you cannot proceed for another reason, or have no such tool, run", " It wakes the orchestrator.")
 }
 
 func workerReports(reportsTo string, usersOwn bool, blocked, wakesBlocked string) string {
 	intro, wakes := "Report to "+reportsTo+" only when it matters.", " It wakes the orchestrator."
 	if usersOwn {
-		intro = "The user started this task themselves, so give results and questions to them in your reply. Also send a report at the points below: the orchestrator gets it with its next turn, so it knows what you did, but it is not woken by it unless the user asked it to watch this task."
+		intro = "The user started this task themselves, so give results to them in your reply. Also send a report at the points below: the orchestrator gets it with its next turn, so it knows what you did, but it is not woken by it unless the user asked it to watch this task."
 		wakes, wakesBlocked = "", ""
 	}
 	return `## Worker Reports
@@ -82,7 +78,7 @@ func askReview(host Host) string {
 	return "When the PR or its fixes are ready and they haven't said, call `ask_user` once with `reviewPr` set to its URL: \"The date filter [PR](link) is ready. Want it reviewed, and by which agent?\" " +
 		"Only users who usually review their PRs see that card. It lets them pick the agent and model, and starts that review itself, so don't start it again; if they only say yes, as on a phone, start it as below. " +
 		"If you can't ask that way, or are told the user was not asked, start nothing and don't ask in another way. " +
-		"If they asked for a review without naming the agent, add `reviewAsked`, which always shows the card; without the card, ask them for the agent in your reply."
+		"If they asked for a review without naming the agent, add `reviewAsked`, which always shows the card; without the card, use the decision ledger for the missing agent."
 }
 
 // startReview is how to start a review the user agreed to with command, or, on a host that can't keep it to the PR and

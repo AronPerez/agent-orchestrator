@@ -107,8 +107,9 @@ func (s *Service) WaitForLostAgentChecks() { s.lostAgents.Wait() }
 func (s *Service) SetReviewerLookInterval(every time.Duration) { s.reviewerLooks.every = every }
 
 // LookForReviewer looks once for the reviewer of one generation.
-func (s *Service) LookForReviewer(owner domain.ConversationOwner, generation string) (done bool, err error) {
-	return s.lookForReviewer(context.Background(), owner, providerHostID(StartConfig{Owner: owner}), generation)
+func (s *Service) LookForReviewer(owner domain.ConversationOwner, generation string, proven bool) (done bool, err error) {
+	look := &reviewerLook{generation: generation, proven: proven}
+	return s.lookForReviewer(context.Background(), owner, providerHostID(StartConfig{Owner: owner}), look)
 }
 
 // StopReviewerLooks ends the looks that go on, so only a later event starts one.
