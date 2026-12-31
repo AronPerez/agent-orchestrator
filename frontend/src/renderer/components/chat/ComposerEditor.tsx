@@ -21,6 +21,7 @@ import {
 	CLEAR_HISTORY_COMMAND,
 	COMMAND_PRIORITY_HIGH,
 	COMMAND_PRIORITY_LOW,
+	COMMAND_PRIORITY_NORMAL,
 	DecoratorNode,
 	getDOMSelectionFromTarget,
 	HISTORY_MERGE_TAG,
@@ -65,6 +66,7 @@ import {
 import { Image as ImageIcon } from "@/components/app-icons";
 import { useTranslation } from "react-i18next";
 import { continuesMentionName, countMentionText, mentionSplitter, mentionText, uniqueMentions, type ComposerMention } from "../../lib/cloud-mentions";
+import { withoutHeldPictures } from "../../lib/chat-drafts";
 import { cn } from "../../lib/utils";
 import { AOMascot } from "../AOMascot";
 import type { DictationStage } from "./useDictation";
@@ -1368,6 +1370,16 @@ const EditorBridge = forwardRef<
 		if (caretTarget) caretTarget.node.select(caretTarget.offset, caretTarget.offset);
 	}), [editor]);
 
+	// A held picture's name means nothing once it is text, here or in another box.
+	useEffect(() => editor.registerCommand(PASTE_COMMAND, (event) => {
+		const copied = "clipboardData" in event && !event.clipboardData?.files?.length ? event.clipboardData?.getData("text/plain") ?? "" : "";
+		const text = withoutHeldPictures(copied);
+		if (text === copied) return false;
+		event.preventDefault();
+		$addUpdateTag(HISTORY_PUSH_TAG);
+		$getSelection()?.insertRawText(text);
+		return true;
+	}, COMMAND_PRIORITY_NORMAL), [editor]);
 	// Pasted web links become clickable link chips immediately (no trailing space needed),
 	// unless pasted inside a code block, inline code span, or markdown `[label](` target.
 	useEffect(() => editor.registerCommand(PASTE_COMMAND, (event) => {
