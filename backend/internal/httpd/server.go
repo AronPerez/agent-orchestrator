@@ -94,6 +94,9 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	primary := srv.router
+	if chat, ok := deps.Conversations.(interface{ StopChatWakes() }); ok {
+		srv.http.RegisterOnShutdown(chat.StopChatWakes)
+	}
 	if cfg.Pprof && cfg.Host == config.LoopbackHost {
 		profileCtx, cancelProfiles := context.WithCancel(context.Background())
 		srv.http.RegisterOnShutdown(cancelProfiles)

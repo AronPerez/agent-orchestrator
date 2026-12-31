@@ -10767,6 +10767,36 @@ describe("SessionInspector modular sidebar", () => {
     scrolled.mockRestore();
   });
 
+  it.each(["behind", "in front"] as const)("keeps the front tab in view when a side panel tab is added %s", (place) => {
+    const key = `ao-scroll-add-${place}`;
+    const s = session([], { id: key });
+    function Host() {
+      const currentView = useUiStore((ui) => ui.inspectorSessions[key]?.view ?? "summary");
+      return <SessionInspector isInspectorVisible session={s} view={place === "behind" ? "summary" : currentView} />;
+    }
+    renderWithQuery(<Host />);
+    const strip = document.querySelector(".session-inspector__tablist") as HTMLElement;
+    const scrollTo = vi.fn();
+    Object.defineProperties(strip, {
+      scrollLeft: { configurable: true, value: 0 },
+      scrollTo: { configurable: true, value: scrollTo },
+      scrollWidth: { configurable: true, value: 400 },
+    });
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      act(() => {
+        useUiStore.getState().openInspectorTab(key, "files");
+        if (place === "in front") useUiStore.getState().setInspectorView(key, "files");
+      });
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(scrollTo).not.toHaveBeenCalled();
+      const target = place === "behind" ? "Summary" : "Files";
+      expect((scrolled.mock.contexts.at(-1) as Element | undefined)?.textContent).toContain(target);
+    } finally {
+      scrolled.mockRestore();
+    }
+  });
+
   it("names an orchestrator's Summary after its bot, in the tab and the + menu, with the bot's details on top", async () => {
     useUiStore.setState({ developerMode: true });
     renderWithQuery(
