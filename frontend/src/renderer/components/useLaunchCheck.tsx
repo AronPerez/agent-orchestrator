@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleCheck, X } from "@/components/app-icons";
 import { replaceSharedAttachments } from "../hooks/useFileAttachments";
@@ -108,6 +108,12 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		return true;
 	};
 
+	const filesReady = useRef<() => void>(undefined);
+	// New task renders again when the composer reports its held files.
+	useEffect(() => {
+		if (filesReady.current && !composerRef.current?.hasPendingAttachments?.()) filesReady.current();
+	});
+
 	/** Settles the send that holds the box. Reports whether to ask again later. */
 	const settleHeld = async (delivery: ChatComposerDelivery, isCurrent: () => boolean): Promise<boolean> => {
 		const id = delivery.clientMessageId;
@@ -117,6 +123,17 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		// Nobody can say what became of a Cloud send. Its text comes back, and Send repeats the same request. Cloud takes
 		// an id again only for the same request, and with files would send the old ones, so an edited text goes out as a new one.
 		const outcome: LaunchOutcome = launch?.cloud ? { kind: "none" } : await askLaunchOutcome(hostId, id);
+		while (isCurrent() && composerRef.current?.hasPendingAttachments?.()) {
+			await new Promise<void>((resolve) => {
+				const finish = () => {
+					clearTimeout(timer);
+					filesReady.current = undefined;
+					resolve();
+				};
+				const timer = setTimeout(finish, ASK_AGAIN_MS);
+				filesReady.current = finish;
+			});
+		}
 		const box = composerRef.current;
 		// A file still loading would be saved over the files put back here.
 		if (!isCurrent() || box?.hasUnsavedText?.() || box?.hasPendingAttachments?.()) return true;
@@ -200,6 +217,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const unsubscribe = subscribeChatDraftRuntime(draftScope, () => void ask());
 		return () => {
 			closed = true;
+			filesReady.current?.();
 			clearTimeout(timer);
 			unsubscribe();
 		};
