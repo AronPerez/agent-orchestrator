@@ -2121,9 +2121,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
 		},
 	}
-	if decisionSync != nil {
+	apiDeps.DecisionPeers = decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler}
+	if decisionSync.server != nil {
 		apiDeps.DecisionSync = decisionSync.server
-		apiDeps.DecisionPeers = decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler}
 		apiDeps.DecisionIdentity = decisionSync.repairer
 	}
 	srv, err := httpd.NewWithDeps(cfg, log, termMgr, apiDeps)
