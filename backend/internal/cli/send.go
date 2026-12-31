@@ -343,7 +343,10 @@ func (c *commandContext) sendMessage(ctx context.Context, opts sendOptions) (str
 			source.prefix = ""
 		}
 		if !opts.recoverOnly {
-			message = source.prefix + domain.WithoutSenderHeader(message, source.senderName, source.senderSessionID)
+			if c.remote == nil || source.senderHost == nil {
+				message = domain.WithoutSenderHeader(message, source.senderName, source.senderSessionID)
+			}
+			message = source.prefix + message
 		}
 	}
 
