@@ -869,7 +869,11 @@ func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.S
 }
 
 const selectSwarmSubagentStarts = `-- name: SelectSwarmSubagentStarts :many
-SELECT created_at FROM sessions WHERE parent_session_id = ?1 AND kind = 'subagent'
+SELECT sessions.created_at FROM sessions
+WHERE sessions.parent_session_id = ?1 AND kind = 'subagent'
+UNION ALL
+SELECT swarm_deleted_subagent_starts.created_at FROM swarm_deleted_subagent_starts
+WHERE swarm_deleted_subagent_starts.parent_session_id = ?1
 `
 
 func (q *Queries) SelectSwarmSubagentStarts(ctx context.Context, sessionID string) ([]time.Time, error) {
