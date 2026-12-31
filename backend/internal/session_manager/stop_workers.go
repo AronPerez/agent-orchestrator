@@ -172,7 +172,7 @@ func (m *Manager) ForceStopWorkersForShutdown(
 
 			terminatedPIDs, survivingPIDs := waitForPIDsExit(ctx, t.pids, survivorPollTimeout)
 
-			cleanupErr := errors.Join(t.inspectErr, shellErr, reviewErr, stopErr)
+			cleanupErr := errors.Join(t.inspectErr, shellErr, stopFailures(rec, reviewErr, stopErr))
 			if cleanupErr != nil || len(survivingPIDs) > 0 {
 				var receiptErr error
 				if len(terminatedPIDs) > 0 {
