@@ -515,3 +515,30 @@ func TestAReportRetriedWhileItsMessageIsRefusedAfterARestartStillComes(t *testin
 	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return sentTo("go on", q.conv) == 1 })
 	q.got(1, "tests pass")
 }
+
+func TestAQueuedSwitchThatFailsAfterRecoveryReturnsItsReport(t *testing.T) {
+	h, _, driver := newEditHarness(t, false)
+	q := queueReportsOn(t, h)
+	wakes := q.saveBeforeARestart(func(q *queuedReports, _ *reportWakes) error {
+		_, _, err := switchAndSend(context.Background(), q.harness, testSession,
+			domain.ProviderSwitchRequest{TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "other-agent", QueueWhenBusy: true},
+			ports.ChatUserMessage{Text: "for the other agent", ClientMessageID: "other", Origin: domain.MessageOriginHuman})
+		return err
+	})
+	saved := q.nextQueued()
+	wakes.retry()
+	q.owes("tests pass", saved)
+
+	driver.mu.Lock()
+	driver.startErr = errProviderSwitchTarget
+	resumed := driver.resumed["thread-1"]
+	driver.mu.Unlock()
+	q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
+	q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		turn, ok := turnByID(s, saved)
+		return ok && turn.State == domain.TurnStateFailed
+	})
+	q.owes("tests pass", "")
+	q.owes("tests pass", q.send("go on"))
+	q.got(1, "tests pass", q.conv, resumed)
+}
