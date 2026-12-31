@@ -126,9 +126,14 @@ func (e *editedChat) restarted() *fakeConversation {
 		}},
 	})
 	e.t.Cleanup(func() { e.svc.StopAll(context.Background()) })
+	session, _, err := e.st.GetSession(context.Background(), testSession)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	kept.providerConversationID = session.Metadata.ProviderConversationID
 	ctrl, err := e.svc.Start(context.Background(), chatsvc.StartConfig{
 		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
-		WorkspacePath: e.t.TempDir(), ProviderConversationID: "thread-1",
+		WorkspacePath: e.t.TempDir(), ProviderConversationID: session.Metadata.ProviderConversationID,
 	})
 	if err != nil {
 		e.t.Fatal(err)
@@ -276,6 +281,7 @@ func TestAnEditDoesNotRepeatAReportAnotherMessageBrought(t *testing.T) {
 			next := e.send("go on")
 			e.owes("tests pass", next)
 			e.finishTurn("provider-turn-2", 2)
+			e.atWork("provider-turn-2")
 
 			e.mustEdit(refused, withBlock)
 			e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source)

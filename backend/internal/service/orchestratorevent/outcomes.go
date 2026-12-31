@@ -928,6 +928,22 @@ func (o *Outcomes) UserMessage(ctx context.Context, orchestrator domain.SessionR
 	}
 }
 
+// EditedMessage hears that the user edited a message and it went out again as turnID, with the notes in hidden.
+// A repo note among them that is owed counts as told, unless the repos changed since.
+func (o *Outcomes) EditedMessage(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+	if !o.v2(ctx) || orchestrator.ProjectID == "" {
+		return
+	}
+	note, names := o.repoNote(ctx, orchestrator)
+	if note == "" || !strings.Contains(hidden, reposNow(names)) {
+		return
+	}
+	o.mu.Lock()
+	o.repos[orchestrator.ID] = toldRepos{names: names, turnID: turnID}
+	o.mu.Unlock()
+	o.forgetDroppedRepoNote(ctx, turnID)
+}
+
 // RepoNote says what changed in an orchestrator's repos since it was last told, or lists them when it has not
 // been told since the daemon started; "" when nothing changed. Repos can change while it works, and its prompt
 // only catches up on a restart, so its next message carries the change. The note counts as told by the wake wakeKey.
@@ -999,7 +1015,7 @@ func (o *Outcomes) repoNote(ctx context.Context, orchestrator domain.SessionReco
 	if known && slices.Equal(told.names, names) {
 		return "", names
 	}
-	current := "Your repos now: " + repoList(names) + ". REPOS.md lists them, and workers you start get a checkout of each."
+	current := reposNow(names)
 	if !known {
 		return current, names
 	}
@@ -1030,6 +1046,10 @@ func repoNames(repos []domain.WorkspaceRepoRecord) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+func reposNow(names []string) string {
+	return "Your repos now: " + repoList(names) + ". REPOS.md lists them, and workers you start get a checkout of each."
 }
 
 func repoList(names []string) string {

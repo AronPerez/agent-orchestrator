@@ -45,7 +45,7 @@ type fakeStore struct {
 	recoverableReviews     []domain.Review
 	recoverableReviewsErr  error
 	recoveryErrors         map[string]string
-	settledReviewIDs       []string
+	releasedReviewIDs      []string
 }
 
 func (f *fakeStore) UpsertReview(_ context.Context, r domain.Review) error {
@@ -104,8 +104,8 @@ func (f *fakeStore) SetReviewInterfaceMode(_ context.Context, id string, mode do
 	}
 	return updated, nil
 }
-func (f *fakeStore) SettleReviewChatWork(_ context.Context, reviewID string, _ time.Time) error {
-	f.settledReviewIDs = append(f.settledReviewIDs, reviewID)
+func (f *fakeStore) ReleaseReviewChat(_ context.Context, reviewID string, _ time.Time) error {
+	f.releasedReviewIDs = append(f.releasedReviewIDs, reviewID)
 	for harness, review := range f.reviews {
 		if review.ID == reviewID {
 			review.ControllerGeneration = ""
@@ -1342,8 +1342,8 @@ func TestRestoreReviewerFallsBackFromUnavailableChat(t *testing.T) {
 	if _, err := eng.RestoreReviewer(context.Background(), worker.ID); err != nil {
 		t.Fatalf("RestoreReviewer: %v", err)
 	}
-	if len(store.settledReviewIDs) != 1 || store.settledReviewIDs[0] != old.ID {
-		t.Fatal("unavailable Chat work was not settled")
+	if len(store.releasedReviewIDs) != 1 || store.releasedReviewIDs[0] != old.ID {
+		t.Fatal("unavailable Chat was not released")
 	}
 	if store.runs[0].Status != domain.ReviewRunFailed || store.runs[0].FailureReason != domain.ReviewFailureProcessExited {
 		t.Fatalf("unavailable Chat left the review run %+v, want failed process_exited", store.runs[0])
@@ -4390,8 +4390,9 @@ func TestArchiveReviewerHidesSurfaceAndPreservesHistoryUntilNewReview(t *testing
 				t.Fatalf("saved results: %+v %+v", preserved, cancelled)
 			}
 			if mode == domain.ReviewerInterfaceChat {
+				// The launcher does not prove the reviewer gone, so its work stays open.
 				snapshot, err := store.LoadConversationSnapshot(ctx, "archive-conversation")
-				if err != nil || len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "Keep this history" || snapshot.Turns[0].State != domain.TurnStateFailed || snapshot.Activities[0].Status != domain.ActivityStatusFailed {
+				if err != nil || len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "Keep this history" || snapshot.Turns[0].State != domain.TurnStateRunning || snapshot.Activities[0].Status != domain.ActivityStatusPending {
 					t.Fatalf("saved conversation: %+v, %v", snapshot, err)
 				}
 				if claimed, err := store.ClaimReviewChatController(ctx, review.ID, "provider-1", "late-generation", now); err != nil || claimed {

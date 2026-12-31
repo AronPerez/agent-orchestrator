@@ -195,6 +195,7 @@ import { useOrchestratorReplyState } from "../stores/orchestrator-reply-store";
 import { applyOrder, type GroupOrder, isPinnedWorker, mergeListedOrder, pinnedFirst, pruneGroupOrder, sessionsFiledElsewhere, splitGroupOrder } from "../lib/sidebar-order";
 import { isUrgentMarker, useSidebarGroup } from "../hooks/useSidebarGroup";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { useConfirmedCloudSignOut } from "./useConfirmedCloudSignOut";
 import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
 import { CreateProjectFlow, type CloneProjectInput, type CreateProjectInput } from "./CreateProjectFlow";
 import { ResizeHandle } from "./ResizeHandle";
@@ -603,9 +604,9 @@ type SidebarProps = {
 	/** Chrome height to clear when underTopbar is set. Defaults to --size-toolbar. */
 	topbarOffset?: "toolbar" | "titlebar" | "trafficLights" | "session";
 	workspaceError?: string;
+	sourceNotices?: readonly SidebarSourceNotice[];
 	/** Nothing is known of the lists yet. */
 	loading?: boolean;
-	sourceNotices?: readonly SidebarSourceNotice[];
 	workspaces: WorkspaceSummary[];
 	remoteHosts?: RemoteHost[];
 	onCreateRemoteProject: (hostId: string, input: CreateProjectInput) => Promise<void>;
@@ -781,8 +782,8 @@ export const Sidebar = memo(function Sidebar({
 	underTopbar = true,
 	topbarOffset = "toolbar",
 	workspaceError,
-	loading = false,
 	sourceNotices = NO_SOURCE_NOTICES,
+	loading = false,
 	workspaces,
 	remoteHosts = [],
 	onCreateRemoteProject,
@@ -1626,7 +1627,6 @@ export const Sidebar = memo(function Sidebar({
 					</SidebarGroupContent>
 				</SidebarGroup>
 			</SidebarContent>
-			{isCollapsed ? null : <SidebarSourceNotices notices={unshownNotices} />}
 			</>
 			)}
 
@@ -1635,6 +1635,7 @@ export const Sidebar = memo(function Sidebar({
 			    left and the Mobile menu (Connect mobile, Stay Awake) and Settings
 			    as icons. No divider. Bottom spacing stays inside the footer so
 			    there is no empty strip beneath it. */}
+			{isCollapsed ? null : <SidebarSourceNotices notices={unshownNotices} />}
 			<SidebarFooter
 				className="relative mt-auto gap-0 overflow-hidden px-2 !pb-2 !pt-0 transition-[padding] duration-moderate ease-linear group-data-[collapsible=icon]:min-h-20 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:overflow-visible group-data-[collapsible=icon]:px-1.5 group-data-[collapsible=icon]:!pb-2 group-data-[collapsible=icon]:!pt-1.5"
 			>
@@ -4288,43 +4289,6 @@ function CloudAccountMenuContent({ side, onSignOut }: { side: "top" | "right"; o
 			</DropdownMenuItem>
 		</DropdownMenuContent>
 	);
-}
-
-/**
- * Sign out of Orchestrator Cloud after a confirmation, as logging out of an
- * agent asks first. The dialog sits in the account menu's root, not its
- * content: the content unmounts as soon as the menu closes.
- */
-function useConfirmedCloudSignOut() {
-	const { t } = useTranslation();
-	const { signOut } = useCloudSession();
-	const [open, setOpen] = useState(false);
-	const [busy, setBusy] = useState(false);
-	const [error, setError] = useState<string | null>(null);
-	const confirm = () => {
-		setBusy(true);
-		setError(null);
-		void signOut()
-			.then(() => setOpen(false), (failure: unknown) => setError(failure instanceof Error ? failure.message : String(failure)))
-			.finally(() => setBusy(false));
-	};
-	const dialog = (
-		<ConfirmDialog
-			open={open}
-			title={t("shell.signOutConfirmTitle")}
-			description={t("shell.signOutConfirmDescription")}
-			confirmLabel={t("shell.signOut")}
-			destructive
-			busy={busy}
-			error={error}
-			onConfirm={confirm}
-			onOpenChange={(next) => {
-				setOpen(next);
-				if (!next) setError(null);
-			}}
-		/>
-	);
-	return { requestSignOut: () => setOpen(true), signOutDialog: dialog };
 }
 
 // CloudAccountRow: the avatar alone for an existing cloud session (the

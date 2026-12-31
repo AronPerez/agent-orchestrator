@@ -295,6 +295,68 @@ func (q *Queries) ListPromptedTurnsNotCompletedSince(ctx context.Context, arg Li
 	return items, nil
 }
 
+const listReportsLeftWithTurn = `-- name: ListReportsLeftWithTurn :many
+SELECT id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at FROM reports WHERE delivered_turn_id = ?1 AND delivery_state <> 'pending'
+`
+
+func (q *Queries) ListReportsLeftWithTurn(ctx context.Context, turnID string) ([]Report, error) {
+	rows, err := q.db.QueryContext(ctx, listReportsLeftWithTurn, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Report{}
+	for rows.Next() {
+		var i Report
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.ProjectID,
+			&i.State,
+			&i.Note,
+			&i.Message,
+			&i.CreatedAt,
+			&i.DeliveryState,
+			&i.AvailableAt,
+			&i.SettlementDeadline,
+			&i.RepeatCount,
+			&i.ClaimToken,
+			&i.ClaimedAt,
+			&i.DeliveryAttempts,
+			&i.AcknowledgedAt,
+			&i.LastError,
+			&i.DeliveryBatchID,
+			&i.VerificationState,
+			&i.VerificationEvidence,
+			&i.VerificationStartedAt,
+			&i.VerificationCompletedAt,
+			&i.VerificationWorkspaceRevision,
+			&i.VerificationInteractionAt,
+			&i.UnacknowledgedAttempts,
+			&i.TargetSessionID,
+			&i.DeliveredTurnID,
+			&i.FilterDecision,
+			&i.FilterReason,
+			&i.FollowUpID,
+			&i.WakeKey,
+			&i.WaitingOnSessionID,
+			&i.MovesToSessionID,
+			&i.MaybeSent,
+			&i.MovedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUntriedTurns = `-- name: ListUntriedTurns :many
 SELECT turn.id FROM conversation_turns AS turn
 WHERE turn.handled_by_session_id = ?1 AND turn.handled_by_review_id IS NULL
@@ -562,11 +624,14 @@ SELECT EXISTS (
     WHERE turn.id = ?1 AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
       AND turn.retry_of_turn_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
-      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending')
+      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
+          AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
+              AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')))
 )
 `
 
-// A retry or an edit repeats another message's reports without owning them.
+// A retry or an edit repeats another message's reports without owning them. The
+// results of subagents that a stop ended stay with the message it took back.
 func (q *Queries) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, turnGaveReportsBack, turnID)
 	var exists bool

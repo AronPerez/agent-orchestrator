@@ -115,6 +115,9 @@ func (c *DecisionPeersController) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	results, err := c.Svc.SyncNow(r.Context(), req.HostID)
 	switch {
+	case errors.Is(err, decisionsync.ErrLocalOnly):
+		envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LOCAL_ONLY", err.Error(), nil)
+		return
 	case errors.Is(err, decisionsync.ErrPeerNotLinked):
 		envelope.WriteAPIError(w, r, http.StatusNotFound, "not_found", "DECISION_PEER_NOT_FOUND", err.Error(), nil)
 		return
@@ -136,6 +139,8 @@ func (c *DecisionPeersController) sync(w http.ResponseWriter, r *http.Request) {
 func writeLinkError(w http.ResponseWriter, r *http.Request, err error) {
 	status, code := http.StatusBadRequest, "DECISION_SYNC_LINK_INVALID"
 	switch {
+	case errors.Is(err, decisionsync.ErrLocalOnly):
+		status, code = http.StatusForbidden, "LOCAL_ONLY"
 	case errors.Is(err, decisionsync.ErrLinkSelf):
 		status, code = http.StatusConflict, "DECISION_SYNC_SAME_IDENTITY"
 	case errors.Is(err, decisionsync.ErrLinkHostChanged):

@@ -821,7 +821,7 @@ func TestReviewGettersMissing(t *testing.T) {
 	}
 }
 
-func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
+func TestReleaseReviewChatKeepsOpenWork(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	seedProject(t, s, "review-cleanup")
@@ -860,7 +860,7 @@ func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
 		t.Fatalf("upsert approval: %v", err)
 	}
 
-	if err := s.SettleReviewChatWork(ctx, review.ID, now.Add(time.Minute)); err != nil {
+	if err := s.ReleaseReviewChat(ctx, review.ID, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := s.GetReviewByID(ctx, review.ID)
@@ -871,11 +871,11 @@ func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load conversation: %v", err)
 	}
-	if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != domain.TurnStateFailed {
-		t.Fatalf("reviewer turns = %+v, want one failed turn", snapshot.Turns)
+	if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != domain.TurnStateRunning {
+		t.Fatalf("reviewer turns = %+v, want one running turn", snapshot.Turns)
 	}
-	if len(snapshot.Activities) != 1 || snapshot.Activities[0].Status != domain.ActivityStatusFailed {
-		t.Fatalf("reviewer activities = %+v, want one failed approval", snapshot.Activities)
+	if len(snapshot.Activities) != 1 || snapshot.Activities[0].Status != domain.ActivityStatusPending {
+		t.Fatalf("reviewer activities = %+v, want one open approval", snapshot.Activities)
 	}
 }
 

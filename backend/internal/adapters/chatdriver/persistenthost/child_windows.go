@@ -29,6 +29,9 @@ func configureProviderProcess(cmd *exec.Cmd) {
 // endProviderGroup: the provider tree died with its host's Job Object.
 func endProviderGroup(int, string) bool { return true }
 
+// providerGroupGone: the same, once the host is gone.
+func providerGroupGone(int, string) (gone, leads bool) { return true, false }
+
 // ownProcessGroup: no group is signalled here, so this service is in none.
 var ownProcessGroup = func() int { return 0 }
 
