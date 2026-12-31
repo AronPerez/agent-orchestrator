@@ -15531,6 +15531,7 @@ export interface components {
             /** @enum {string} */
             triggerSource: "manual" | "agent" | "auto";
             verdict: string;
+            waitingForReviewer?: boolean;
             /** @enum {string} */
             workerNotice?: "" | "pending" | "sent" | "failed";
             /** Format: date-time */

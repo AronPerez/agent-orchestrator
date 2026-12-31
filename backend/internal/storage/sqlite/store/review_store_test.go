@@ -194,7 +194,10 @@ func TestReviewPassLastActivityReadsOnlyThePassTurn(t *testing.T) {
 	}
 	want := func(reviewID, clientMessageID string, when time.Time) {
 		t.Helper()
-		got, err := s.ReviewPassLastActivity(ctx, reviewID, clientMessageID)
+		got, waiting, err := s.ReviewPassProgress(ctx, reviewID, clientMessageID)
+		if waiting {
+			t.Fatalf("unexpected waiting state for %s %s", reviewID, clientMessageID)
+		}
 		if err != nil || !got.Equal(when) {
 			t.Fatalf("last activity of %s %s = %v (err %v), want %v", reviewID, clientMessageID, got, err, when)
 		}
@@ -220,7 +223,9 @@ func TestReviewPassLastActivityReadsOnlyThePassTurn(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("append: %v %v", created, err)
 	}
-	want("activity", "review-batch:b2", time.Time{})
+	if got, waiting, err := s.ReviewPassProgress(ctx, "activity", "review-batch:b2"); err != nil || !waiting || !got.IsZero() {
+		t.Fatalf("queued pass: activity %v, waiting %v, error %v", got, waiting, err)
+	}
 	_, err = s.ReserveQueuedTurnForPromotion(ctx, conversation.ID, "turn-waiting", at(4))
 	must(err)
 	must(s.CompleteQueuedTurnPromotion(ctx, conversation.ID, "turn-waiting", turn, domain.ConversationActivity{
