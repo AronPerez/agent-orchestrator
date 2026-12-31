@@ -209,6 +209,7 @@ type Service struct {
 	// providerHostGone reports proof that a session's chat host and agent are
 	// gone; lostAgentWaits space the looks for it after a connection drops.
 	providerHostGone func(domain.SessionID) bool
+	killedWithAgent  func(domain.SessionID) bool
 	lostAgentWaits   []time.Duration
 	lostAgents       sync.WaitGroup
 	onlyHostExited   func(error) bool
@@ -396,6 +397,9 @@ type Options struct {
 	// gone, without connecting to a host. Nil leaves a lost connection's work
 	// for a resume.
 	ProviderHostGone func(domain.SessionID) bool
+	// KilledWithAgent reports proof that both were killed, which leaves a record
+	// that refuses another start until the computer restarts.
+	KilledWithAgent func(domain.SessionID) bool
 	// OnlyHostExited reports that StopProviderHost failed only because the host
 	// had been killed, and that the agent it left behind is proven gone.
 	OnlyHostExited func(error) bool
@@ -500,6 +504,7 @@ func New(opts Options) *Service {
 		onEffortChanged:        opts.OnEffortChanged,
 		stopProviderHost:       opts.StopProviderHost,
 		providerHostGone:       opts.ProviderHostGone,
+		killedWithAgent:        opts.KilledWithAgent,
 		lostAgentWaits:         lostAgentWaits,
 		onlyHostExited:         opts.OnlyHostExited,
 		reviewerLooks:          reviewerLooks{every: reviewerLookInterval, open: map[string]*reviewerLook{}},

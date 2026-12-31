@@ -47,6 +47,8 @@ type startingTask struct {
 	killed  chan struct{}
 	// failSettle fails the next write that ends an interrupted start.
 	failSettle bool
+	// later is how far the service's clock is ahead.
+	later time.Duration
 }
 
 // reach ends the calling goroutine where the service is killed.
@@ -192,6 +194,7 @@ func (s *startingTask) serve() {
 	svc := chatsvc.New(chatsvc.Options{
 		Store: store, Sessions: s.st, Drivers: turnlessDrivers{driver}, Log: log, NewID: uuid.NewString,
 		Activity: lifecycle.New(s.st, nil), ProviderHostGone: s.hostGone, StopProviderHost: stopHost,
+		KilledWithAgent: func(id domain.SessionID) bool { return persistenthost.KilledWithAgent(s.hostedChat.folder, string(id)) },
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
 			snapshot, err := s.st.LoadConversationSnapshot(ctx, id)
 			return chatsvc.ConversationRows{
@@ -205,6 +208,7 @@ func (s *startingTask) serve() {
 		Chat: startLauncher{svc, s}, Lifecycle: lifecycle.New(s.st, nil), DataDir: s.hostedChat.folder,
 		BrowserCapabilities: browsersvc.NewAuthority(), BackgroundContext: s.t.Context(), Logger: log, ReconcileWorkers: 1,
 		LookPath: func(string) (string, error) { return "/bin/true", nil },
+		Clock:    func() time.Time { return time.Now().Add(s.later) },
 	})
 	s.svc, s.manager = svc, manager
 	s.t.Cleanup(func() {

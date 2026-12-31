@@ -35,7 +35,9 @@ func (s *Service) lookForLostAgent(c *Controller) {
 			s.awaitLostReviewer(c)
 			return
 		}
-		if !s.awaitProviderHostGone(c.sessionID) {
+		if !s.awaitProof(c.sessionID, func(id domain.SessionID) bool {
+			return s.providerHostGone(id) || (s.killedWithAgent != nil && s.killedWithAgent(id))
+		}) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), lostAgentSettleLimit)
@@ -46,15 +48,19 @@ func (s *Service) lookForLostAgent(c *Controller) {
 	}()
 }
 
-// awaitProviderHostGone looks a few times for that proof.
+// awaitProviderHostGone looks a few times for proof that id can start again.
 func (s *Service) awaitProviderHostGone(id domain.SessionID) bool {
+	return s.awaitProof(id, s.providerHostGone)
+}
+
+func (s *Service) awaitProof(id domain.SessionID, gone func(domain.SessionID) bool) bool {
 	for _, wait := range s.lostAgentWaits {
 		time.Sleep(wait)
 		// A daemon shutting down leaves this to the next one's start check.
 		if s.undelivered.closing.Load() {
 			return false
 		}
-		if s.providerHostGone(id) {
+		if gone(id) {
 			return true
 		}
 	}

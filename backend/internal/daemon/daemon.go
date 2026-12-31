@@ -686,6 +686,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		ProviderHostGone: func(id domain.SessionID) bool {
 			return persistenthost.Gone(cfg.DataDir, string(id))
 		},
+		KilledWithAgent: func(id domain.SessionID) bool {
+			return persistenthost.KilledWithAgent(cfg.DataDir, string(id))
+		},
 		OnlyHostExited: func(err error) bool {
 			_, only := persistenthost.OnlyHostExited(err)
 			return only
