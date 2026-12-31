@@ -1264,26 +1264,17 @@ export const SessionInspector = memo(function SessionInspector({
 		return () => aoBridge.app.setCloseShellTerminalShortcutEnabled(false);
 	}, [inspectorScoped, tabShortcutsLive]);
 	const totalModularTabs = tabs.length;
-	const {
-		scrollRef: modularTabScrollRef,
-		scrollToEnd: scrollModularTabsToEnd,
-	} = useTabScrollEdges([totalModularTabs, isInspectorVisible], { onResize: () => revealSelectedTab() });
+	const { scrollRef: modularTabScrollRef } = useTabScrollEdges([totalModularTabs, isInspectorVisible], { onResize: () => revealSelectedTab() });
 	const revealSelectedTab = useCallback(() => {
 		modularTabScrollRef.current
 			?.querySelector<HTMLElement>("[data-terminal-tab-frame][data-active]")
 			?.scrollIntoView({ block: "nearest", inline: "nearest" });
 	}, [modularTabScrollRef]);
-	const previousModularTabCountRef = useRef(totalModularTabs);
 	// Also as the panel opens: the strip is drawn anew each time, scrolled to its
 	// start, so the selected tab can be out of view.
 	useEffect(() => {
-		if (totalModularTabs > previousModularTabCountRef.current && view !== "sideChat") {
-			scrollModularTabsToEnd();
-		} else {
-			revealSelectedTab();
-		}
-		previousModularTabCountRef.current = totalModularTabs;
-	}, [isInspectorVisible, revealSelectedTab, scrollModularTabsToEnd, totalModularTabs, selectedTab, view]);
+		revealSelectedTab();
+	}, [isInspectorVisible, revealSelectedTab, totalModularTabs, selectedTab, view]);
 	const isMac = isMacPlatform();
 	// The person's own binding when they changed it, as the shortcut runs.
 	const keybindingOverrides = useKeybindingsStore((state) => state.overrides);

@@ -560,20 +560,10 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 	const historyRequestGenerationRef = useRef(0);
 	const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const [draggedTopTabId, setDraggedTopTabId] = useState<string | null>(null);
-	const {
-		scrollRef: tabScrollRef,
-		scrollToEnd: scrollTabsToEnd,
-	} = useTabScrollEdges([tabs.length]);
-	const previousTabCountRef = useRef(tabs.length);
+	const { scrollRef: tabScrollRef } = useTabScrollEdges([tabs.length]);
 
-	// Opening a tab (or a popup adding one) appends it, so reveal the newest.
-	useEffect(() => {
-		if (tabs.length > previousTabCountRef.current) scrollTabsToEnd();
-		previousTabCountRef.current = tabs.length;
-	}, [tabs.length, scrollTabsToEnd]);
-
-	// Keep the active tab visible when selection changes (click, keyboard, or a
-	// close that shifts activation), unless a drag is positioning it.
+	// Keep the active tab visible when selection changes or tabs are added/closed,
+	// unless a drag is positioning it.
 	useEffect(() => {
 		if (draggedTopTabId) return;
 		const region = tabScrollRef.current;

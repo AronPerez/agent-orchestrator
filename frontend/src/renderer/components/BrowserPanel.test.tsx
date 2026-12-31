@@ -2346,4 +2346,34 @@ it("offers an explicit session handoff without reconnecting a healthy runtime", 
 		expect((hookState as typeof hookState & { takeBrowserControl: ReturnType<typeof vi.fn> }).takeBrowserControl).toHaveBeenCalledOnce();
 		expect(hookState.reconnectBrowserRuntime).not.toHaveBeenCalled();
 	});
+
+	it.each(["behind", "in front"] as const)("keeps the active browser tab in view when a tab is added %s", (place) => {
+		hookState.tabs = [{ id: "t1", url: "http://localhost:5173/", title: "Home", active: true }];
+		hookState.activeTabId = "t1";
+		const view = render(<BrowserPanel active onTogglePopOut={() => undefined} poppedOut={false} session={session} />);
+		const strip = document.querySelector(".browser-panel__tab-strip") as HTMLElement;
+		const scrollTo = vi.fn();
+		Object.defineProperties(strip, {
+			scrollLeft: { configurable: true, value: 0 },
+			scrollTo: { configurable: true, value: scrollTo },
+			scrollWidth: { configurable: true, value: 400 },
+		});
+		const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+			if (this === strip) return { left: 100, right: 300 } as DOMRect;
+			return (this.dataset.browserTabId === "t2" ? { left: 300, right: 400 } : { left: 100, right: 300 }) as DOMRect;
+		});
+		try {
+			hookState.tabs = [
+				{ id: "t1", url: "http://localhost:5173/", title: "Home", active: place === "behind" },
+				{ id: "t2", url: "http://localhost:5173/docs", title: "Docs", active: place === "in front" },
+			];
+			hookState.activeTabId = place === "behind" ? "t1" : "t2";
+			view.rerender(<TooltipProvider><BrowserPanel active onTogglePopOut={() => undefined} poppedOut={false} session={session} /></TooltipProvider>);
+			expect(strip.querySelectorAll("[data-browser-tab-id]")).toHaveLength(2);
+			if (place === "behind") expect(scrollTo).not.toHaveBeenCalled();
+			else expect(scrollTo).toHaveBeenLastCalledWith({ behavior: "smooth", left: 100 });
+		} finally {
+			rect.mockRestore();
+		}
+	});
 });

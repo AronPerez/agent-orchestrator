@@ -2122,15 +2122,7 @@ export function useIndependentSideChats(
 		},
 		[activeId, onNavigate],
 	);
-	const {
-		scrollRef: tabStripRef,
-		scrollToEnd,
-	} = useTabScrollEdges([sides.length, visible]);
-	const previousTabCount = useRef(sides.length);
-	useEffect(() => {
-		if (sides.length > previousTabCount.current) scrollToEnd();
-		previousTabCount.current = sides.length;
-	}, [sides.length, scrollToEnd]);
+	const { scrollRef: tabStripRef } = useTabScrollEdges([sides.length, visible]);
 	useEffect(() => {
 		const strip = tabStripRef.current;
 		const selected = strip?.querySelector<HTMLElement>('[aria-selected="true"]');
