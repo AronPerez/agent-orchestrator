@@ -32,7 +32,7 @@ func TestUpdateCopyFreeSpaceRejectsInvalidCapacity(t *testing.T) {
 			}
 		})
 	}
-	if free, err := updateCopyAvailableBytes(10, 4096); err != nil || free != 40960 {
+	if free, err := updateCopyAvailableBytes[int64](10, 4096); err != nil || free != 40960 {
 		t.Fatalf("free = %d, err = %v, want 40960 bytes", free, err)
 	}
 	if free, err := updateCopyFreeSpace(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) || free != 0 {

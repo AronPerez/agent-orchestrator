@@ -30,18 +30,18 @@ func updateCopyFreeSpace(path string) (int64, error) {
 	if err := unix.Statfs(path, &stat); err != nil {
 		return 0, err
 	}
-	return updateCopyAvailableBytes(stat.Bavail, int64(stat.Bsize))
+	return updateCopyAvailableBytes(stat.Bavail, stat.Bsize)
 }
 
-func updateCopyAvailableBytes(available uint64, blockSize int64) (int64, error) {
+func updateCopyAvailableBytes[T ~int32 | ~int64 | ~uint32](available uint64, blockSize T) (int64, error) {
 	if available > math.MaxInt64 {
 		return 0, errors.New("available filesystem block count exceeds the supported range")
 	}
-	blocks := int64(available)
-	if blockSize <= 0 || blocks > math.MaxInt64/blockSize {
+	blocks, size := int64(available), int64(blockSize)
+	if size <= 0 || blocks > math.MaxInt64/size {
 		return 0, errors.New("available filesystem byte count exceeds the supported range")
 	}
-	return blocks * blockSize, nil
+	return blocks * size, nil
 }
 
 const updateCopyIdentitySupported = true
