@@ -802,18 +802,20 @@ func (s *Store) SubagentOutcomes(ctx context.Context, id domain.SessionID) ([]do
 }
 
 const sessionsAwaitingUserSQL = `
-SELECT CAST(wanted.value AS TEXT) FROM json_each(?) AS wanted
+SELECT s.id FROM json_each(?) AS wanted
+CROSS JOIN sessions s ON s.id = wanted.value AND s.session_mode = 'chat'
+CROSS JOIN conversations c ON c.id = (
+    SELECT id FROM conversations WHERE current_session_id = s.id
+    ORDER BY scope = 'project' DESC, created_at DESC, id DESC LIMIT 1)
 WHERE EXISTS (
   SELECT 1 FROM conversation_activities a
-  WHERE a.conversation_id = (
-      SELECT c.id FROM conversations c
-      WHERE c.current_session_id = wanted.value
-      ORDER BY c.scope = 'project' DESC, c.created_at DESC, c.id DESC LIMIT 1)
+  WHERE a.conversation_id = c.id
     AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
-    AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.id = a.turn_id AND t.rolled_back_at IS NOT NULL))`
+    AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.id = a.turn_id AND t.rolled_back_at IS NOT NULL))
+  AND (s.activity_state <> 'waiting_input' OR json_extract(c.account_json, '$.reauthRequiredAt') IS NULL)`
 
-// ListSessionsAwaitingUser returns which of the given sessions have an open
-// approval or question in the conversation they drive.
+// ListSessionsAwaitingUser finds open chat requests that can affect the display.
+// A recorded sign-in wait is independent of the pending chat request.
 func (s *Store) ListSessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
 	out := make(map[domain.SessionID]bool)
 	if len(ids) == 0 {

@@ -46,6 +46,10 @@ func (m *Manager) SessionStatusReadiness(rec domain.SessionRecord) string {
 		}
 		return "ready"
 	}
+	return m.startupStatusReadinessLocked()
+}
+
+func (m *Manager) startupStatusReadinessLocked() string {
 	select {
 	case <-m.startupBackgroundReconcileDone:
 		if m.statusRecoveryFailed {
@@ -55,6 +59,21 @@ func (m *Manager) SessionStatusReadiness(rec domain.SessionRecord) string {
 	default:
 	}
 	return "checking"
+}
+
+// ChatControllerStopped excludes sessions whose recovery is still uncertain.
+func (m *Manager) ChatControllerStopped(id domain.SessionID) bool {
+	if m.chat == nil {
+		return false
+	}
+	m.statusRecoveryMu.RLock()
+	result, found := m.statusRecoveries[id]
+	ready := !result.pending && result.failed == nil
+	if !found {
+		ready = m.startupStatusReadinessLocked() == "ready"
+	}
+	m.statusRecoveryMu.RUnlock()
+	return ready && !m.chat.HasLiveChatController(id)
 }
 
 // statusRecoveryPending reports a check of the session's agent still under

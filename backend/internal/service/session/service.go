@@ -3334,35 +3334,40 @@ type liveSubagentLister interface {
 }
 
 // activityOverlay maps sessions to the state shown over their recorded one:
-// waiting for a chat with an open approval or question, whatever its agent does
+// waiting for a chat with an answerable approval or question, whatever its agent does
 // meanwhile, and otherwise the state of its working subagents. Message delivery,
 // nudges and notifications read the recorded state.
 func (s *Service) activityOverlay(ctx context.Context, records []domain.SessionRecord) map[domain.SessionID]domain.ActivityState {
 	rows := s.liveSubagents(ctx)
 	parents := make(map[domain.SessionID]domain.SessionID, len(rows))
 	ids := make([]domain.SessionID, 0, len(rows))
+	out := make(map[domain.SessionID]domain.ActivityState)
 	for _, row := range rows {
 		parents[row.ID] = row.ParentSessionID
+		out[row.ID] = row.Activity
 		ids = append(ids, row.ID)
 	}
-	var own []domain.SessionID
 	for _, rec := range records {
-		if !rec.IsTerminated && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat && canAwaitUser(rec.Activity.State) {
-			own = append(own, rec.ID)
+		if !rec.IsTerminated && rec.Mode == domain.SessionModeChat && canAwaitUser(rec.Activity.State) {
+			ids = append(ids, rec.ID)
+			out[rec.ID] = rec.Activity.State
 		}
 	}
-	awaiting := s.sessionsAwaitingUser(ctx, append(ids, own...))
-	out := make(map[domain.SessionID]domain.ActivityState)
-	for _, id := range own {
-		if awaiting[id] {
+	controller, _ := s.manager.(interface {
+		ChatControllerStopped(domain.SessionID) bool
+	})
+	for id, pending := range s.sessionsAwaitingUser(ctx, ids) {
+		if !pending || !canAwaitUser(out[id]) {
+			continue
+		}
+		if controller == nil || !controller.ChatControllerStopped(id) {
 			out[id] = domain.ActivityWaitingInput
+		} else if out[id] == domain.ActivityWaitingInput {
+			out[id] = domain.ActivityIdle
 		}
 	}
 	for _, row := range rows {
-		state := row.Activity
-		if awaiting[row.ID] && canAwaitUser(state) {
-			state = domain.ActivityWaitingInput
-		}
+		state := out[row.ID]
 		switch provision := row.ProvisionState.WithDefault(); {
 		case provision.IsProvisioning():
 			state = domain.ActivityActive
@@ -3395,12 +3400,13 @@ func (s *Service) liveSubagents(ctx context.Context) []domain.LiveSubagent {
 
 // canAwaitUser reports a recorded state that an open approval or question overrides.
 func canAwaitUser(state domain.ActivityState) bool {
-	return state == domain.ActivityActive || state == domain.ActivityIdle
+	return state == domain.ActivityActive || state == domain.ActivityIdle || state == domain.ActivityWaitingInput
 }
 
 func withActivityOverlay(rec domain.SessionRecord, overlay map[domain.SessionID]domain.ActivityState) domain.SessionRecord {
 	state := overlay[rec.ID]
 	if !rec.IsTerminated && state != "" && (rec.Activity.State == domain.ActivityIdle ||
+		(rec.Mode == domain.SessionModeChat && rec.Activity.State == domain.ActivityWaitingInput) ||
 		(rec.Activity.State == domain.ActivityActive && state.NeedsInput())) {
 		rec.Activity.State = state
 	}

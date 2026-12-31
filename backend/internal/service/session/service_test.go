@@ -354,11 +354,50 @@ func TestInterruptedChatSessionShowsInterruptedOnTheBoard(t *testing.T) {
 
 type awaitingUserStore struct {
 	*fakeStore
+	rows     []domain.LiveSubagent
 	awaiting map[domain.SessionID]bool
 }
 
 func (f awaitingUserStore) ListSessionsAwaitingUser(context.Context, []domain.SessionID) (map[domain.SessionID]bool, error) {
 	return f.awaiting, nil
+}
+
+func (f awaitingUserStore) ListLiveSubagents(context.Context) ([]domain.LiveSubagent, error) {
+	return f.rows, nil
+}
+
+type stoppedChildCommander struct{ *fakeCommander }
+
+func (stoppedChildCommander) ChatControllerStopped(id domain.SessionID) bool { return id == "child" }
+
+func TestStoppedChatQuestionDoesNotAskThroughItsParent(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["parent"] = domain.SessionRecord{ID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityIdle}}
+	st.sessions["child"] = domain.SessionRecord{ID: "child", Kind: domain.KindSubagent, ParentSessionID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityWaitingInput}}
+	rows := []domain.LiveSubagent{
+		{ID: "child", ParentSessionID: "parent", Activity: domain.ActivityWaitingInput},
+		{ID: "other", ParentSessionID: "parent", Activity: domain.ActivityIdle},
+	}
+	asks := map[domain.SessionID]bool{"child": true}
+	svc := NewWithDeps(Deps{
+		Store:   awaitingUserStore{fakeStore: st, awaiting: asks, rows: rows},
+		Manager: stoppedChildCommander{&fakeCommander{}},
+	})
+	check := func(id domain.SessionID, want domain.SessionStatus) {
+		t.Helper()
+		got, err := svc.Get(t.Context(), id)
+		if err != nil || got.Status != want {
+			t.Fatalf("%s = %s, %v, want %s", id, got.Status, err, want)
+		}
+	}
+	check("child", domain.StatusIdle)
+	check("parent", domain.StatusIdle)
+	rows[1].Activity = domain.ActivityActive
+	check("parent", domain.StatusWorking)
+	asks["other"] = true
+	check("parent", domain.StatusNeedsInput)
+	delete(asks, "child")
+	check("child", domain.StatusNeedsInput)
 }
 
 func TestAnOpenQuestionReadsAsNeedsInputWhileTheAgentWorks(t *testing.T) {
