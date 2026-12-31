@@ -21,6 +21,7 @@ type fake struct {
 	outcomes    map[domain.SessionID][]domain.SubagentOutcome
 	pending     []domain.PendingInteraction
 	awaits      map[domain.SessionID]bool
+	signIn      bool
 	unsettled   map[domain.SessionID]bool
 	running     map[domain.SessionID]bool
 	filed       map[string]report.SubagentReport
@@ -55,6 +56,23 @@ func (f *fake) ListAllSessions(context.Context) ([]domain.SessionRecord, error) 
 
 func (f *fake) SubagentOutcomes(_ context.Context, id domain.SessionID) ([]domain.SubagentOutcome, error) {
 	return f.outcomes[id], nil
+}
+
+func (f *fake) ListLatestTurnOutcomes(_ context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.SessionLatestTurnOutcome, error) {
+	out := map[domain.SessionID]domain.SessionLatestTurnOutcome{}
+	for _, id := range ids {
+		for _, turn := range f.outcomes[id] {
+			delete(out, id)
+			if turn.State == domain.TurnStateFailed {
+				failure := &domain.SessionTurnFailure{TurnID: turn.TurnID, Error: turn.ErrorMessage}
+				if f.signIn {
+					failure.FailureCode = domain.ConversationFailureAuthRequired
+				}
+				out[id] = domain.SessionLatestTurnOutcome{Failure: failure}
+			}
+		}
+	}
+	return out, nil
 }
 
 func (f *fake) PendingInteractions(context.Context, domain.SessionID) ([]domain.PendingInteraction, error) {
@@ -261,6 +279,95 @@ func TestWatcherReportsQuestionsAndFailedStarts(t *testing.T) {
 	}
 	if got := f.filed["subagent:start:dead"]; got.State != domain.ReportStuck || !strings.Contains(got.Note, "not signed in") {
 		t.Fatalf("filed = %+v", f.filed)
+	}
+}
+
+// A failed turn leaves its chat waiting for input with nothing to answer.
+func TestWatcherReportsAFailedTurnThatAsksNothing(t *testing.T) {
+	asked := func(id string, state domain.TurnState) domain.SubagentOutcome {
+		return domain.SubagentOutcome{TurnID: id, State: state}
+	}
+	fromUser := asked("aside", domain.TurnStateFailed)
+	fromUser.FromUser = true
+	question := []domain.PendingInteraction{{ID: "q1", Kind: domain.ActivityKindUserInput, Summary: "Which API?"}}
+	for name, tc := range map[string]struct {
+		state   domain.ActivityState
+		turns   []domain.SubagentOutcome
+		pending []domain.PendingInteraction
+		signIn  bool
+		// told is the report the parent gets, quiet the one kept from it.
+		told, quiet string
+		result      string
+	}{
+		"failed":                       {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateFailed)}, told: "t1", result: "failed"},
+		"failed after a finished one":  {turns: []domain.SubagentOutcome{asked("t0", domain.TurnStateCompleted), asked("t1", domain.TurnStateFailed)}, told: "t1", result: "failed"},
+		"failed with an open question": {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateFailed)}, pending: question, told: "ask:q1", result: "needs_input"},
+		"finished":                     {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateCompleted)}, result: "needs_input"},
+		"still running":                {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateRunning)}, result: "needs_input"},
+		"another message queued":       {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateFailed), asked("t2", domain.TurnStateQueued)}, result: "needs_input"},
+		"a person's own message":       {turns: []domain.SubagentOutcome{asked("t0", domain.TurnStateCompleted), fromUser}, quiet: "aside", result: "failed"},
+		"waiting for a sign-in":        {turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateFailed)}, signIn: true, result: "needs_input"},
+		"blocked":                      {state: domain.ActivityBlocked, turns: []domain.SubagentOutcome{asked("t1", domain.TurnStateFailed)}, result: "needs_input"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFake()
+			if tc.state == "" {
+				tc.state = domain.ActivityWaitingInput
+			}
+			f.add("parent", "", domain.KindWorker, domain.ActivityIdle)
+			f.add("sub", "parent", domain.KindSubagent, tc.state)
+			f.outcomes["sub"], f.pending, f.signIn = tc.turns, tc.pending, tc.signIn
+			told := func() (told, quiet string) {
+				for id, got := range f.filed {
+					if id = strings.TrimPrefix(id, "subagent:"); id == "t0" {
+						continue
+					} else if got.Silent {
+						quiet += id
+					} else {
+						told += id
+					}
+				}
+				return told, quiet
+			}
+			// A second look and a restarted service add nothing.
+			for range 2 {
+				w := f.watcher()
+				w.resume(context.Background())
+				f.pass(w, 10*time.Second)
+				f.event(w, "sub")
+				f.pass(w, 10*time.Second)
+				if got, quiet := told(); got != tc.told || quiet != tc.quiet {
+					t.Fatalf("the parent was told %q and not %q, want %q and %q", got, quiet, tc.told, tc.quiet)
+				}
+			}
+			if got := f.filed["subagent:t1"]; tc.told == "t1" && (got.State != domain.ReportStuck || !strings.Contains(got.Note, "It ended without a result.")) {
+				t.Fatalf("the parent was told %+v", got)
+			}
+			if got, err := f.watcher().Result(context.Background(), "sub", ""); err != nil || got.State != tc.result {
+				t.Fatalf("result = %+v, %v, want %s", got, err, tc.result)
+			}
+		})
+	}
+}
+
+func TestWatcherReportsTheResultAfterAFailedTurn(t *testing.T) {
+	f := newFake()
+	f.add("parent", "", domain.KindWorker, domain.ActivityIdle)
+	f.add("sub", "parent", domain.KindSubagent, domain.ActivityWaitingInput)
+	f.outcomes["sub"] = []domain.SubagentOutcome{{TurnID: "t1", State: domain.TurnStateFailed}}
+	w := f.watcher()
+	f.event(w, "sub")
+	f.pass(w, 10*time.Second)
+	f.add("sub", "parent", domain.KindSubagent, domain.ActivityActive)
+	f.outcomes["sub"] = append(f.outcomes["sub"], domain.SubagentOutcome{TurnID: "t2", State: domain.TurnStateCompleted, FinalMessage: "two bugs"})
+	f.event(w, "sub")
+	f.pass(w, time.Second)
+	f.add("sub", "parent", domain.KindSubagent, domain.ActivityIdle)
+	f.event(w, "sub")
+	f.pass(w, 10*time.Second)
+	if failed, done := f.filed["subagent:t1"], f.filed["subagent:t2"]; len(f.filed) != 2 || failed.State != domain.ReportStuck ||
+		done.State != domain.ReportDone || done.Note != "two bugs" || done.Silent {
+		t.Fatalf("filed = %+v, want the failure and then the result", f.filed)
 	}
 }
 

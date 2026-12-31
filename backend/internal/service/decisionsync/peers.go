@@ -26,6 +26,7 @@ var (
 	ErrLinkUnreachable   = errors.New("could not reach the machine")
 	ErrLinkIncompatible  = errors.New("the machine needs a newer Orchestrator to sync decisions")
 	ErrLinkFailed        = errors.New("could not link the machine")
+	ErrLocalOnly         = errors.New("decision sync is unavailable while Local only is on")
 )
 
 // PeerStore is the status table the link manager keeps in step with the
@@ -54,9 +55,10 @@ type IssuedCredentials interface {
 
 // PeersDeps configures the link manager.
 type PeersDeps struct {
-	Secrets *PeerSecrets
-	Store   PeerStore
-	API     PeerAPI
+	Secrets   *PeerSecrets
+	Store     PeerStore
+	API       PeerAPI
+	LocalOnly bool
 	// Issued, when set, lets Unlink revoke the credentials this machine
 	// issued to the other one, which stops a link that machine made here.
 	Issued       IssuedCredentials
@@ -110,6 +112,9 @@ type SecretWarning struct {
 // other than expected, asks the machine to mint a decision-sync token bound
 // to this machine's host id, and stores only that token.
 func (m *Peers) Link(ctx context.Context, in LinkInput) (PeerStatus, []SecretWarning, error) {
+	if m.deps.LocalOnly {
+		return PeerStatus{}, nil, ErrLocalOnly
+	}
 	base, err := NormalizePeerURL(in.URL)
 	if err != nil {
 		return PeerStatus{}, nil, err
@@ -271,7 +276,12 @@ func (m *Peers) Unlink(ctx context.Context, hostID string) error {
 	if m.deps.OnChange != nil {
 		m.deps.OnChange()
 	}
-	if hadToken {
+	revoke := hadToken
+	if m.deps.LocalOnly {
+		target, err := url.Parse(stored.URL)
+		revoke = err == nil && (target.Scheme == "http" || target.Scheme == "https") && ownNetworkPeer(target.Hostname())
+	}
+	if revoke {
 		revokeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unlinkRevokeTimeout)
 		defer cancel()
 		_ = m.deps.API.RevokeOwnToken(revokeCtx, stored)
@@ -327,4 +337,12 @@ func linkError(err error) error {
 type PeerService struct {
 	*Peers
 	*Scheduler
+}
+
+// SyncNow runs an on-demand exchange unless Local only disabled the scheduler.
+func (s PeerService) SyncNow(ctx context.Context, hostID string) ([]SyncResult, error) {
+	if s.Scheduler == nil {
+		return nil, ErrLocalOnly
+	}
+	return s.Scheduler.SyncNow(ctx, hostID)
 }

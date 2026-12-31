@@ -561,6 +561,7 @@ describe("archived workers", () => {
 		const rows = renderer.root.findByType("virtual-list" as never).props.data as { kind: string; session?: DashboardSession }[];
 		expect(rows.filter((row) => row.kind === "archived").map((row) => row.session!.id)).toEqual(["old-a", "old-b"]);
 		expect(rows.filter((row) => row.kind === "session").map((row) => row.session!.id)).toEqual(["live"]);
+		expect(openButtons(renderer)).toHaveLength(2);
 		expect(restoreButtons(renderer)).toHaveLength(2);
 		expect(renderer.root.findAll((node) => node.props.testID === "archived-machine-identity" && typeof node.type === "string")).toHaveLength(2);
 		act(() => renderer.unmount());

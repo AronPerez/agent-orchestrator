@@ -1366,6 +1366,7 @@ export function SessionArtifactsView({
 								previewLive={active && livePreviewPaths.has(artifact.path)}
 								// Every card here belongs to this session, so only its time shows.
 								context=""
+								details=""
 								onPreview={() => openArtifact(artifact)}
 								// File actions would reach only the one file a bundle's row opens.
 								actions={artifact.bundle ? null : <ArtifactActionsMenu

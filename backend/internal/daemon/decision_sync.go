@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -79,12 +80,41 @@ func finishDecisionRepairLinks(ctx context.Context, dataDir string, peers *decis
 // notification projector), wake waiting exchanges, and poke every other link
 // so they relay on. It never blocks the daemon: a peer that is down only
 // backs off its own worker.
-func startDecisionSync(ctx context.Context, dataDir string, store *sqlite.Store, decisions *decisionsvc.Service, hostID string, issued decisionsync.IssuedCredentials, log *slog.Logger, wakes ...func()) *decisionSyncRuntime {
+func startDecisionSync(ctx context.Context, dataDir string, localOnly bool, store *sqlite.Store, decisions *decisionsvc.Service, hostID string, issued decisionsync.IssuedCredentials, log *slog.Logger, wakes ...func()) *decisionSyncRuntime {
 	rt := &decisionSyncRuntime{}
+	label := decisionsvc.MachineLabel(hostID)
+	secrets, err := decisionsync.LoadPeerSecrets(decisionsync.PeerSecretsPath(dataDir))
+	if err != nil {
+		log.Warn("decision sync: links file", "err", err)
+	}
+	var httpClient *http.Client
+	if localOnly {
+		transport := &http.Transport{}
+		if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = defaultTransport.Clone()
+		}
+		transport.Proxy = nil
+		httpClient = &http.Client{Transport: transport}
+	}
+	client := decisionsync.NewHTTPClient(httpClient)
+	rt.peers = decisionsync.NewPeers(decisionsync.PeersDeps{
+		Secrets: secrets, Store: store, API: client, Issued: issued, HostID: hostID, MachineLabel: label, Entries: store,
+		LocalOnly: localOnly,
+		OnChange: func() {
+			if rt.scheduler != nil {
+				rt.scheduler.Refresh()
+			}
+		},
+	})
+	if localOnly {
+		done := make(chan struct{})
+		close(done)
+		rt.done = done
+		return rt
+	}
 	// Received pages, pulled or pushed, go through the decision service so a
 	// synced answer passes the same plan-first gate as a local one.
 	ledger := gatedSyncLedger{Store: store, decisions: decisions}
-	label := decisionsvc.MachineLabel(hostID)
 	onApplied := func(peerHostID string, _ domain.DecisionApplyResult) {
 		for _, wake := range wakes {
 			wake()
@@ -96,17 +126,8 @@ func startDecisionSync(ctx context.Context, dataDir string, store *sqlite.Store,
 		Ledger: ledger, HostID: hostID, MachineLabel: label,
 		Peers: store, StatusSource: store, Log: log, OnApplied: onApplied,
 	})
-	secrets, err := decisionsync.LoadPeerSecrets(decisionsync.PeerSecretsPath(dataDir))
-	if err != nil {
-		log.Warn("decision sync: links file", "err", err)
-	}
-	client := decisionsync.NewHTTPClient(nil)
 	engine := decisionsync.NewEngine(decisionsync.EngineDeps{
 		Ledger: ledger, HostID: hostID, MachineLabel: label, OnApplied: onApplied,
-	})
-	rt.peers = decisionsync.NewPeers(decisionsync.PeersDeps{
-		Secrets: secrets, Store: store, API: client, Issued: issued, HostID: hostID, MachineLabel: label, Entries: store,
-		OnChange: func() { rt.scheduler.Refresh() },
 	})
 	rt.scheduler = decisionsync.NewScheduler(decisionsync.SchedulerDeps{
 		Engine: engine, Links: rt.peers, Remote: client.Remote, Store: store, Log: log,
@@ -142,8 +163,12 @@ func startDecisionSync(ctx context.Context, dataDir string, store *sqlite.Store,
 
 // changed wakes waiting exchanges and pokes every link after a local write.
 func (rt *decisionSyncRuntime) changed() {
-	rt.server.Changed()
-	rt.scheduler.Poke("")
+	if rt.server != nil {
+		rt.server.Changed()
+	}
+	if rt.scheduler != nil {
+		rt.scheduler.Poke("")
+	}
 }
 
 // gatedSyncLedger is the store as sync sees it, except that received pages

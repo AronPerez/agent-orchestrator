@@ -226,6 +226,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	if err != nil {
 		return err
 	}
+	if cfg.LocalOnlyForced {
+		if err := config.SaveLocalOnly(cfg.DataDir, true); err != nil {
+			return err
+		}
+	}
 	cfg.Telemetry.AppVersion = telemetryAppVersion(cfg.Telemetry.AppVersion, buildVersion)
 	cfg.Telemetry.IsCI, cfg.Telemetry.IsContainer = telemetryadapter.DetectExecutionEnvironment()
 	// Children inherit os.Environ(); the export settings stay in cfg only.
@@ -567,6 +572,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	moveWaitingDecisions(ctx, store, hostIdentity.HostID, log)
 
 	webhooks := webhook.NewDispatcher(cfg.DataDir, hostIdentity.HostID, log)
+	webhooks.Off = cfg.LocalOnly
 	webhooks.SetOwners(func(ctx context.Context, id string) (string, string) {
 		rec, ok, err := store.GetSession(ctx, domain.SessionID(id))
 		if err != nil || !ok {
@@ -679,6 +685,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		},
 		ProviderHostGone: func(id domain.SessionID) bool {
 			return persistenthost.Gone(cfg.DataDir, string(id))
+		},
+		KilledWithAgent: func(id domain.SessionID) bool {
+			return persistenthost.KilledWithAgent(cfg.DataDir, string(id))
 		},
 		OnlyHostExited: func(err error) bool {
 			_, only := persistenthost.OnlyHostExited(err)
@@ -1311,6 +1320,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	store.OnQueuedNotesDropped(wakeOutcomes.QueuedNotesDropped)
 	botMentions := botmention.New(botmention.Deps{Store: store, Chat: chatSvc, Mode: settingsSvc.OrchestratorMode, Logger: log})
 	chatSvc.SetOrchestratorReply(wakeOutcomes.TurnReplied)
+	chatSvc.SetOrchestratorEditedMessage(func(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+		wakeOutcomes.EditedMessage(ctx, orchestrator, turnID, hidden)
+		botMentions.EditedMessage(ctx, orchestrator, turnID, hidden)
+	})
 	botMentionsDone := botMentions.Start(ctx)
 	healthLoop.SetDigestDelivery(wakeOutcomes.DeliverDigest)
 	healthLoop.AddTickHook(wakeOutcomes)
@@ -1498,6 +1511,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		DefaultPort: mobilebridge.DefaultPort,
 		Devices:     accessDevices,
 		Codes:       pairingCodes,
+		LocalOnly:   cfg.LocalOnly,
 	}
 	// HostID is assigned below, once the identity file has been read.
 	mc := &controllers.MobileController{Bridge: bs}
@@ -1568,9 +1582,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		usagePricing   *usagePricingRuntime
 	)
 	if pricingRuntime, pricingErr := newUsagePricingRuntime(usagePricingRuntimeConfig{
-		DataDir: cfg.DataDir,
-		Store:   store,
-		Logger:  log,
+		DataDir:   cfg.DataDir,
+		Store:     store,
+		Logger:    log,
+		LocalOnly: cfg.LocalOnly,
 	}); pricingErr != nil {
 		log.Warn("usage pricing disabled", "err", pricingErr)
 	} else {
@@ -1812,7 +1827,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		MutationGate: decisionMutationGate,
 		OnAppended:   decisionAppended,
 	})
-	decisionSync := startDecisionSync(ctx, cfg.DataDir, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
+	decisionSync := startDecisionSync(ctx, cfg.DataDir, cfg.LocalOnly, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
 	syncRuntime.Store(decisionSync)
 	decisionDeliverer = decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
 		Store: store, Messenger: decisionMessenger{sessions: decisionSessions}, HostID: hostIdentity.HostID, Log: log,
@@ -1829,7 +1844,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-decisionDeliveryDone
 		<-decisionNotificationsDone
 		<-decisionCardsDone
-		<-decisionSync.done
+		if decisionSync != nil {
+			<-decisionSync.done
+		}
 		<-endedSessionsDone
 	}()
 	prWatches := prwatchsvc.New(prwatchsvc.Deps{
@@ -1848,6 +1865,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		log.Warn("could not reap a stale mobile tunnel", "error", reapErr)
 	}
 	managedTunnel := func(res mobilebridge.CloudflaredResolution) controllers.TunnelController {
+		if cfg.LocalOnly {
+			return nil
+		}
 		log.Info("mobile remote access available", "cloudflared", res.Path, "source", res.Source)
 		deps := mobilebridge.ManagedTunnelDeps{Binary: res.Path, PIDPath: tunnelPID, Log: log}
 		// A machine a signed-in device links gets a fixed address from AO
@@ -1895,7 +1915,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// same-numbered sessions on another machine. No identity means no push.
 	// Desktops report while the person is using them, so a phone is not buzzed
 	// for a notification the desktop is already showing.
-	if pushDevices != nil && hostIdentity.HostID != "" {
+	if pushDevices != nil && hostIdentity.HostID != "" && !cfg.LocalOnly {
 		dispatcher := push.NewDispatcher(notificationHub, pushDevices, push.NewExpoClient(os.Getenv("EXPO_ACCESS_TOKEN")), hostIdentity.HostID, log).
 			WithDecisionOwners(decisionOwners).
 			WithAttention(desktopAttention).
@@ -1939,7 +1959,13 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	swarmSvc := swarmsvc.New(swarmsvc.Deps{Store: store, Reader: swarmReads, Log: log,
 		Attaching: func(rec domain.SessionRecord) bool { return sessMgr.SessionStatusReadiness(rec) == "checking" },
 		CanAnswer: chatSvc.CanAnswer, Notify: notificationWriter.Notify})
-	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
+	hostUpdates := hostupdate.Off(cfg.Telemetry.AppVersion)
+	var linkPreviews controllers.LinkPreviewService
+	if !cfg.LocalOnly {
+		hostUpdates = hostupdate.New(cfg.Telemetry.AppVersion, cfg.DataDir, browserBroker)
+		linkPreviews = linkpreviewsvc.New(nil)
+	}
+	apiDeps := httpd.APIDeps{
 		OrchestratorMode:     settingsSvc.OrchestratorMode,
 		LoadOrchestratorMode: settingsSvc.LoadOrchestratorMode,
 		ActiveWorkers: func(ctx context.Context) ([]string, error) {
@@ -1963,7 +1989,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		HostID:             hostIdentity.HostID,
 		CloudAccess:        store,
 		Endpoints:          bs,
-		HostUpdate:         hostupdate.New(cfg.Telemetry.AppVersion, cfg.DataDir, browserBroker),
+		HostUpdate:         hostUpdates,
 		Agents:             agentSvc,
 		CodexAccounts:      agentSvc,
 		AgentAccounts:      freshAccountUsage{agentAccountSvc, usagePipeline},
@@ -1982,7 +2008,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Reports:            reportSvc,
 		FollowUps:          followUpSvc,
 		NeedsYou:           needsYou,
-		Routines:           orchestratorevent.NewRoutineStatuses(store, nil, nil),
+		Routines:           orchestratorevent.NewRoutineStatuses(store, nil, sessionmanager.MachineLocation(ctx)),
 		SessionFolders:     sessionfolder.New(store),
 		SessionManagers:    managerChanges,
 		NotificationStream: notificationHub,
@@ -2081,7 +2107,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		BrowserChrome:            browserChrome,
 		Panes:                    paneBroker,
 		CloudSuggestions:         cloudsuggest.NewBroker(),
-		LinkPreview:              linkpreviewsvc.New(nil),
+		LinkPreview:              linkPreviews,
 		PRPreview:                prPreview,
 		SessionSearch:            sessionSearchSvc,
 		PreviewServer:            managedPreview,
@@ -2095,16 +2121,19 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		PRWatches:                   prWatches,
 		Decisions:                   decisionSvc,
 		DecisionCards:               decisionsvc.NewCards(decisionsvc.CardsDeps{Service: decisionSvc, Store: store}),
-		DecisionSync:                decisionSync.server,
-		DecisionPeers:               decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler},
-		DecisionIdentity:            decisionSync.repairer,
 		UsageProviderLimits:         newProviderLimits(cfg),
 		BrowserRuntime:              browserBroker,
 		ForkReadAgentSwitchPolicy: func(ctx context.Context) (bool, string, bool, error) {
 			policy, err := telemetryPolicy.Read(ctx)
 			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
 		},
-	})
+	}
+	apiDeps.DecisionPeers = decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler}
+	if decisionSync.server != nil {
+		apiDeps.DecisionSync = decisionSync.server
+		apiDeps.DecisionIdentity = decisionSync.repairer
+	}
+	srv, err := httpd.NewWithDeps(cfg, log, termMgr, apiDeps)
 	if err != nil {
 		stop()
 		if devErr := deviceSvc.Shutdown(); devErr != nil {
@@ -2183,10 +2212,12 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// proxy never gets pinned to a dead port after an ephemeral fallback.
 	// Saved wake ownership is restored even when Connect Mobile is off.
 	// Best-effort: never blocks boot.
-	go func() {
-		defer sentryobs.RecoverBackground()
-		runRemoteHostAddressPublisher(ctx, bs, cfg.CloudControlPlaneURL, log)
-	}()
+	if !cfg.LocalOnly {
+		go func() {
+			defer sentryobs.RecoverBackground()
+			runRemoteHostAddressPublisher(ctx, bs, cfg.CloudControlPlaneURL, log)
+		}()
+	}
 
 	if usagePipeline != nil {
 		usageDone = usagePipeline.Start(ctx)
@@ -2280,9 +2311,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			go func() {
 				defer sentryobs.RecoverBackground()
 				defer close(reviewerChatsRecovered)
-				if reconcileErr := reviewSvc.RecoverChatReviewers(ctx); reconcileErr != nil {
-					log.Warn("reviewer chat recovery deferred", "err", reconcileErr)
-				}
+				recoverReviewerChats(ctx, reviewSvc, chatSvc, log)
 			}()
 			if reconcileErr := sessMgr.ReconcileBackground(ctx); reconcileErr != nil {
 				log.Error("background session reconciliation on boot failed", "err", reconcileErr)

@@ -2,10 +2,12 @@ import { AoError } from "../../../packages/shared/telemetry/ao-error";
 import { autoUpdater as stockAutoUpdater } from "electron-updater";
 import { NoReleaseCandidateProvider, StableGitHubProvider } from "./stable-github-provider";
 import { MacDifferentialV2Updater } from "./mac-differential-v2-updater";
+import { VerifiedNsisUpdater } from "./verified-nsis-updater";
 import macV2TrustedKeys from "../../scripts/mac-differential-v2-trust.json";
 import macDifferentialRollout from "../../scripts/mac-differential-rollout.json";
 import { CancellationToken } from "builder-util-runtime";
 import { app, powerMonitor, autoUpdater as nativeAutoUpdater } from "electron";
+import { localOnly } from "./local-only";
 import { hasInFlightMacUpdateRestart, startMacUpdateProgress } from "./mac-update-progress";
 import { markUpdateRelaunch } from "./update-relaunch-flag";
 import { createUpdateDiagnostics } from "./update-diagnostics";
@@ -55,7 +57,7 @@ import {
 // selects the v2 subclass; old clients never learn its metadata or map URLs.
 const autoUpdater = process.platform === "darwin" && macDifferentialRollout.enabled === true
   ? new MacDifferentialV2Updater({ trustedKeys: macV2TrustedKeys })
-  : stockAutoUpdater;
+  : process.platform === "win32" ? new VerifiedNsisUpdater() : stockAutoUpdater;
 
 const FAIL_CLOSED_UPDATE_SETTINGS: UpdateSettings = {
   enabled: false,
@@ -1786,7 +1788,7 @@ async function runEscalationCheck(): Promise<void> {
     stopEscalationTimer();
     return;
   }
-  if (escalationStateDir === undefined) return;
+  if (escalationStateDir === undefined || localOnly) return;
   // A newer build is being pulled; let its progress own the status stream.
   if (lastStatus.state === "downloading" || lastStatus.state === "preparing" || nativePreparationBlocked || stagingDiskShortfall) return;
   const evaluatedVersion = stagedVersion;
@@ -2921,6 +2923,7 @@ function schedulePeriodicAutomaticUpdateCheck(
   stateDir: string,
   intervalMs: number,
 ): void {
+  if (localOnly) return;
   if (
     automaticUpdateTimer !== undefined &&
     automaticUpdateTimerIntervalMs === intervalMs
@@ -3008,6 +3011,7 @@ export async function startAutoUpdates(stateDir: string): Promise<void> {
   escalationStateDir = stateDir;
   restoreStagedBuild(stateDir);
   recordUpdateDiagnostic("automatic-updates-started", { stagedVersion, stagedAtMs });
+  if (localOnly) return;
   startRetirementPollTimer(stateDir);
   await runStartupAutomaticCheck(stateDir);
 }

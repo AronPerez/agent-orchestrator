@@ -214,7 +214,8 @@ func (s *Service) EditMessage(
 		return EditMessageResult{}, err
 	}
 	defer gate.unlock()
-	if _, err := s.requireChatSession(ctx, id); err != nil {
+	record, err := s.requireChatSession(ctx, id)
+	if err != nil {
 		return EditMessageResult{}, err
 	}
 	source, err := s.Controller(id)
@@ -251,12 +252,12 @@ func (s *Service) EditMessage(
 		}
 	}
 	msg.Content = withoutInternalReplayContent(content)
-	gaveBack, err := source.gaveReportsBack(ctx, turnID)
+	gaveBack, left, err := source.gaveReportsBack(ctx, turnID)
 	if err != nil {
 		return reject(EditMessageResult{}, err)
 	}
 	if gaveBack {
-		msg.Text = editWithoutReports(msg.Text, anchor.OriginalText)
+		msg.Text = editWithoutReports(msg.Text, anchor.OriginalText, left)
 		defer func() {
 			if err == nil {
 				s.sendStoppedReports(ctx, id, edited.Turn)
@@ -267,8 +268,9 @@ func (s *Service) EditMessage(
 	// not lose the worker reports the message carried. The desktop sends it back
 	// itself, so a request already ending in one is left alone.
 	if !gaveBack && domain.TypedText(msg.Text) == msg.Text {
-		msg.Text += anchor.OriginalText[len(domain.TypedText(anchor.OriginalText)):]
+		msg.Text += hiddenBlock(anchor.OriginalText)
 	}
+	defer func() { s.heardEdit(ctx, record, turnID, msg.Text, edited) }()
 	if anchor.RetryActiveBranch {
 		if msg.ClientMessageID != "" {
 			if err := s.store.BeginEditProviderWork(ctx, source.conversation.ID, msg.ClientMessageID, source.generation); err != nil {
@@ -695,6 +697,7 @@ func (s *Service) sendEditedMessage(
 		SourceBranchID: sourceBranchID,
 		ActiveBranchID: activeBranchID,
 		Turn:           turn,
+		neverSent:      controller.neverSent(turn, sendErr),
 	}
 	if turn.ID == "" {
 		// Nothing durable was created, so the provider was never dispatched. This
@@ -741,6 +744,7 @@ type EditMessageResult struct {
 	SourceBranchID string
 	ActiveBranchID string
 	Turn           domain.ConversationTurn
+	neverSent      bool // the agent got none of it
 }
 
 type editDeliveryRequest struct {

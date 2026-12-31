@@ -23,6 +23,7 @@ import { DecisionSyncRow, useDecisionPeers } from "./DecisionSyncRow";
 import { HarnessStateText, type HarnessTone } from "./harness/harness-ui";
 
 type SavedHost = { hostId: string; label: string; url: string };
+type Replacement = { label: string; url: string; lent: boolean; nextUrl: string };
 
 /**
  * What a saved host's row says about its connection: a state word, the sentence
@@ -61,6 +62,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 	const [confirmingRemoval, setConfirmingRemoval] = useState<SavedHost | null>(null);
 	const [confirmingUpdate, setConfirmingUpdate] = useState<(SavedHost & { version: string }) | null>(null);
 	const [askingUpdate, setAskingUpdate] = useState("");
+	const [replacing, setReplacing] = useState<Replacement | null>(null);
 	const [removeBusy, setRemoveBusy] = useState(false);
 	const [removeError, setRemoveError] = useState("");
 	const formRef = useRef<HTMLFormElement>(null);
@@ -126,8 +128,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 		setFormError("");
 	};
 
-	const save = async (event: FormEvent<HTMLFormElement>) => {
-		event.preventDefault();
+	const save = async (replaceUrl?: string) => {
 		const nextLabel = label.trim();
 		const nextUrl = url.trim();
 		if (!nextLabel || !nextUrl || (!editing?.hostId && !password)) return;
@@ -148,7 +149,11 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 					url: nextUrl,
 					...(password ? { password } : {}),
 				})
-				: await aoBridge.remotes.add({ label: nextLabel, url: nextUrl, password });
+				: await aoBridge.remotes.add({ label: nextLabel, url: nextUrl, password }, ...(replaceUrl ? [replaceUrl] : []));
+			if (typeof health === "object") {
+				setReplacing({ ...health.savedElsewhere, nextUrl });
+				return;
+			}
 			if (health === "offline") throw new Error(t("remote.hostOffline"));
 			if (health === "unauthorized") throw new Error(t("remote.hostUnauthorized"));
 			if (health === "not-a-daemon") throw new Error(t("remote.hostNotDaemon"));
@@ -249,7 +254,7 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 
 		<SettingsSection title={editing ? t("remote.editHost", { label: editing.label }) : t("remote.addHost")} grouped>
 			<p className="px-3 text-pretty text-xs leading-relaxed text-settings-muted">{t("remote.setupHint")}</p>
-			<form className="flex flex-col gap-1.5" onSubmit={(event) => void save(event)} ref={formRef}>
+			<form className="flex flex-col gap-1.5" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); void save(); }} ref={formRef}>
 				<SettingsRow label={t("remote.name")}><Input aria-label={t("remote.name")} className="w-80 max-w-full" disabled={busy} maxLength={64} onChange={(event) => setLabel(event.target.value)} required value={label} /></SettingsRow>
 				<SettingsRow label={t("mobile.address")}><Input aria-label={t("mobile.address")} className="w-80 max-w-full" disabled={busy} inputMode="url" onChange={(event) => setUrl(event.target.value)} placeholder={t("remote.addressPlaceholder")} required value={url} /></SettingsRow>
 				<SettingsRow label={t("remote.connectionPassword")}><Input aria-label={t("remote.connectionPassword")} autoComplete="off" className="w-80 max-w-full" disabled={busy} onChange={(event) => setPassword(event.target.value)} placeholder={editing?.hostId ? t("remote.keepPassword") : undefined} ref={passwordRef} required={!editing?.hostId} type="password" value={password} /></SettingsRow>
@@ -271,6 +276,22 @@ export function RemoteHostsSettings({ titleHidden }: { titleHidden?: boolean }) 
 			onOpenChange={(open) => { if (!open) setConfirmingUpdate(null); }}
 			open={confirmingUpdate !== null}
 			title={t("remote.updateAppTitle", { label: confirmingUpdate?.label, version: confirmingUpdate?.version })}
+		/>
+		<ConfirmDialog
+			confirmLabel={t("remote.replace")}
+			description={<>
+				<span className="block break-all">{t("remote.replaceSaved", { url: replacing?.url })}</span>
+				<span className="block break-all">{t("remote.replaceNew", { url: replacing?.nextUrl })}</span>
+				<span className="mt-2 block">{t("remote.replaceHint", { label: replacing?.label })}{replacing?.lent ? ` ${t("remote.replaceStopsLend")}` : ""}</span>
+			</>}
+			initialFocus="cancel"
+			onConfirm={() => {
+				setReplacing(null);
+				void save(replacing?.url);
+			}}
+			onOpenChange={(open) => { if (!open) setReplacing(null); }}
+			open={replacing !== null}
+			title={t("remote.replaceTitle", { label: replacing?.label })}
 		/>
 		<ConfirmDialog
 			busy={removeBusy}

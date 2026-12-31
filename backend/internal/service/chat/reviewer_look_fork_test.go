@@ -21,12 +21,25 @@ type unprovenReviewer struct {
 func newUnprovenReviewer(t *testing.T) *unprovenReviewer {
 	t.Helper()
 	r := &unprovenReviewer{lostReviewer: newLostReviewer(t)}
-	r.svc.SetReviewerLookInterval(time.Millisecond)
-	r.svc.SetLostAgentCheck(func(domain.SessionID) bool { r.looks.Add(1); return r.proven.Load() }, quickLooks...)
+	r.lookQuickly()
 	r.drop()
 	r.svc.WaitForLostAgentChecks()
 	r.await(domain.TurnStateRunning)
 	return r
+}
+
+func (r *unprovenReviewer) lookQuickly() {
+	r.svc.SetReviewerLookInterval(time.Millisecond)
+	r.svc.SetLostAgentCheck(func(domain.SessionID) bool { r.looks.Add(1); return r.proven.Load() }, quickLooks...)
+}
+
+// restart replaces the service by a new one over the same store.
+func (r *unprovenReviewer) restart() {
+	r.t.Helper()
+	r.svc.StopAll(context.Background())
+	r.svc.WaitForReviewerLooks()
+	r.serve()
+	r.lookQuickly()
 }
 
 // awaitLooks waits for n more looks.
