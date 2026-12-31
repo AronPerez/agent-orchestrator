@@ -4,6 +4,7 @@ package acp
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"syscall"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/observe/reaper"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/review"
 )
@@ -44,6 +46,30 @@ func newIdleReviewer(t *testing.T) *idleReviewer {
 	chat.reviewer.writeUpdate(finishedCommand("review-call"))
 	chat.reviewer.endTurn()
 	chat.waitForReview("once it has finished", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+	conversation, err := chat.st.ConversationForReview(t.Context(), testReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the reviewer never became ready after its turn", func() bool {
+		events, err := chat.st.ProviderEventsSince(t.Context(), conversation.ID, 0, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		completed := false
+		for _, event := range events {
+			if event.Method == string(ports.ChatEventTurnCompleted) {
+				completed = true
+			}
+			if completed && event.Method == string(ports.ChatEventControllerState) {
+				var state ports.ChatEvent
+				if err := json.Unmarshal([]byte(event.PayloadJson), &state); err != nil {
+					t.Fatal(err)
+				}
+				return state.ControllerState == ports.ChatControllerReady
+			}
+		}
+		return false
+	})
 	r.eng = chat.engine(func(d *review.Deps) { d.Clock = clock })
 	r.reap = reaper.New(nil, chat.st, nil, reaper.Config{Clock: clock})
 	r.reap.BindReviewers(r.eng)
