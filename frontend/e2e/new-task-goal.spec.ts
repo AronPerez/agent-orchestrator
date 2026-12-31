@@ -451,6 +451,39 @@ test("an inline picture keeps its place beside a separate tile after a reload @T
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+test("a draft with an inline picture that could not be saved clears its notice once it is saved @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await fixture.task.fill("Match this ");
+	await attach(page, PICTURE);
+	await expect(fixture.task.locator('[data-composer-token="image"]')).toBeVisible();
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially("here");
+	await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("ao.chat.draft:new-chat%3Alocal") ?? "{}").composer?.text)).toMatch(/ here$/);
+	await page.reload();
+	await expect(fixture.task).toHaveText("Match this Image 1 here");
+	await page.evaluate(() => {
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.startsWith("ao.chat.draft:") && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+		};
+	});
+	const notice = page.getByText("Draft couldn’t be saved. Keep this chat open or copy it before leaving.");
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially(" now");
+	await expect(notice).toBeVisible();
+	await leaveNewTask(page);
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); location.hash = "#/new?project=storefront"; });
+	await expect(fixture.task).toHaveText("Match this Image 1 here now");
+	await expect(notice).toHaveCount(0);
+	await page.reload();
+	await expect(fixture.task).toHaveText("Match this Image 1 here now");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
 test("the copy of a file put in the workspace goes once the file is removed or sent @T0", async ({ page }) => {
 	const fixture = await openNewTask(page, { workspace: true });
 	await fixture.task.fill("Add a size filter");

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { aoBridge } from "./bridge";
-import { newChatDraftScope, readChatSessionDraft, writeChatComposerText } from "./chat-drafts";
+import { heldPictureKey, newChatDraftScope, newTaskEditorText, readChatSessionDraft, writeChatAttachments, writeChatComposerText } from "./chat-drafts";
 import { collectReportProblemDiagnostics, dropReportPrompt, sessionNameFromBrief, formatReportTimestamp, REPORT_PROBLEM_PROMPT, reportProblemDestinationUrl, sanitizeReportText, startProblemReport, type ReportProblemDiagnostics } from "./report-problem";
 
 const diagnostics: ReportProblemDiagnostics = {
@@ -120,6 +120,18 @@ describe("startProblemReport", () => {
 		dropReportPrompt(newChatDraftScope());
 		expect(draft()).toBe("keep this draft");
 		expect(useUiStore.getState().newChatDraftRevision).toBe(2);
+	});
+
+	it.each(["Look at PICTURE please", "PICTURE first", "PICTURE"])("keeps a held picture in its own words under the prompt and once it is gone: %s", async (words) => {
+		const scope = newChatDraftScope();
+		const typed = words.replace("PICTURE", heldPictureKey("a"));
+		const shown = () => newTaskEditorText(readChatSessionDraft(scope).composer);
+		writeChatAttachments(scope, [{ id: "a", path: "", name: "a.png", mimeType: "image/png", bytes: 4 }]);
+		writeChatComposerText(scope, typed);
+		await startProblemReport("ready");
+		expect(shown()).toBe(`${REPORT_PROBLEM_PROMPT}\n\n${typed}`);
+		dropReportPrompt(scope);
+		expect(shown()).toBe(typed);
 	});
 
 	it("leaves a draft without the prompt alone", () => {

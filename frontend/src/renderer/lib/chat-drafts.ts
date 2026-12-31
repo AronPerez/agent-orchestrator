@@ -1360,6 +1360,14 @@ export function returnUnsentChatComposerDelivery(
 		return { ok: false, draft: loaded.draft };
 	}
 	const sent = returned.draft;
+	let content: { text: string; attachments: ChatDraftAttachment[] } | undefined;
+	if (sent) {
+		const above = newTaskEditorText(sent);
+		const typed = newTaskEditorText(composer);
+		const text = typed.trim() ? `${above.replace(/\s+$/, "")}\n\n${typed}` : above;
+		const attachments = [...sent.attachments, ...composer.attachments];
+		content = isNewChatDraftScope(normalizeScope(scope)) ? newTaskPicturePositions(text, attachments) : { text, attachments };
+	}
 	const result = persistDraftProven({
 		...others,
 		...(unsent && !parked ? { unsent } : {}),
@@ -1367,10 +1375,7 @@ export function returnUnsentChatComposerDelivery(
 			...composer,
 			revision: composer.revision + 1,
 			...(keepsId ? { requestId: clientMessageId, firstSent: returned.editedFrom ?? sentContent(sent ?? composer), ...(keepsId === "unedited" ? { onlyUnedited: true } : {}) } : {}),
-			...(sent ? {
-				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
-				attachments: [...sent.attachments, ...composer.attachments],
-			} : {}),
+			...content,
 		},
 	}, storage);
 	return result.ok ? result : { ok: false, draft: loaded.draft };
@@ -1801,6 +1806,12 @@ export function newTaskPicturePositions(text: string, attachments: ChatDraftAtta
 		return { ...file, inline };
 	});
 	return { text: saved, attachments: files };
+}
+
+/** Whether the saved box holds this text. Saving can add a space beside a held picture, so both sides are compared as saved. */
+export function savedTextMatches(saved: { text: string; attachments: ChatDraftAttachment[] }, text: string): boolean {
+	const attachments = saved.attachments.map((file) => ({ ...file, inline: undefined }));
+	return newTaskEditorText(saved) === newTaskEditorText(newTaskPicturePositions(text, attachments));
 }
 
 export function writeChatComposerText(

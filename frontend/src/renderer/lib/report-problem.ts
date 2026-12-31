@@ -3,7 +3,7 @@ import { appI18n } from "../i18n";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { aoBridge } from "./bridge";
-import { type ChatDraftScope, newChatDraftScope, readChatSessionDraft, writeChatComposerText } from "./chat-drafts";
+import { type ChatDraftScope, newChatDraftScope, newTaskEditorText, readChatSessionDraft, writeChatComposerText } from "./chat-drafts";
 import { captureRendererEvent, routeSurface } from "./telemetry";
 
 export type ReportProblemDiagnostics = {
@@ -65,7 +65,7 @@ export function sessionNameFromBrief(brief: string): string {
 
 /** Drafts are shared per host, so a normal new chat takes the report prompt out and keeps what was typed. */
 export function dropReportPrompt(scope: ChatDraftScope) {
-	const draft = readChatSessionDraft(scope).composer.text;
+	const draft = newTaskEditorText(readChatSessionDraft(scope).composer);
 	if (!draft.startsWith(REPORT_PROBLEM_PROMPT)) return;
 	if (!writeChatComposerText(scope, draft.slice(REPORT_PROBLEM_PROMPT.length).trimStart()).ok) return;
 	useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
@@ -74,7 +74,7 @@ export function dropReportPrompt(scope: ChatDraftScope) {
 /** Opens a standalone agent on the new chat page with the prompt above anything already typed. */
 function openReportAgent() {
 	const scope = newChatDraftScope();
-	const draft = readChatSessionDraft(scope).composer.text;
+	const draft = newTaskEditorText(readChatSessionDraft(scope).composer);
 	if (!draft.startsWith(REPORT_PROBLEM_PROMPT)) {
 		const written = writeChatComposerText(scope, draft.trim() ? `${REPORT_PROBLEM_PROMPT}\n\n${draft}` : REPORT_PROBLEM_PROMPT);
 		if (!written.ok) throw new Error("The new chat draft could not be saved.");

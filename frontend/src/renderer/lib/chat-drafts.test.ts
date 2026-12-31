@@ -28,6 +28,7 @@ import {
 	newChatDraftScope,
 	newTaskEditorText,
 	parkChatComposerDelivery,
+	savedTextMatches,
 	prepareChatComposerDelivery,
 	chatDraftCanvasCommentIds,
 	prepareChatInlineEditDelivery,
@@ -105,6 +106,46 @@ it("keeps New task text and files without a valid inline position, including dur
 	const restored = readChatSessionDraft(scope, storage).composer;
 	expect(restored.attachments).toEqual([file]);
 	expect(restored.delivery?.draft).toEqual({ text, attachments: [file] });
+});
+
+it.each(["Then PICTURE too", "PICTURE", "Then this"])("keeps each picture in its own words when an unsent brief comes back above: %s", (words) => {
+	const storage = new MemoryStorage();
+	const scope = newChatDraftScope();
+	const [first, second] = ["a", "b"].map((id) => ({ id, path: "", name: `${id}.png`, mimeType: "image/png", bytes: 4 }));
+	const brief = `Look at ${heldPictureKey("a")} please`;
+	const typed = words.replace("PICTURE", heldPictureKey("b"));
+	writeChatAttachments(scope, [first!], storage);
+	const sent = writeChatComposerText(scope, brief, storage).draft.composer;
+	prepareChatComposerDelivery(scope, {
+		kind: "send", composerText: sent.text, requestText: sent.text, attachments: sent.attachments, optimistic: true, clientMessageId: "first",
+	}, storage);
+	writeChatAttachments(scope, [second!], storage);
+	writeChatComposerText(scope, typed, storage);
+	expect(returnUnsentChatComposerDelivery(scope, "first", storage).ok).toBe(true);
+	const { composer } = readChatSessionDraft(scope, storage);
+	expect(newTaskEditorText(composer)).toBe(`${brief}\n\n${typed}`);
+	expect(composer.text).not.toContain("image-");
+});
+
+it("knows a retried save from a newer draft, with a held picture touching anything", () => {
+	const storage = new MemoryStorage();
+	const scope = newChatDraftScope();
+	const [a, b] = [heldPictureKey("a"), heldPictureKey("b")];
+	const files = ["a", "b"].map((id) => ({ id, path: "", name: `${id}.png`, mimeType: "image/png", bytes: 4 }));
+	writeChatAttachments(scope, files, storage);
+	for (const text of [`x ${a} y`, a, `${a}y`, `x${a}`, `x${a}y`, `${a}${b}`, `x${a}${b}y`, `x/${a}`, `${a}-y`, `x\n${a}\ny`, "no picture"]) {
+		writeChatAttachments(scope, files, storage);
+		const { composer } = writeChatComposerText(scope, text, storage).draft;
+		expect(savedTextMatches(composer, text), text).toBe(true);
+		expect(savedTextMatches(composer, `${text} more`), text).toBe(false);
+	}
+	const older = writeChatComposerText(scope, "Look at please", storage).draft.composer.revision;
+	writeChatComposerText(scope, `Look at ${a} please`, storage);
+	for (const text of ["Look at please", `Look ${a} at please`, `Look at ${b} please`]) {
+		const { ok, draft } = writeChatComposerText(scope, text, storage, older);
+		expect(ok).toBe(true);
+		expect(savedTextMatches(draft.composer, text), text).toBe(false);
+	}
 });
 
 it("keeps an ordinary delivery identical when there are no held pictures", () => {

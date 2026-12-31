@@ -183,6 +183,7 @@ import {
 	newTaskEditorText,
 	newTaskPicturePositions,
 	replaceHeldPicture,
+	savedTextMatches,
 	type ChatDraftAttachment,
 	type ChatDraftExcerptReference,
 	type ChatDraftRetainedAttachment,
@@ -280,7 +281,7 @@ function flushFailedInactiveDraftWrites(): void {
 	let changed = false;
 	for (const [scopeKey, entry] of Array.from(failedInactiveDraftWrites.entries())) {
 		const retried = writeChatComposerText(entry.scope, entry.text, undefined, entry.revision);
-		if (retried.ok && retried.draft.composer.text === entry.text) {
+		if (retried.ok && savedTextMatches(retried.draft.composer, entry.text)) {
 			failedInactiveDraftWrites.delete(scopeKey);
 			changed = true;
 		}
@@ -1402,7 +1403,7 @@ export const ChatComposer = memo(function ChatComposer({
 		) {
 			const unsaved = unsavedText.current;
 			const result = writeChatComposerText(draftScope, unsaved.text, undefined, unsaved.revision);
-			if (result.ok && result.draft.composer.text === unsaved.text) clearFailedInactiveDraftWrite(draftScopeKey);
+			if (result.ok && savedTextMatches(result.draft.composer, unsaved.text)) clearFailedInactiveDraftWrite(draftScopeKey);
 			else rememberFailedInactiveDraftWrite(draftScopeKey, draftScope, unsaved.text, unsaved.revision);
 		}
 	}, [draftScope, draftScopeKey, flushPendingDraftPersist]);
@@ -1528,7 +1529,7 @@ export const ChatComposer = memo(function ChatComposer({
 			: undefined;
 		if (draftScope && failedWrite) {
 			const retried = writeChatComposerText(draftScope, failedWrite.text, undefined, failedWrite.revision);
-			if (retried.ok && retried.draft.composer.text === failedWrite.text) {
+			if (retried.ok && savedTextMatches(retried.draft.composer, failedWrite.text)) {
 				clearFailedInactiveDraftWrite(draftScopeKey);
 				currentDraft = retried.draft;
 				composerRevision.current = retried.draft.composer.revision;
@@ -2324,7 +2325,7 @@ export const ChatComposer = memo(function ChatComposer({
 			const saved = failedForScope
 				? writeChatComposerText(draftScope, failedForScope.text, undefined, failedForScope.revision)
 				: undefined;
-			if (saved?.ok && saved.draft.composer.text === failedForScope?.text) {
+			if (failedForScope && saved?.ok && savedTextMatches(saved.draft.composer, failedForScope.text)) {
 				clearFailedInactiveDraftWrite(draftScopeKey);
 				if (isActiveScope) {
 					unsavedText.current = undefined;
@@ -3094,14 +3095,16 @@ export const ChatComposer = memo(function ChatComposer({
 		for (const file of files) fileAttachments.remove(file.id);
 		return files;
 	});
+	const pictureNames = (files: FileAttachment[]) => files.flatMap(({ id, stagedPath, mimeType }) =>
+		stagedPath || (heldScope && isSupportedImageAttachment(mimeType) ? heldPictureKey(id) : []));
 	const putBack = useLatestCallback((ownerId: string, sent: string, taken: FileAttachment[]): boolean => {
 		if (!draftScope || !holdsDraft(ownerId)) return false;
 		const release = (text: string, files: FileAttachment[]) => heldScope ? releaseLostReturn(heldScope, text, files) : { text, files };
 		const { text, files } = release(sent, taken);
 		flushPendingDraftPersist();
-		const { text: typed } = release(unsavedText.current?.text ?? readChatSessionDraft(draftScope).composer.text, fileAttachments.getAttachments());
+		const { text: typed } = release(unsavedText.current?.text ?? newTaskEditorText(readChatSessionDraft(draftScope).composer), fileAttachments.getAttachments());
 		// The files come back after the text, so name their pictures for the box now.
-		const pictures = [...fileAttachments.getAttachments(), ...files].flatMap(({ stagedPath }) => stagedPath ? [stagedPath] : []);
+		const pictures = pictureNames([...fileAttachments.getAttachments(), ...files]);
 		rewriteDraft(!typed.trim() ? text : typed.includes(text) ? typed : `${text}\n\n${typed}`, pictures);
 		const shown = fileAttachments.getAttachments();
 		// A box that could not be saved still has its files from memory, with the paths they had.
@@ -3152,7 +3155,7 @@ export const ChatComposer = memo(function ChatComposer({
 			putBack,
 			saveDraft,
 			setDraft: (text: string) => {
-				editor.current?.setText(text);
+				editor.current?.setText(text, undefined, undefined, heldScope && { attached: pictureNames(fileAttachments.getAttachments()) });
 				const snapshot = editor.current?.getSnapshot();
 				if (snapshot) onEditorChange(snapshot);
 				flushPendingDraftPersist();

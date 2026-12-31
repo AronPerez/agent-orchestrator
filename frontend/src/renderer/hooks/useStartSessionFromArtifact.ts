@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { apiClient } from "../lib/api-client";
 import { apiErrorException } from "../lib/api-error-exception";
-import { newChatDraftScope, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
+import { newChatDraftScope, newTaskEditorText, readChatSessionDraft, writeChatComposerText } from "../lib/chat-drafts";
 import type { ArtifactRow } from "../lib/artifacts";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -31,7 +31,7 @@ export function useStartSessionFromArtifact() {
 			if (!data?.artifactDir) throw new Error(t("artifacts.startSessionFailed"));
 			const prompt = t("artifacts.startSessionPrompt", { path: artifactFilePath(data.artifactDir, row.path) });
 			const scope = newChatDraftScope();
-			const draft = readChatSessionDraft(scope).composer.text;
+			const draft = newTaskEditorText(readChatSessionDraft(scope).composer);
 			if (!draft.includes(prompt)) {
 				const written = writeChatComposerText(scope, draft.trim() ? `${prompt}\n\n${draft}` : prompt);
 				if (!written.ok) throw new Error(t("artifacts.startSessionFailed"));
