@@ -1,8 +1,8 @@
 import { isExcerptSnapshot, isFlowchartOnlySnapshot, type ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
-import { isInlineImagePath, removeInlineImagePath, splitInlineImagePaths } from "../components/chat/messageAttachments";
 import type { ConversationContentSummary } from "../types/conversation";
 import type { ComposerMention } from "./cloud-mentions";
+import { splitInlineImagePaths } from "../components/chat/messageAttachments";
 import { isCloudAttachmentReference } from "./cloud-attachment-reference";
 
 /**
@@ -61,7 +61,6 @@ export interface ChatDraftAttachment {
 	id: string;
 	/** Empty for a file New task holds until a workspace exists (lib/held-files). */
 	path: string;
-	inline?: { at: number; space: boolean };
 	name: string;
 	mimeType: string;
 	bytes: number;
@@ -191,6 +190,8 @@ export interface ChatSessionDraft {
 		/** Changes whenever text or attachments change. Used for accepted-send CAS. */
 		revision: number;
 		text: string;
+		/** New task's `text` with its held pictures in place. Read it through `newTaskBoxText`: other writers change only `text`. */
+		pictured?: string;
 		attachments: ChatDraftAttachment[];
 		excerpts?: ChatDraftExcerptReference[];
 	fileReferences?: ChatFileReference[];
@@ -1023,19 +1024,11 @@ function loadChatSessionDraftInternal(
 		(parsed as { incarnation?: unknown }).incarnation !== scope.incarnation
 	) return { ok: false, draft: empty, leaseActive: false };
 	if (parsed && typeof parsed === "object" && "schemaVersion" in parsed && parsed.schemaVersion === 2) parsed = { ...parsed, schemaVersion: CHAT_DRAFT_SCHEMA_VERSION };
-	const draft = isChatSessionDraft(parsed, scope) ? parsed : empty;
-	if (isNewChatDraftScope(scope)) {
-		for (const content of [draft.composer, draft.composer.delivery?.draft]) {
-			if (!content) continue;
-			for (const file of content.attachments) {
-				const hint = file.inline;
-				if (hint !== undefined && (!hint || !Number.isSafeInteger(hint.at) || hint.at < 0 || typeof hint.space !== "boolean" ||
-					!/^image\/(?:png|jpe?g|gif|webp|bmp)$/i.test(file.mimeType.trim()) || !isInlineImagePath(heldPictureKey(file.id)))) delete file.inline;
-			}
-			newTaskEditorText(content);
-		}
-	}
-	return { ok: true, draft, leaseActive };
+	return {
+		ok: true,
+		draft: isChatSessionDraft(parsed, scope) ? parsed : empty,
+		leaseActive,
+	};
 }
 
 export function loadChatSessionDraft(
@@ -1119,6 +1112,9 @@ function claimOrProveDraftScope(
 	);
 }
 
+/** The places of held pictures are extra: storage too full for them still takes the words. */
+const withoutPlaces = (draft: ChatSessionDraft): ChatSessionDraft => ({ ...draft, composer: { ...draft.composer, pictured: undefined } });
+
 function persistDraft(draft: ChatSessionDraft, storage: DraftStorage | undefined, leaseVerified = false): DraftWriteResult {
 	if (!draft.sessionId || !storage) return { ok: false, draft };
 	if (!leaseVerified && !claimOrProveDraftScope(draft, storage)) return { ok: false, draft };
@@ -1127,7 +1123,7 @@ function persistDraft(draft: ChatSessionDraft, storage: DraftStorage | undefined
 		else storage.removeItem(storageKey(draft.sessionId));
 		return { ok: true, draft };
 	} catch {
-		return { ok: false, draft };
+		return draft.composer.pictured ? persistDraft(withoutPlaces(draft), storage, true) : { ok: false, draft };
 	}
 }
 
@@ -1154,7 +1150,7 @@ function persistDraftProven(
 		}
 		return { ok: true, draft };
 	} catch {
-		return { ok: false, draft };
+		return draft.composer.pictured ? persistDraftProven(withoutPlaces(draft), storage) : { ok: false, draft };
 	}
 }
 
@@ -1170,8 +1166,6 @@ function attachmentsEqual(
 				candidate !== undefined &&
 				attachment.id === candidate.id &&
 				attachment.path === candidate.path &&
-				attachment.inline?.at === candidate.inline?.at &&
-				attachment.inline?.space === candidate.inline?.space &&
 				attachment.name === candidate.name &&
 				attachment.mimeType === candidate.mimeType &&
 				attachment.bytes === candidate.bytes
@@ -1180,9 +1174,9 @@ function attachmentsEqual(
 	);
 }
 
-/** A draft's text, with its held pictures in place, and its files, to tell whether it was edited since. */
+/** A draft's text and files, to tell whether it was edited since. */
 const sentContent = ({ text, attachments }: { text: string; attachments: readonly ChatDraftAttachment[] }) =>
-	JSON.stringify([newTaskEditorText({ text, attachments: attachments.map((file) => ({ ...file })) }).trim(), ...attachments.map(({ id }) => id)]);
+	JSON.stringify([text.trim(), ...attachments.map(({ id }) => id)]);
 
 /**
  * Atomically proves the exact composer snapshot and its stable delivery id
@@ -1360,14 +1354,6 @@ export function returnUnsentChatComposerDelivery(
 		return { ok: false, draft: loaded.draft };
 	}
 	const sent = returned.draft;
-	let content: { text: string; attachments: ChatDraftAttachment[] } | undefined;
-	if (sent) {
-		const above = newTaskEditorText(sent);
-		const typed = newTaskEditorText(composer);
-		const text = typed.trim() ? `${above.replace(/\s+$/, "")}\n\n${typed}` : above;
-		const attachments = [...sent.attachments, ...composer.attachments];
-		content = isNewChatDraftScope(normalizeScope(scope)) ? newTaskPicturePositions(text, attachments) : { text, attachments };
-	}
 	const result = persistDraftProven({
 		...others,
 		...(unsent && !parked ? { unsent } : {}),
@@ -1375,7 +1361,10 @@ export function returnUnsentChatComposerDelivery(
 			...composer,
 			revision: composer.revision + 1,
 			...(keepsId ? { requestId: clientMessageId, firstSent: returned.editedFrom ?? sentContent(sent ?? composer), ...(keepsId === "unedited" ? { onlyUnedited: true } : {}) } : {}),
-			...content,
+			...(sent ? {
+				text: composer.text.trim() ? `${sent.text.replace(/\s+$/, "")}\n\n${composer.text}` : sent.text,
+				attachments: [...sent.attachments, ...composer.attachments],
+			} : {}),
 		},
 	}, storage);
 	return result.ok ? result : { ok: false, draft: loaded.draft };
@@ -1751,67 +1740,20 @@ export function writeChatComposerResetContext(scope: ChatDraftScopeInput, resetC
 	return result;
 }
 
-export const heldPictureKey = (id: string) => `.ao/attachments/image-${id}.png`;
+/** Stands for a picture without a workspace path in New task's box. Only the box and its saved `pictured` may hold it. */
+export const heldPictureKey = (id: string) => `.ao/attachments/image-held-${id}.png`;
 
-export function newTaskEditorText({ text, attachments }: { text: string; attachments: ChatDraftAttachment[] }): string {
-	const pictures = attachments.flatMap((file) => file.inline ? [{ ...file.inline, file }] : []);
-	let extra = 0;
-	for (const { file, at, space } of pictures.sort((a, b) => a.at - b.at)) {
-		const path = file.path || heldPictureKey(file.id);
-		const index = at + extra;
-		if (index > text.length || /[\uD800-\uDBFF]/.test(text.charAt(index - 1))) {
-			delete file.inline;
-			continue;
-		}
-		if (!file.path) text = text.slice(0, index) + path + (space ? " " : "") + text.slice(index);
-		extra += path.length - 1;
-	}
-	return text;
-}
+/** Text without held pictures' names, for everything outside New task's box. */
+export const withoutHeldPictures = (text: string) => text.replace(/\.ao\/attachments\/image-held-[\w-]+?\.png ?/g, "");
 
-export function replaceHeldPicture(text: string, key: string, path: string): string {
-	return text.replaceAll(key, (_, index: number) => {
-		const before = text[index - 1] === "/" ? " " : "";
-		const after = splitInlineImagePaths(text.slice(index))[0]?.path === key ? "" : " ";
-		return before + path + after;
-	});
-}
-
-export function newTaskPicturePositions(text: string, attachments: ChatDraftAttachment[]) {
-	const paths = attachments.map((file) => {
-		if (file.path) return file.path;
-		const key = heldPictureKey(file.id);
-		text = replaceHeldPicture(text, key, key);
-		return key;
-	});
-	const positions = new Map<string, { at: number; space: boolean }>();
-	let offset = 0;
-	let at = 0;
-	for (const part of splitInlineImagePaths(text, (path) => paths.includes(path))) {
-		if (part.path === undefined) {
-			offset += part.text.length;
-			at += part.text.length;
-		} else {
-			offset += part.path.length;
-			positions.set(part.path, { at, space: text[offset] === " " });
-			at++;
-		}
-	}
-	let saved = text;
-	const files = attachments.map((file, index) => {
-		const path = paths[index]!;
-		const inline = positions.get(path);
-		if (!inline) return file;
-		if (!file.path) saved = removeInlineImagePath(saved, path);
-		return { ...file, inline };
-	});
-	return { text: saved, attachments: files };
-}
-
-/** Whether the saved box holds this text. Saving can add a space beside a held picture, so both sides are compared as saved. */
-export function savedTextMatches(saved: { text: string; attachments: ChatDraftAttachment[] }, text: string): boolean {
-	const attachments = saved.attachments.map((file) => ({ ...file, inline: undefined }));
-	return newTaskEditorText(saved) === newTaskEditorText(newTaskPicturePositions(text, attachments));
+/** What New task's box shows: the saved text with its held pictures, or, if anything does not add up, without them. */
+export function newTaskBoxText({ text, pictured, attachments }: ChatSessionDraft["composer"]): string {
+	if (typeof pictured !== "string" || withoutHeldPictures(pictured) !== text) return text;
+	const held = attachments.filter(({ path }) => !path).map(({ id }) => heldPictureKey(id));
+	const parts = splitInlineImagePaths(pictured, (path) => held.includes(path));
+	const shown = parts.flatMap(({ path }) => path ?? []);
+	const words = parts.map((part) => part.text ?? "").join("");
+	return new Set(shown).size === shown.length && withoutHeldPictures(words) === words ? pictured : text;
 }
 
 export function writeChatComposerText(
@@ -1825,7 +1767,9 @@ export function writeChatComposerText(
 	if (loaded.ok && expectedRevision !== undefined && loaded.draft.composer.revision !== expectedRevision) {
 		return { ok: true, draft: loaded.draft };
 	}
-	if (loaded.ok && loaded.draft.composer.text === text) {
+	const plain = isNewChatDraftScope(normalizeScope(scope)) ? withoutHeldPictures(text) : text;
+	const pictured = plain === text ? undefined : text;
+	if (loaded.ok && loaded.draft.composer.text === plain && loaded.draft.composer.pictured === pictured) {
 		return { ok: true, draft: loaded.draft };
 	}
 	const result = mutateDraft(
@@ -1835,8 +1779,8 @@ export function writeChatComposerText(
 			composer: {
 				...draft.composer,
 				revision: draft.composer.revision + 1,
-				...(isNewChatDraftScope(normalizeScope(scope)) && draft.composer.attachments.length
-					? newTaskPicturePositions(text, draft.composer.attachments) : { text }),
+				text: plain,
+				pictured,
 			},
 		}),
 		storage,

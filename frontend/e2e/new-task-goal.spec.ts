@@ -451,8 +451,9 @@ test("an inline picture keeps its place beside a separate tile after a reload @T
 	expect(fixture.pageErrors).toEqual([]);
 });
 
-test("a draft with an inline picture that could not be saved clears its notice once it is saved @T0", async ({ page, baseURL }) => {
-	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+/** New task after a reload with "Match this [picture] here" in the box. */
+async function openWithHeldPicture(page: Page, options: Parameters<typeof openNewTask>[1]) {
+	const fixture = await openNewTask(page, { workspace: true, ...options });
 	fixture.releasePermissions();
 	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
 	await page.waitForTimeout(500);
@@ -461,9 +462,16 @@ test("a draft with an inline picture that could not be saved clears its notice o
 	await expect(fixture.task.locator('[data-composer-token="image"]')).toBeVisible();
 	await fixture.task.press("End");
 	await fixture.task.pressSequentially("here");
-	await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("ao.chat.draft:new-chat%3Alocal") ?? "{}").composer?.text)).toMatch(/ here$/);
+	await expect.poll(() => savedText(page)).toMatch(/ here$/);
 	await page.reload();
 	await expect(fixture.task).toHaveText("Match this Image 1 here");
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	return fixture;
+}
+const savedText = (page: Page): Promise<string | undefined> => page.evaluate(() => JSON.parse(localStorage.getItem("ao.chat.draft:new-chat%3Alocal") ?? "{}").composer?.text);
+
+test("a draft with an inline picture that could not be saved keeps whole words, and its notice goes once it is saved @T0", async ({ page, baseURL }) => {
+	const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! } });
 	await page.evaluate(() => {
 		const setItem = Storage.prototype.setItem;
 		Storage.prototype.setItem = function (key, value) {
@@ -477,10 +485,87 @@ test("a draft with an inline picture that could not be saved clears its notice o
 	await expect(notice).toBeVisible();
 	await leaveNewTask(page);
 	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); location.hash = "#/new?project=storefront"; });
-	await expect(fixture.task).toHaveText("Match this Image 1 here now");
+	await expect(fixture.task).toHaveText("Match this here now");
+	await expect(removeButton(page, PICTURE)).toBeVisible();
 	await expect(notice).toHaveCount(0);
 	await page.reload();
-	await expect(fixture.task).toHaveText("Match this Image 1 here now");
+	await expect(fixture.task).toHaveText("Match this here now");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+for (const [what, brief, files] of [
+	["deleted from the text", "Match this here", 1],
+	["deleted from the text and undone", "Match this .ao/attachments/attachment-1.png here", 1],
+	["deleted, undone and redone", "Match this here", 1],
+	["cut and pasted behind the rest", "here Match this", 1],
+	["removed by its tile and undone", "Match this here", 0],
+] as const) {
+	for (const reloaded of [false, true]) {
+		test(`a picture kept over a reload and ${what} goes with the task as the box shows it${reloaded ? ", also after another reload" : ""} @T0`, async ({ page, baseURL }) => {
+			const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! } });
+			const chip = fixture.task.locator('[data-composer-token="image"]');
+			if (what.startsWith("cut")) {
+				await fixture.task.press("Home");
+				for (let words = "Match this ".length + 1; words > 0; words--) await fixture.task.press("Shift+ArrowRight");
+				const cut = await fixture.task.evaluate((node) => {
+					const clipboardData = new DataTransfer();
+					node.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData }));
+					return clipboardData.getData("text/plain");
+				});
+				await expect(chip).toHaveCount(0);
+				await fixture.task.press("End");
+				await fixture.task.pressSequentially(" ");
+				await fixture.task.evaluate((node, text) => {
+					const clipboardData = new DataTransfer();
+					clipboardData.setData("text/plain", text);
+					node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+				}, cut);
+			} else {
+				if (what.startsWith("removed")) await removeButton(page, PICTURE).click();
+				else {
+					await fixture.task.press("End");
+					for (let left = " here".length; left > 0; left--) await fixture.task.press("ArrowLeft");
+					await fixture.task.press("Backspace");
+				}
+				await expect(chip).toHaveCount(0);
+				if (what.includes("undone")) await fixture.task.press("ControlOrMeta+z");
+				if (what.includes("redone")) {
+					await expect(chip).toHaveCount(1);
+					await fixture.task.press("ControlOrMeta+Shift+z");
+				}
+			}
+			await expect(chip).toHaveCount(brief.includes("attachment") ? 1 : 0);
+			await expect(removeButton(page, PICTURE)).toHaveCount(files);
+			await expect(fixture.task).not.toContainText("image-");
+			await expect.poll(() => savedText(page)).not.toContain("image-");
+			await page.waitForTimeout(500);
+			if (reloaded) await page.reload();
+			await expect(chip).toHaveCount(brief.includes("attachment") ? 1 : 0);
+			await expect(removeButton(page, PICTURE)).toHaveCount(files);
+			await expect(fixture.sendButton).toBeEnabled();
+			await fixture.sendButton.click();
+			await expect.poll(() => fixture.requests.length).toBe(1);
+			expect(String(fixture.requests[0].brief).replace(/ +/g, " ").trim()).toBe(brief);
+			expect(fixture.requests[0].attachments ?? []).toEqual(files ? [inline(PICTURE)] : []);
+			expect(fixture.pageErrors).toEqual([]);
+		});
+	}
+}
+
+test("workers are suggested for the words around a picture kept over a reload @T0", async ({ page, baseURL }) => {
+	const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
+	const goals: string[] = [];
+	await page.route("**/api/v1/projects/storefront/worker-suggestions", (route) => {
+		goals.push(route.request().postDataJSON().goal);
+		return route.fulfill({ json: { workers: [{ agent: "codex", task: "Look" }] } });
+	});
+	await page.route("**/api/v1/projects/storefront", (route) => route.fulfill({ json: { status: "ok", project: { id: "storefront", agent: "codex", config: { worker: { agent: "codex" } }, workerSuggestions: true } } }));
+	await page.reload();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially(" please");
+	await expect.poll(() => goals.at(-1)).toBe("Match this here please");
 	expect(fixture.pageErrors).toEqual([]);
 });
 

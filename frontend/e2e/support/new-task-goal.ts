@@ -56,6 +56,10 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		await page.routeWebSocket(/.*/, (socket) => socket.close());
 		page.on("pageerror", (error) => pageErrors.push(error.message));
 	}
+	// A held picture's name in the box means nothing to a service, whatever the page asks it for.
+	page.on("request", (request) => {
+		if (/attachments(?:\/|%2F)image-/i.test(request.url() + (request.postData() ?? ""))) pageErrors.push(`${request.url()} names a held picture`);
+	});
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await installFakeAgent(page, { projectId, projectName: projectId, workers: [] });
 	if (cloudWithoutFiles) {

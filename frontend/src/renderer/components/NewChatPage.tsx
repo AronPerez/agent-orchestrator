@@ -18,7 +18,7 @@ import { TASK_ALREADY_STARTED } from "../lib/composer-send-failure";
 import { askLaunchOutcome } from "../lib/launch-outcome";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
-import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, newTaskEditorText, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
+import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
 import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { pruneHeldFiles, releaseLostStagedFiles } from "../lib/held-files";
 import { rememberAttachmentName } from "../lib/chat-attachment-names";
@@ -816,7 +816,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 		if (!followUp) return;
 		setTimeout(() => {
 			if (!mounted.current) return;
-			const brief = newTaskEditorText(readChatSessionDraft(draftScope).composer).replace(/\s+$/, "");
+			const brief = readChatSessionDraft(draftScope).composer.text.replace(/\s+$/, "");
 			composerRef.current?.setDraft(brief ? `${brief}\n\n${followUp.text}` : followUp.text);
 		}, 0);
 	};
