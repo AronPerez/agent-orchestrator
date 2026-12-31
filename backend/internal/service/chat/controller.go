@@ -154,7 +154,7 @@ type Store interface {
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
-	ReturnUnsentTurns(ctx context.Context, turnIDs []string, now time.Time) error
+	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
@@ -2283,16 +2283,15 @@ func (c *Controller) sendLocked(
 	} else {
 		providerMessage = c.fitAgentMessage(ctx, msg)
 	}
-	turn, err := c.dispatch(ctx, turnID, providerMessage, now, false, followers, append([]string{msg.ClientMessageID}, followerClientIDs...))
-	dispatched = err == nil
-	if msg.ReportClaimToken != "" && c.neverSent(turn, err) {
+	giveBack := followers
+	if msg.ReportClaimToken != "" {
+		giveBack = append([]string{turnID}, followers...)
 		if ports.ReportClaimFromContext(ctx) != "" {
 			ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)
 		}
-		if c.returnUnsent(ctx, turnID) {
-			return turn, errWakeReportsReturned
-		}
 	}
+	turn, err := c.dispatch(ctx, turnID, providerMessage, now, false, followers, append([]string{msg.ClientMessageID}, followerClientIDs...), giveBack)
+	dispatched = err == nil
 	return turn, err
 }
 
@@ -2510,7 +2509,7 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, armVers
 		Origin:          prompt.Origin,
 		AuthoredByUser:  prompt.AuthoredByUser,
 		ClientMessageID: key,
-	}, now, false, nil, nil)
+	}, now, false, nil, nil, nil)
 	if err == nil {
 		c.reportLimitResolved(source, resolution)
 	}
@@ -2714,25 +2713,13 @@ type reportWakeTurnKey struct{}
 
 var errWakeReportsReturned = errors.New("refused wake returned its reports")
 
-// returnUnsent has the one-time notes and worker reports in queued messages that
-// failed before the agent got them go out with the next message.
-func (c *Controller) returnUnsent(ctx context.Context, turnIDs ...string) bool {
-	ctx = context.WithoutCancel(ctx)
+// failRefused fails a message the agent never got and its followers. In the same
+// write, the one-time notes and worker reports in giveBack go back, to go out with
+// the next message. It reports whether the wake being sent gave its reports back.
+func (c *Controller) failRefused(ctx context.Context, turnID, failure string, followers []string, followerFailure string, giveBack []string, now time.Time) (bool, error) {
+	gaveBack, err := c.store.FailRefusedBatch(context.WithoutCancel(ctx), turnID, failure, followers, followerFailure, giveBack, now)
 	wakeID, _ := ctx.Value(reportWakeTurnKey{}).(string)
-	linked := false
-	if wakeID != "" && slices.Contains(turnIDs, wakeID) {
-		empty, err := c.store.TurnGaveReportsBack(ctx, wakeID)
-		linked = err == nil && !empty
-	}
-	if err := c.store.ReturnUnsentTurns(ctx, turnIDs, c.now()); err != nil {
-		c.log.Error("failed to return what undelivered messages carried", "session", c.sessionID, "error", err)
-		return false
-	}
-	if !linked {
-		return false
-	}
-	returned, err := c.store.TurnGaveReportsBack(ctx, wakeID)
-	return err == nil && returned
+	return wakeID != "" && slices.Contains(gaveBack, wakeID), err
 }
 
 // ActiveTurnSettings reports the resolved model and reasoning effort the
@@ -2799,7 +2786,8 @@ func (c *Controller) resolveDispatchedSettings(ctx context.Context, settings por
 // dispatch hands a recorded turn to the provider. Callers must hold sendMu.
 // clientIDs are the client message ids the turn carries, reported through
 // reportDispatched once the provider accepts it, even if a later store write
-// fails.
+// fails. giveBack are the turns whose notes and worker reports go back when the
+// send never arrives.
 func (c *Controller) dispatch(
 	ctx context.Context,
 	turnID string,
@@ -2808,6 +2796,7 @@ func (c *Controller) dispatch(
 	claimed bool,
 	followers []string,
 	clientIDs []string,
+	giveBack []string,
 ) (domain.ConversationTurn, error) {
 	// Every dispatch carries the conversation's choices, including one AO makes on
 	// the user's behalf: a queued message draining, or a relay from `ao send`. A
@@ -2926,7 +2915,10 @@ func (c *Controller) dispatch(
 		if refused {
 			followerFailure = failure
 		}
-		failFollowers(followerFailure)
+		neverArrived := sendNeverArrived(c.conv, err)
+		if !neverArrived {
+			failFollowers(followerFailure)
+		}
 		c.mu.Lock()
 		if c.dispatchingTurnID == turnID {
 			c.dispatchingTurnID = ""
@@ -2942,13 +2934,20 @@ func (c *Controller) dispatch(
 		// undispatched turn the database returned first.
 		completedAt := c.now()
 		var settleErr error
-		if holds, ok := c.store.(queueHoldStore); ok {
+		wakeReturned := false
+		if neverArrived {
+			wakeReturned, settleErr = c.failRefused(ctx, turnID, failure, followers, followerFailure, giveBack, completedAt)
+		} else if holds, ok := c.store.(queueHoldStore); ok {
 			settleErr = holds.SettleRefusedBatchLead(context.WithoutCancel(ctx), turnID, followers, failure, completedAt)
 		} else {
 			settleErr = c.store.SettleTurnByID(context.WithoutCancel(ctx), turnID, domain.TurnStateFailed, failure, completedAt)
 		}
 		if settleErr != nil {
 			c.log.Error("failed to settle turn after send error", "error", settleErr)
+		}
+		sendErr := errors.Errorf("send turn: %w", err)
+		if wakeReturned {
+			sendErr = errWakeReportsReturned
 		}
 		return domain.ConversationTurn{
 			ID:                 turnID,
@@ -2958,7 +2957,7 @@ func (c *Controller) dispatch(
 			ErrorMessage:       failure,
 			RequestedAt:        requestedAt,
 			CompletedAt:        &completedAt,
-		}, errors.Errorf("send turn: %w", err)
+		}, sendErr
 	}
 	if !hasDeferredStart {
 		if err := c.store.MarkTurnProviderDeliveryAccepted(context.WithoutCancel(ctx), turnID); err != nil {
@@ -3401,25 +3400,22 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 	if !slices.Equal(preview, batch) {
 		msg, err = c.queuedBatchInput(ctx, batch, nil)
 		if err != nil {
-			if failErr := c.store.FailQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID,
-				queuedBatchIDs(batch), err.Error(), c.now(), false); failErr != nil {
+			if _, failErr := c.failRefused(ctx, batch[0].TurnID, err.Error(), queuedBatchIDs(batch[1:]), err.Error(),
+				queuedBatchIDs(batch), c.now()); failErr != nil {
 				return errors.Join(err, failErr)
 			}
-			c.returnUnsent(ctx, queuedBatchIDs(batch)...)
 			return err
 		}
 	}
 	followers := queuedBatchIDs(batch[1:])
-	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch))
+	turn, err := c.dispatch(ctx, batch[0].TurnID, msg, c.now(), true, followers, queuedClientIDs(batch), queuedBatchIDs(batch))
+	if errors.Is(err, errWakeReportsReturned) {
+		return err
+	}
 	if err != nil {
-		if c.neverSent(turn, err) {
-			if c.returnUnsent(ctx, queuedBatchIDs(batch)...) {
-				return errWakeReportsReturned
-			}
-			if c.reviewID != "" {
-				if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
-					c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
-				}
+		if c.reviewID != "" && c.neverSent(turn, err) {
+			if failErr := c.store.FailRefusedReviewPasses(context.WithoutCancel(ctx), queuedBatchIDs(batch), c.now()); failErr != nil {
+				c.log.Error("failed to fail undelivered review passes", "session", c.sessionID, "error", failErr)
 			}
 		}
 		c.log.Error("failed to dispatch queued batch", "session", c.sessionID,
