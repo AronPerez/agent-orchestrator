@@ -542,6 +542,7 @@ describe("NewChatPage", () => {
 		await waitFor(() => expect(h.launch).toHaveBeenCalledWith("Fix the build", {
 			clientRequestId: "cid-1",
 			replay: { agent: "codex", model: "gpt-6", effort: "high", approvalMode: undefined, mode: undefined },
+			beforeRequest: expect.any(Function),
 		}));
 
 		await act(async () => {
@@ -2280,7 +2281,7 @@ describe("NewChatPage and a swarm", () => {
 		await waitFor(() => expect(swarmRow()).toBeTruthy());
 		await send();
 
-		expect(h.launch.mock.calls[0]).toEqual(before);
+		expect(h.launch.mock.calls[0]).toEqual([before![0], { ...before![1], beforeRequest: expect.any(Function) }]);
 		expect(useSwarmStore.getState().requests).toEqual({});
 	});
 });
