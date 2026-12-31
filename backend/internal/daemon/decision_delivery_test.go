@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"testing"
@@ -25,6 +26,33 @@ type fakeDecisionSessionSender struct {
 	deliveryID string
 	at         time.Time
 	err        error
+}
+
+func TestDecisionSyncStartupLocalOnly(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if rt := startDecisionSync(context.Background(), t.TempDir(), true, nil, nil, "", nil, log); rt != nil {
+		t.Fatal("Local only started decision sync")
+	}
+	store := sqlitetest.MustOpen(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	service := decisionsvc.New(decisionsvc.Deps{Store: store, HostID: "h_test"})
+	rt := startDecisionSync(ctx, t.TempDir(), false, store, service, "h_test", nil, log)
+	if rt == nil || rt.server == nil || rt.scheduler == nil {
+		t.Fatal("normal startup did not start decision sync")
+	}
+	t.Cleanup(func() { cancel(); <-rt.done })
+	select {
+	case <-rt.done:
+		t.Fatal("normal decision sync stopped before shutdown")
+	default:
+	}
+	cancel()
+	select {
+	case <-rt.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("decision sync did not stop")
+	}
 }
 
 func (s *fakeDecisionSessionSender) DeliverDecisionAnswer(_ context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {

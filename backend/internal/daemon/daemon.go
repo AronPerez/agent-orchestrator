@@ -1820,7 +1820,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		MutationGate: decisionMutationGate,
 		OnAppended:   decisionAppended,
 	})
-	decisionSync := startDecisionSync(ctx, cfg.DataDir, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
+	decisionSync := startDecisionSync(ctx, cfg.DataDir, cfg.LocalOnly, store, decisionSvc, hostIdentity.HostID, bs, log, wakeDecisionDeliverer, decisionNotifications.Wake, decisionCards.Wake)
 	syncRuntime.Store(decisionSync)
 	decisionDeliverer = decisionsvc.NewDeliverer(decisionsvc.DelivererDeps{
 		Store: store, Messenger: decisionMessenger{sessions: decisionSessions}, HostID: hostIdentity.HostID, Log: log,
@@ -1837,7 +1837,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		<-decisionDeliveryDone
 		<-decisionNotificationsDone
 		<-decisionCardsDone
-		<-decisionSync.done
+		if decisionSync != nil {
+			<-decisionSync.done
+		}
 		<-endedSessionsDone
 	}()
 	prWatches := prwatchsvc.New(prwatchsvc.Deps{
@@ -1956,7 +1958,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		hostUpdates = hostupdate.New(cfg.Telemetry.AppVersion, cfg.DataDir, browserBroker)
 		linkPreviews = linkpreviewsvc.New(nil)
 	}
-	srv, err := httpd.NewWithDeps(cfg, log, termMgr, httpd.APIDeps{
+	apiDeps := httpd.APIDeps{
 		OrchestratorMode:     settingsSvc.OrchestratorMode,
 		LoadOrchestratorMode: settingsSvc.LoadOrchestratorMode,
 		ActiveWorkers: func(ctx context.Context) ([]string, error) {
@@ -2112,16 +2114,19 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		PRWatches:                   prWatches,
 		Decisions:                   decisionSvc,
 		DecisionCards:               decisionsvc.NewCards(decisionsvc.CardsDeps{Service: decisionSvc, Store: store}),
-		DecisionSync:                decisionSync.server,
-		DecisionPeers:               decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler},
-		DecisionIdentity:            decisionSync.repairer,
 		UsageProviderLimits:         newProviderLimits(cfg),
 		BrowserRuntime:              browserBroker,
 		ForkReadAgentSwitchPolicy: func(ctx context.Context) (bool, string, bool, error) {
 			policy, err := telemetryPolicy.Read(ctx)
 			return policy.Present, policy.ConsentGeneration, policy.EventsEnabled, err
 		},
-	})
+	}
+	if decisionSync != nil {
+		apiDeps.DecisionSync = decisionSync.server
+		apiDeps.DecisionPeers = decisionsync.PeerService{Peers: decisionSync.peers, Scheduler: decisionSync.scheduler}
+		apiDeps.DecisionIdentity = decisionSync.repairer
+	}
+	srv, err := httpd.NewWithDeps(cfg, log, termMgr, apiDeps)
 	if err != nil {
 		stop()
 		if devErr := deviceSvc.Shutdown(); devErr != nil {

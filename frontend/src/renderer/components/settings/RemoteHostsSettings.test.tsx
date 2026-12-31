@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../../stores/ui-store";
 import { useHostUpdateStore } from "../../hooks/useHostUpdates";
 import type { RemoteHost } from "../../hooks/useRemoteHosts";
+import type { SavedElsewhere } from "../../../main/remote-request";
 
 const saved = vi.hoisted(() => ({ entries: [] as Array<{ hostId: string; label: string; url: string }> }));
 const account = vi.hoisted(() => ({ status: "unauthenticated" as "authenticated" | "unauthenticated" | "loading", cloud: "https://cloud.example" }));
@@ -12,7 +13,7 @@ const remotes = vi.hoisted(() => ({
 	list: vi.fn(async () => saved.entries),
 	add: vi.fn(async ({ label, url }: { label: string; url: string }) => {
 		saved.entries = [{ hostId: "box-a", label, url }];
-		return "online" as "online" | "incompatible";
+		return "online" as "online" | "incompatible" | SavedElsewhere;
 	}),
 	connect: vi.fn(async (url: string) => ({ hostId: "box-a", label: "Box A", url, base: "http://127.0.0.1:4000" })),
 	disconnect: vi.fn(async () => undefined),
@@ -122,6 +123,39 @@ it("pairs a host and shows it in the saved-host list", async () => {
 	expect(screen.getByRole("switch", { name: "Connect to remote hosts" })).toHaveAttribute("aria-checked", "true");
 	expect(remotes.add).toHaveBeenCalledWith({ label: "Box A", url: "http://box-a:3001", password: "secret123" });
 	expect(screen.getByLabelText("Pairing code or password")).toHaveAttribute("type", "password");
+});
+
+it.each([false, true])("confirms an address replacement before saving or removing a legacy host (repair=%s)", async (repair) => {
+	const known = { hostId: "box-a", label: "Known Box", url: "http://old-box:3001" };
+	const legacy = { hostId: "", label: "Legacy Box", url: "http://legacy-box:3001" };
+	saved.entries = repair ? [known, legacy] : [known];
+	const input = { label: repair ? legacy.label : "Box A", url: "http://new-box:3001", password: "secret123" };
+	const elsewhere = { savedElsewhere: { label: known.label, url: known.url, lent: true } };
+	remotes.add.mockResolvedValueOnce(elsewhere).mockResolvedValueOnce(elsewhere);
+	renderSettings();
+	await screen.findByRole("button", { name: "Edit Known Box" });
+	if (repair) fireEvent.click(screen.getByRole("button", { name: "Edit Legacy Box" }));
+	fireEvent.change(screen.getByRole("textbox", { name: "Name" }), { target: { value: input.label } });
+	fireEvent.change(screen.getByRole("textbox", { name: "Address" }), { target: { value: input.url } });
+	fireEvent.change(screen.getByLabelText("Pairing code or password"), { target: { value: input.password } });
+	fireEvent.click(screen.getByRole("button", { name: repair ? "Save host" : "Add host" }));
+	expect(await screen.findByRole("dialog")).toHaveTextContent("Replace the address of Known Box?");
+	expect(screen.getByRole("dialog")).toHaveTextContent(known.url);
+	expect(screen.getByRole("dialog")).toHaveTextContent(input.url);
+	expect(screen.getByRole("dialog")).toHaveTextContent("browser and screen");
+	expect(remotes.remove).not.toHaveBeenCalled();
+	expect(useUiStore.getState().remoteHosts).toBe(false);
+	expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+	fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+	expect(screen.getByRole("textbox", { name: "Address" })).toHaveValue(input.url);
+	expect(screen.getByLabelText("Pairing code or password")).toHaveValue(input.password);
+	fireEvent.click(screen.getByRole("button", { name: repair ? "Save host" : "Add host" }));
+	fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+	await waitFor(() => expect(remotes.add).toHaveBeenLastCalledWith(input, known.url));
+	await waitFor(() => expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue(""));
+	if (repair) expect(remotes.remove).toHaveBeenCalledWith(legacy.url);
+	else expect(remotes.remove).not.toHaveBeenCalled();
+	expect(useUiStore.getState().remoteHosts).toBe(true);
 });
 
 it("explains an incompatible host without adding it", async () => {

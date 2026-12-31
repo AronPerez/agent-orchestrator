@@ -79,7 +79,10 @@ func finishDecisionRepairLinks(ctx context.Context, dataDir string, peers *decis
 // notification projector), wake waiting exchanges, and poke every other link
 // so they relay on. It never blocks the daemon: a peer that is down only
 // backs off its own worker.
-func startDecisionSync(ctx context.Context, dataDir string, store *sqlite.Store, decisions *decisionsvc.Service, hostID string, issued decisionsync.IssuedCredentials, log *slog.Logger, wakes ...func()) *decisionSyncRuntime {
+func startDecisionSync(ctx context.Context, dataDir string, localOnly bool, store *sqlite.Store, decisions *decisionsvc.Service, hostID string, issued decisionsync.IssuedCredentials, log *slog.Logger, wakes ...func()) *decisionSyncRuntime {
+	if localOnly {
+		return nil
+	}
 	rt := &decisionSyncRuntime{}
 	// Received pages, pulled or pushed, go through the decision service so a
 	// synced answer passes the same plan-first gate as a local one.

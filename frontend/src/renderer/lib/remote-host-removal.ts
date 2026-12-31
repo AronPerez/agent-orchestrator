@@ -25,6 +25,7 @@ async function savedUrl(hostId: string): Promise<string | undefined> {
  */
 export async function removeRemoteHost(host: RemovableHost, cloudBaseUrl: string): Promise<void> {
 	const remove = async () => {
+		await forgetHost(host);
 		// Leaving the account can close the tunnel the skills are taken back through.
 		if (host.hostId && cloudBaseUrl) {
 			try {
@@ -33,7 +34,7 @@ export async function removeRemoteHost(host: RemovableHost, cloudBaseUrl: string
 				if (!(error instanceof AccountHostSyncError && error.status === 404)) throw error;
 			}
 		}
-		await forgetHost(host);
+		if (host.hostId) await disconnectHost(host.hostId);
 	};
 	if (host.hostId) await takeSkillsBackBeforeRemoval(host.hostId, remove);
 	else await remove();
@@ -56,5 +57,4 @@ async function forgetHost(host: RemovableHost): Promise<void> {
 			throw error;
 		}
 	}
-	if (host.hostId) await disconnectHost(host.hostId);
 }
