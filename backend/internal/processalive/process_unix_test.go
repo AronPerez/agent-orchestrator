@@ -5,6 +5,7 @@ package processalive
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
@@ -74,6 +75,25 @@ func TestAliveIgnoresAStateInTheProgramName(t *testing.T) {
 	t.Cleanup(func() { _ = os.WriteFile(comm, name, 0) })
 	if !Alive(os.Getpid()) {
 		t.Fatal("Alive returned false for a running process")
+	}
+
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	looksRunning := filepath.Join(t.TempDir(), "a) S (b")
+	if err := os.Symlink(sh, looksRunning); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(looksRunning, "-c", "exit 0")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Wait() }()
+	for deadline := time.Now().Add(5 * time.Second); Alive(cmd.Process.Pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Alive returned true for an exited process")
+		}
 	}
 }
 
