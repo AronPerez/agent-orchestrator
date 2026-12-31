@@ -155,6 +155,40 @@ func TestAMessageWakesAnIdleStoppedReviewer(t *testing.T) {
 	}
 }
 
+func TestCancelDuringReviewWake(t *testing.T) {
+	r := newStoppedReviewer(t)
+	r.cancelDuringStart(r.eng, true)
+}
+
+type cancelQueuedPass struct {
+	review.Store
+	cancel func()
+}
+
+func (s cancelQueuedPass) InsertReviewRun(ctx context.Context, run domain.ReviewRun) error {
+	if err := s.Store.InsertReviewRun(ctx, run); err != nil {
+		return err
+	}
+	s.cancel()
+	return nil
+}
+
+func TestCancelQueuedReviewDoesNotWakeReviewer(t *testing.T) {
+	r := newStoppedReviewer(t)
+	engine := r.engine(func(d *review.Deps) {
+		d.Store = cancelQueuedPass{d.Store, func() { r.cancelPass(r.eng, domain.ReviewRunQueued) }}
+	})
+	starts := len(r.reviewerStarts)
+	if _, err := engine.TriggerWithOptions(t.Context(), r.session, review.TriggerOptions{Rerun: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(r.reviewerStarts) - starts; got != 0 {
+		t.Errorf("cancelled queued review started %d agents", got)
+	}
+	r.expectPage("after cancelling the queued review", ports.ChatControllerHibernated)
+	r.expectReview("after cancelling the queued review", domain.TurnStateCompleted, "The change", domain.ActivityStatusCompleted)
+}
+
 func (r *idleReviewer) holdResume() {
 	t := r.t
 	t.Helper()

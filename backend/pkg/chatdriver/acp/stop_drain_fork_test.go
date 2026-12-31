@@ -65,6 +65,9 @@ func TestScriptedAgent(t *testing.T) {
 		case acpsdk.AgentMethodInitialize:
 			result = `{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}`
 		case acpsdk.AgentMethodSessionNew:
+			if _, err := os.Stat(filepath.Join(folder, "hold-new")); err == nil {
+				continue
+			}
 			result = `{"sessionId":"provider-session"}`
 		case "session/resume":
 			if _, err := os.Stat(filepath.Join(folder, "hold-resume")); err == nil {

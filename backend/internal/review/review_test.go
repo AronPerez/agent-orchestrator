@@ -458,23 +458,24 @@ func (r singleReviewerResolver) Reviewer(domain.ReviewerHarness) (ports.Reviewer
 type sqliteReviewChatController struct {
 	store   *sqlite.Store
 	started *ReviewerChatStart
+	prompt  *string
 }
 
 func (c sqliteReviewChatController) SupportsReviewChat(domain.AgentHarness) bool { return true }
 func (c sqliteReviewChatController) PreflightReviewChat(context.Context, domain.AgentHarness, string) error {
 	return nil
 }
-func (c sqliteReviewChatController) StartReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
+func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
 	if c.started != nil {
 		*c.started = cfg
 	}
 	_, err := c.store.CreateReviewConversation(ctx, "review-conversation", cfg.ReviewID, cfg.ProjectID, cfg.WorkerID, time.Now().UTC())
 	return "provider-conversation", err
 }
-func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
-	return c.StartReviewChat(ctx, cfg)
-}
-func (sqliteReviewChatController) SendReviewChat(context.Context, string, string, string) error {
+func (c sqliteReviewChatController) SendReviewChat(_ context.Context, _, message, _ string) error {
+	if c.prompt != nil {
+		*c.prompt = message
+	}
 	return nil
 }
 func (sqliteReviewChatController) ReviewChatAlive(string) bool                       { return true }
@@ -4494,9 +4495,6 @@ func TestTriggerDeliversReviewerRulesInEveryNewPass(t *testing.T) {
 				var delivered string
 				if mode == domain.ReviewerInterfaceChat {
 					delivered = chat.lastMessage
-					if delivered == "" {
-						delivered = chat.started.Prompt
-					}
 				} else {
 					delivered = terminalReviewer.gotInv.Prompt
 				}

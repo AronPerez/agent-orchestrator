@@ -988,7 +988,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		if err != nil {
 			return TriggerResult{}, rollbackReplacement(err)
 		}
-		launchSpec := reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, launchAgentSessionID, launchID)
+		launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, launchAgentSessionID, launchID)
 		launchSpec.ProjectEnv = projectEnv
 		launchSpec.InterfaceMode = selectedMode
 		launchSpec.PriorFocus = priorFocus
@@ -1024,7 +1024,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		if err := e.markRunsLaunching(ctx, created, reviewRow.ReviewerLaunchID); err != nil {
 			return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, err)
 		}
-		launchSpec := reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, reviewRow.AgentSessionID, reviewRow.ReviewerLaunchID)
+		launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, reviewRow.AgentSessionID, reviewRow.ReviewerLaunchID)
 		launchSpec.InterfaceMode = selectedMode
 		launchSpec.PriorFocus = priorFocus
 		if err := e.launcher.Notify(ctx, handleID, launchSpec); err != nil {
@@ -1091,7 +1091,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		}
 		previousStopped = true
 		if deferInitialMessage {
-			launchSpec := reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, persistedAgentSessionID, reviewRow.ReviewerLaunchID)
+			launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, persistedAgentSessionID, reviewRow.ReviewerLaunchID)
 			launchSpec.InterfaceMode = selectedMode
 			launchSpec.PriorFocus = priorFocus
 			if err := e.launcher.Notify(ctx, handleID, launchSpec); err != nil {
@@ -1920,7 +1920,20 @@ func reviewRunsForReview(runs []domain.ReviewRun, reviewID string) []domain.Revi
 	return out
 }
 
-func reviewLaunchSpec(
+func (s LaunchSpec) stillLaunching(ctx stdctx.Context) (bool, error) {
+	if s.activeRuns == nil {
+		return true, nil
+	}
+	active, err := s.activeRuns(ctx, s.WorkerID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(active, func(run domain.ReviewRun) bool {
+		return run.BatchID == s.BatchID && run.LaunchID == s.LaunchID && run.Status == domain.ReviewRunLaunching
+	}), nil
+}
+
+func (e *Engine) reviewLaunchSpec(
 	worker domain.SessionRecord,
 	harness domain.ReviewerHarness,
 	config domain.AgentConfig,
@@ -1932,6 +1945,7 @@ func reviewLaunchSpec(
 	launchID string,
 ) LaunchSpec {
 	return LaunchSpec{
+		activeRuns:      e.store.ListActiveReviewRunsBySession,
 		RunID:           run.ID,
 		BatchID:         run.BatchID,
 		ReviewSessionID: run.ReviewID,
