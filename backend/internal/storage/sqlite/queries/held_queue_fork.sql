@@ -161,7 +161,7 @@ WHERE id IN (sqlc.slice(ids)) AND state = 'failed';
 
 -- Failed messages without any trace of a send.
 -- name: ListNeverSentMessages :many
-SELECT turn.id AS turn_id, turn.requested_at, message.client_message_id, message.text
+SELECT turn.id AS turn_id, turn.requested_at, message.text, message.origin, message.sender_session_id, message.authored_by_user
 FROM conversation_turns AS turn
 JOIN conversation_messages AS message ON message.turn_id = turn.id AND message.role = 'user'
 WHERE turn.id IN (sqlc.slice(turn_ids)) AND turn.state = 'failed'

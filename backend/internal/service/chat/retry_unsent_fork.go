@@ -3,16 +3,16 @@ package chat
 import (
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 )
 
-// provablyUnsent lists those of the failed turns whose message the agent provably never
-// got and that nothing but a retry brings: worker reports a message gave back go with
-// another one, and a note about an undelivered message is written again. Retry and the
-// button that offers it both ask here.
+// provablyUnsent lists those of the failed turns whose message a person sent and the
+// agent provably never got. Retry and the button that offers it both ask here.
+// The rest can come back without Retry, which would bring it twice: the service sends
+// its lost notices again, a session is told that its message was lost, and worker
+// reports that a message gave back go with another one.
 func provablyUnsent(ctx context.Context, store Store, turnIDs ...string) ([]string, error) {
 	messages, err := store.NeverSentMessages(ctx, turnIDs)
 	if err != nil {
@@ -20,11 +20,11 @@ func provablyUnsent(ctx context.Context, store Store, turnIDs ...string) ([]stri
 	}
 	var unsent, withReports []string
 	for _, message := range messages {
-		if strings.HasPrefix(message.ClientMessageID, domain.UndeliveredNoticePrefix) {
+		if !domain.UserSentMessage(normalizeOrigin(message.Origin), message.SenderSessionID, message.AuthoredByUser) {
 			continue
 		}
 		unsent = append(unsent, message.TurnID)
-		if carriesReports(message.Text) {
+		if notes := hiddenBlock(message.Text); reportsvc.WithoutReports(notes) != notes {
 			withReports = append(withReports, message.TurnID)
 		}
 	}
@@ -54,16 +54,6 @@ func (s *Service) markNeverSent(ctx context.Context, turns []domain.Conversation
 		turns[i].NeverSent = slices.Contains(unsent, turns[i].ID)
 	}
 	return err
-}
-
-// carriesReports says whether worker reports are in a message, below what a person
-// typed or as all of a wake.
-func carriesReports(text string) bool {
-	block := hiddenBlock(text)
-	if block == "" {
-		block = reportsvc.AppendNoteToUserMessage("", strings.Trim(text, "\n"))
-	}
-	return reportsvc.WithoutReports(block) != block
 }
 
 // heardRetry is heardEdit for a retry, which repeats the notes of its message too.

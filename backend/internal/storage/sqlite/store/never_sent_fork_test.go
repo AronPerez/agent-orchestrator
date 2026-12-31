@@ -114,50 +114,6 @@ func TestOneTraceOfASendIsEnoughNotToCallAMessageNeverSent(t *testing.T) {
 	}
 }
 
-// A sender is told that its message never arrived, unless Retry has brought it.
-func TestASenderIsNotToldAboutAMessageThatRetryBrought(t *testing.T) {
-	for name, tc := range map[string]struct {
-		retried bool
-		ended   string
-		told    int
-	}{
-		"left alone":                {told: 1},
-		"retried":                   {retried: true},
-		"the retry was lost too":    {retried: true, ended: domain.TurnErrorNeverDelivered, told: 1},
-		"the retry failed later on": {retried: true, ended: "the agent ran into a problem"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
-			s, session, conversation := seededChatConversation(t)
-			sender, err := s.CreateSession(ctx, sampleRecord("branches"))
-			mustNoError(t, err)
-			closed := time.Now()
-			_, err = s.AppendUserMessage(ctx, conversation.ID, session.ID, "generation-root", domain.ConversationMessage{
-				ID: "message-relayed", Origin: domain.MessageOriginAutomation, Text: "please check", ClientMessageID: "relayed", SenderSessionID: string(sender.ID),
-			}, "turn-relayed", closed)
-			mustNoError(t, err)
-			mustNoError(t, s.SettleTurnByID(ctx, "turn-relayed", domain.TurnStateFailed, domain.TurnErrorNeverDelivered, closed))
-			if tc.retried {
-				_, err := s.AppendRetryUserMessage(ctx, conversation.ID, session.ID, "generation-root",
-					domain.ConversationMessage{ID: "message-again", Origin: domain.MessageOriginAutomation, Text: "please check", ClientMessageID: "again"},
-					"turn-again", "turn-relayed", closed)
-				mustNoError(t, err)
-			}
-			if tc.ended != "" {
-				mustNoError(t, s.SettleTurnByID(ctx, "turn-again", domain.TurnStateFailed, tc.ended, closed))
-			}
-
-			toSession, err := s.ListUndeliveredMessagesOfReceiver(ctx, session.ID, closed.Add(-time.Minute))
-			mustNoError(t, err)
-			fromSender, err := s.ListUndeliveredMessagesOfSender(ctx, sender.ID)
-			mustNoError(t, err)
-			if len(toSession) != tc.told || len(fromSender) != tc.told {
-				t.Fatalf("to tell = %+v and %+v, want %d of each", toSession, fromSender, tc.told)
-			}
-		})
-	}
-}
-
 // The database got its record of attempts with an update. A message sent right
 // before that looks the same as one that never left.
 func TestAMessageFromBeforeAttemptsWereRecordedIsNotProvenUnsent(t *testing.T) {

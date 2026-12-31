@@ -218,7 +218,7 @@ func (q *Queries) ListMessagesQueuedAt(ctx context.Context, arg ListMessagesQueu
 }
 
 const listNeverSentMessages = `-- name: ListNeverSentMessages :many
-SELECT turn.id AS turn_id, turn.requested_at, message.client_message_id, message.text
+SELECT turn.id AS turn_id, turn.requested_at, message.text, message.origin, message.sender_session_id, message.authored_by_user
 FROM conversation_turns AS turn
 JOIN conversation_messages AS message ON message.turn_id = turn.id AND message.role = 'user'
 WHERE turn.id IN (/*SLICE:turn_ids*/?) AND turn.state = 'failed'
@@ -229,8 +229,10 @@ WHERE turn.id IN (/*SLICE:turn_ids*/?) AND turn.state = 'failed'
 type ListNeverSentMessagesRow struct {
 	TurnID          string
 	RequestedAt     time.Time
-	ClientMessageID string
 	Text            string
+	Origin          domain.MessageOrigin
+	SenderSessionID string
+	AuthoredByUser  int64
 }
 
 // Failed messages without any trace of a send.
@@ -256,8 +258,10 @@ func (q *Queries) ListNeverSentMessages(ctx context.Context, turnIds []string) (
 		if err := rows.Scan(
 			&i.TurnID,
 			&i.RequestedAt,
-			&i.ClientMessageID,
 			&i.Text,
+			&i.Origin,
+			&i.SenderSessionID,
+			&i.AuthoredByUser,
 		); err != nil {
 			return nil, err
 		}

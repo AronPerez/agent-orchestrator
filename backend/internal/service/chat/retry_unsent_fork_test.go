@@ -228,33 +228,6 @@ func TestARetryTellsTheNotesOfItsMessageOnce(t *testing.T) {
 	n.has(n.send("and then"), 0)
 }
 
-// The sender is told only once its own chat starts. By then Retry has brought the
-// message, so asking to send it again would bring it twice.
-func TestTheSenderOfARetriedMessageIsNotToldItNeverArrived(t *testing.T) {
-	for name, retried := range map[string]bool{"retried": true, "left alone": false} {
-		t.Run(name, func(t *testing.T) {
-			h := newHarness(t)
-			sendsToday(h)
-			sender := otherSession(t, h.st, "Builder", domain.SessionModeChat)
-			waiting := queueBehindWork(t, h, relayed(sender, "please check"))
-			h.svc.StopAll(context.Background())
-			agent := newFakeConversation()
-			agent.turnSeq = 10
-			next := nextDaemon(t, h.st, &noteBox{}, agent, newFakeConversation())
-			startChat(t, next, testSession)
-			if retried {
-				if _, err := next.RetryTurn(context.Background(), testSession, waiting[0]); err != nil {
-					t.Fatal(err)
-				}
-			}
-			startChat(t, next, sender)
-			if got := notesIn(t, h.st, sender); (len(got) == 0) != retried {
-				t.Fatalf("the sender was told %+v", got)
-			}
-		})
-	}
-}
-
 // An answer to a decision is sent again until the chat says that it arrived. Once
 // Retry has brought it, asking again must not send it a second time.
 func TestAnAnswerDeliveredByRetryIsNotSentAgain(t *testing.T) {
@@ -298,17 +271,30 @@ func TestAnAnswerDeliveredByRetryIsNotSentAgain(t *testing.T) {
 	}
 }
 
-// A note that says a message did not arrive is written again when it is lost.
-func TestRetryRefusesALostNoteAboutAnUndeliveredMessage(t *testing.T) {
-	h := newHarness(t)
-	sendsToday(h)
-	waiting := queueBehindWork(t, h, ports.ChatUserMessage{
-		Text: "Your message was not delivered.", ClientMessageID: domain.UndeliveredNoticePrefix + "turn", Origin: domain.MessageOriginAutomation,
-	})
-	h.svc.StopAll(context.Background())
-	h.svc = nextDaemon(t, h.st, &noteBox{}, newFakeConversation())
-	startChat(t, h.svc, testSession)
-	requireRetryRefused(t, h, waiting[0])
+// The service sends its own lost notices again, and tells a session that its message
+// was lost. Retry would bring those twice.
+func TestRetryRefusesAMessageThatNoPersonSent(t *testing.T) {
+	for name, send := range map[string]func(h *harness) ports.ChatUserMessage{
+		"a notice about a pull request": func(*harness) ports.ChatUserMessage {
+			return ports.ChatUserMessage{Text: "CI failed.", ClientMessageID: "review-done:run-1:0", Origin: domain.MessageOriginAutomation}
+		},
+		"a note about a message that never arrived": func(*harness) ports.ChatUserMessage {
+			return ports.ChatUserMessage{Text: "Your message was not delivered.", ClientMessageID: domain.UndeliveredNoticePrefix + "turn", Origin: domain.MessageOriginAutomation}
+		},
+		"another session's message": func(h *harness) ports.ChatUserMessage {
+			return relayed(otherSession(t, h.st, "Builder", domain.SessionModeChat), "please check")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			sendsToday(h)
+			waiting := queueBehindWork(t, h, send(h))
+			h.svc.StopAll(context.Background())
+			h.svc = nextDaemon(t, h.st, &noteBox{}, newFakeConversation())
+			startChat(t, h.svc, testSession)
+			requireRetryRefused(t, h, waiting[0])
+		})
+	}
 }
 
 // The service saves the attempt before it asks the agent anything, so these were

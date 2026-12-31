@@ -659,8 +659,8 @@ type ConversationTurn struct {
 	// HasRetryAttempt is a snapshot-only fact derived from every durable retry
 	// relation, including attempts outside the active provider branch.
 	HasRetryAttempt bool `json:"hasRetryAttempt,omitempty"`
-	// NeverSent is a snapshot-only fact: the agent provably never got this failed
-	// message, so Retry may send it although it has no ProviderTurnID.
+	// NeverSent is a snapshot-only fact: a person sent this failed message and the
+	// agent provably never got it, so Retry may send it without a ProviderTurnID.
 	NeverSent bool `json:"neverSent,omitempty"`
 	// HasHumanPrompt is a snapshot-only fact independent of timeline pagination.
 	HasHumanPrompt bool `json:"hasHumanPrompt,omitempty"`

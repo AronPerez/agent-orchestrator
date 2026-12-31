@@ -3232,11 +3232,6 @@ WHERE t.handled_by_session_id = ?2 AND t.completed_at >= ?3
           OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
               AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
         AND NOT (carried.state IS 'failed' AND carried.error_message IS ?4))
-  -- Retry sent it again, unless that one was closed the same way.
-  AND NOT EXISTS (
-      SELECT 1 FROM conversation_turns AS again
-      WHERE again.conversation_id = t.conversation_id AND again.retry_of_turn_id = t.id
-        AND again.error_message <> ?4)
 ORDER BY t.rowid
 `
 
@@ -3315,11 +3310,6 @@ WHERE m.sender_session_id = ?2 AND m.role = 'user'
           OR (note.client_message_id > CAST(?1 AS TEXT) || t.id || ':'
               AND note.client_message_id < CAST(?1 AS TEXT) || t.id || ';'))
         AND NOT (carried.state IS 'failed' AND carried.error_message IS ?3))
-  -- Retry sent it again, unless that one was closed the same way.
-  AND NOT EXISTS (
-      SELECT 1 FROM conversation_turns AS again
-      WHERE again.conversation_id = t.conversation_id AND again.retry_of_turn_id = t.id
-        AND again.error_message <> ?3)
 ORDER BY t.rowid
 `
 

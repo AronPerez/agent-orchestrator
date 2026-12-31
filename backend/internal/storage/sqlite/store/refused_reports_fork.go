@@ -230,7 +230,10 @@ WHERE version_id = ? AND is_applied = 1 ORDER BY tstamp DESC LIMIT 1`, deliveryS
 	for _, row := range rows {
 		// The migration's time is cut to whole seconds.
 		if recording.Valid && row.RequestedAt.After(recording.Time.Add(time.Second)) {
-			messages = append(messages, domain.ConversationMessage{TurnID: row.TurnID, ClientMessageID: row.ClientMessageID, Text: row.Text})
+			messages = append(messages, domain.ConversationMessage{
+				TurnID: row.TurnID, Text: row.Text,
+				Origin: row.Origin, SenderSessionID: row.SenderSessionID, AuthoredByUser: row.AuthoredByUser != 0,
+			})
 		}
 	}
 	return messages, nil

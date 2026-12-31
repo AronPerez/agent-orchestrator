@@ -5850,9 +5850,9 @@ type ConversationTurnResponse struct {
 	AnchorSequence *float64 `json:"anchorSequence,omitempty"`
 	// HasRetryAttempt remains true when the attempt is outside the active branch.
 	HasRetryAttempt bool `json:"hasRetryAttempt,omitempty"`
-	// NeverSent marks a failed message that the agent provably never got, so a retry
-	// may send it although it has no providerTurnId. Absent means that this is not
-	// known, not that it was sent.
+	// NeverSent marks a person's failed message that the agent provably never got, so
+	// a retry may send it although it has no providerTurnId. Absent means that this is
+	// not known, not that the message was sent.
 	NeverSent bool `json:"neverSent,omitempty"`
 	// HasHumanPrompt includes durable human prompts outside this timeline page.
 	HasHumanPrompt bool                            `json:"hasHumanPrompt,omitempty"`
