@@ -49,7 +49,6 @@ export function useCloudChatControls({ client, orgId, sessionId, features, disab
 		() => events?.findLast((event) => event.type === "chat.branch_activated")?.sequence ?? 0,
 		[events],
 	);
-	// A switch among older events not read yet is asked about too, only to know which branch is shown.
 	const switchUnread = lastActivation === 0 && olderUnread !== undefined;
 	const branchesQuery = useQuery<CloudCpChatBranches>({
 		queryKey: ["cloud-chat-branches", orgId ?? "", sessionId, lastActivation, switchUnread ? olderUnread : null],
@@ -61,11 +60,9 @@ export function useCloudChatControls({ client, orgId, sessionId, features, disab
 	const eventsRead = events !== undefined;
 	const branches = useMemo<CloudChatBranchView | undefined>(() => {
 		const data = branchesQuery.data;
-		if (rerunOffered && lastActivation === 0) {
-			return !eventsRead || switchUnread ? { ...UNBRANCHED, activeBranchId: data?.activeBranchId } : UNBRANCHED;
-		}
-		if (!data) return undefined;
-		return { hiddenTurnIds: new Set(data.hiddenTurnIds), branchPoints: data.branchPoints, activeBranchId: data.activeBranchId };
+		if (data) return { hiddenTurnIds: new Set(data.hiddenTurnIds), branchPoints: data.branchPoints, activeBranchId: data.activeBranchId };
+		if (!rerunOffered || lastActivation > 0) return undefined;
+		return !eventsRead || switchUnread ? { ...UNBRANCHED, activeBranchId: undefined } : UNBRANCHED;
 	}, [branchesQuery.data, eventsRead, lastActivation, rerunOffered, switchUnread]);
 	// An edit branched the chat, but which turns its shown branch holds is not known yet (or could not be read):
 	// the conversation waits for it rather than showing every branch's turns together.
