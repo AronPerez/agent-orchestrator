@@ -6708,7 +6708,7 @@ export function Timeline({
 		? virtualRows.map((row) => ({ group: groups[row.index]!, row, index: row.index }))
 		: groups.map((group, index) => ({ group, row: undefined, index }));
 	useEffect(() => {
-		if (!annotationTarget) return;
+		if (!annotationTarget || timelineHistoryPending) return;
 		const activitySequence = annotationTarget.activitySequence;
 		if (activitySequence !== undefined) {
 			// A search match in a tool call or command: open the folds that hold its
@@ -6894,7 +6894,7 @@ export function Timeline({
 			setAnnotationTarget(undefined);
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [annotationTarget, groups, hasOlder, loadingOlder, onLoadOlder, sourceSnapshot.oldestSequence, virtualized, virtualizer, virtualRows, activityDisclosureOverrides, showFindWindowAt, openSubagent, openSubagentId, subagentPanel?.container]);
+	}, [annotationTarget, timelineHistoryPending, groups, hasOlder, loadingOlder, onLoadOlder, sourceSnapshot.oldestSequence, virtualized, virtualizer, virtualRows, activityDisclosureOverrides, showFindWindowAt, openSubagent, openSubagentId, subagentPanel?.container]);
 	const showTimelineStart = Boolean(timelineStart) && (!hasOlder || Boolean(timelineStartWithOlder));
 	// The prefix (timelineStart) sits above the virtual content: its coming or
 	// going, and any change in its height (a bot's setup answers settling), move
