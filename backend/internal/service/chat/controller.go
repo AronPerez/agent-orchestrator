@@ -4469,11 +4469,15 @@ func (c *Controller) notifyInterrupt() {
 // the provider. A turn that ended any other way is ErrNoActiveTurn: there is
 // nothing left to stop, and the client should show the turn's real outcome.
 func (c *Controller) stopTarget(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
-	target, err := c.store.TurnByID(ctx, turnID)
+	return stopTargetIn(ctx, c.store, c.conversation.ID, turnID)
+}
+
+func stopTargetIn(ctx context.Context, store Store, conversationID, turnID string) (domain.ConversationTurn, error) {
+	target, err := store.TurnByID(ctx, turnID)
 	if err != nil {
 		return domain.ConversationTurn{}, err
 	}
-	if target.ConversationID != c.conversation.ID {
+	if target.ConversationID != conversationID {
 		return domain.ConversationTurn{}, domain.ErrNoConversationTurn
 	}
 	switch target.State {

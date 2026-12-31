@@ -1,0 +1,135 @@
+package chat
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+)
+
+// agentlessQueue guards what a person changes in a chat's queue while no agent
+// runs. A new agent registers under mu, so it finds the change done.
+// Lock order: mu, then s.mu or a controller's sendMu, never the other way. mu is
+// never held while an agent starts or stops.
+type agentlessQueue struct {
+	mu            sync.Mutex
+	personStopped time.Time // The last Stop a person pressed with no agent running.
+}
+
+type agentlessChange func(queue *agentlessQueue, conversationID string, harness domain.AgentHarness) (ran bool, err error)
+
+func (q *agentlessQueue) notePersonStop(by domain.QueueStop, cutoff time.Time) {
+	if by == domain.QueueStoppedByPerson {
+		q.personStopped = cutoff
+	}
+}
+
+func (s *Service) agentlessQueue(id domain.SessionID) *agentlessQueue {
+	queue, _ := s.agentlessQueues.LoadOrStore(id, &agentlessQueue{})
+	return queue.(*agentlessQueue)
+}
+
+// agentRuns reports an agent that can still send what waits. One that is going
+// to sleep sends nothing more and never opens again.
+func (s *Service) agentRuns(id domain.SessionID) bool {
+	controller, err := s.Controller(id)
+	if err != nil {
+		return false
+	}
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return controller.state != ports.ChatControllerStopped && controller.handoff != controllerHandoffHibernate
+}
+
+// withoutAgent runs change on the queue of a chat that takes messages, or keeps
+// them, with no agent running: it sleeps, wakes, or was stopped for an update, a
+// launch setting or an account move. Any other chat is left alone, with ran false.
+func (s *Service) withoutAgent(ctx context.Context, id domain.SessionID, change agentlessChange) (ran bool, err error) {
+	queue := s.agentlessQueue(id)
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	if s.agentRuns(id) {
+		return false, nil
+	}
+	// Read before the wake maps: a wake enters them before it clears the marker.
+	record, err := s.requireChatSession(ctx, id)
+	queues := record.HibernatedAt != nil || s.keepsQueueForStart(id) || s.accountMoveAwaitingTarget(ctx, id)
+	if err != nil || !queues || record.IsTerminated || record.ProvisionState.IsProvisioning() {
+		return false, err
+	}
+	conversation, err := s.store.ConversationForSession(ctx, id)
+	if err != nil {
+		return false, errors.Errorf("read conversation for %s: %w", id, err)
+	}
+	return change(queue, conversation.ID, record.Harness)
+}
+
+func (s *Service) keepsQueueForStart(id domain.SessionID) bool {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	return s.waking[id] > 0 || s.backgroundWakes[id] != nil || s.updateStops[id] || s.launchStops[id]
+}
+
+// wakeStillSends reports a wake that has not sent the queue to its agent yet.
+func (s *Service) wakeStillSends(id domain.SessionID) bool {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	wake := s.backgroundWakes[id]
+	return wake != nil && (wake.drain || wake.draining)
+}
+
+// stopWithoutAgent is a Stop for a chat no agent runs for.
+func (s *Service) stopWithoutAgent(ctx context.Context, id domain.SessionID, turnID string) (ran bool, err error) {
+	return s.withoutAgent(ctx, id, func(queue *agentlessQueue, conversationID string, harness domain.AgentHarness) (bool, error) {
+		return s.stopWaiting(ctx, conversationID, harness, turnID, queue.notePersonStop)
+	})
+}
+
+// stopTurn is Controller.InterruptTurn. Until a wake has sent the queue to its
+// new agent, a Stop stops what waits, as it did before that agent ran.
+func (s *Service) stopTurn(ctx context.Context, controller *Controller, turnID string) error {
+	if s.wakeStillSends(controller.sessionID) {
+		controller.sendMu.Lock()
+		ran, err := false, error(nil)
+		if s.wakeStillSends(controller.sessionID) && !controller.busy() {
+			ran, err = s.stopWaiting(ctx, controller.conversation.ID, controller.harness, turnID, controller.notePersonStop)
+		}
+		controller.sendMu.Unlock()
+		if ran || err != nil {
+			return err
+		}
+	}
+	return controller.InterruptTurn(ctx, turnID)
+}
+
+// stopWaiting stops the queue of a chat that runs no turn, as a Stop of a running
+// turn does. ran is false when nothing waits, or the Stop is aimed at a running turn.
+func (s *Service) stopWaiting(ctx context.Context, conversationID string, harness domain.AgentHarness, turnID string, note func(domain.QueueStop, time.Time)) (ran bool, err error) {
+	if turnID == "" {
+		harness = ""
+		_, err := s.store.NextQueuedTurn(ctx, conversationID)
+		if errors.Is(err, domain.ErrNoQueuedTurn) {
+			return false, nil
+		} else if err != nil {
+			return false, err
+		}
+	} else if target, err := stopTargetIn(ctx, s.store, conversationID, turnID); err != nil || target.State != domain.TurnStateQueued {
+		return false, err
+	}
+	by, cutoff := ports.QueueStopFromContext(ctx), s.now()
+	if err := s.store.CancelQueuedTurns(ctx, conversationID, cutoff, cutoff, harness, by); err != nil {
+		return false, err
+	}
+	note(by, cutoff)
+	if turnID == "" {
+		return true, nil
+	}
+	// A queued switch to another agent, and what waits behind it, stay.
+	if target, err := s.store.TurnByID(ctx, turnID); err != nil || target.State == domain.TurnStateQueued {
+		return false, errors.Join(err, ErrNoActiveTurn)
+	}
+	return true, nil
+}
