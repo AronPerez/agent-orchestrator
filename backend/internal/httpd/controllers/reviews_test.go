@@ -59,6 +59,8 @@ func (*fakeReviewService) RecoverChatReviewers(context.Context) error { return n
 
 func (*fakeReviewService) ReviewerObserver() ports.ReviewerObserver { return nil }
 
+func (*fakeReviewService) WakeReviewer(context.Context, domain.Review) error { return nil }
+
 func (f *fakeReviewService) runTrigger(
 	_ context.Context,
 	_ domain.SessionID,

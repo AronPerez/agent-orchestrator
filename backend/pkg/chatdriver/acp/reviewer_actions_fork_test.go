@@ -30,6 +30,16 @@ import (
 // reviewer in the middle of its turn.
 func newRequestedReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
 	t.Helper()
+	c, engine := prepareReview(t, options...)
+	if _, err := engine.TriggerWithOptions(t.Context(), c.session, review.TriggerOptions{}); err != nil {
+		t.Fatalf("request the review: %v", err)
+	}
+	c.reviewerWorks()
+	return c
+}
+
+func prepareReview(t *testing.T, options ...func(*hostedChat)) (*reviewedChat, *review.Engine) {
+	t.Helper()
 	c := newWorkerToReview(t, options...)
 	now := time.Now().UTC()
 	if err := c.st.WriteSCMObservation(t.Context(), domain.PullRequest{
@@ -48,11 +58,70 @@ func newRequestedReview(t *testing.T, options ...func(*hostedChat)) *reviewedCha
 			return id
 		}
 	})
-	if _, err := engine.TriggerWithOptions(t.Context(), c.session, review.TriggerOptions{}); err != nil {
-		t.Fatalf("request the review: %v", err)
+	return c, engine
+}
+
+func (c *reviewedChat) cancelPass(engine *review.Engine, want domain.ReviewRunStatus) {
+	c.t.Helper()
+	active, err := c.st.ListActiveReviewRunsBySession(c.t.Context(), c.session)
+	if err != nil || len(active) != 1 || active[0].Status != want {
+		c.t.Fatalf("before cancel: active=%v, want %s, err=%v", active, want, err)
 	}
-	c.reviewerWorks()
-	return c
+	result, err := engine.Cancel(c.t.Context(), c.session)
+	if err != nil || len(result.CancelledRuns) != 1 {
+		c.t.Fatalf("cancel: runs=%v, err=%v", result.CancelledRuns, err)
+	}
+	run, ok, err := c.st.GetReviewRun(c.t.Context(), active[0].ID)
+	if err != nil || !ok || run.Status != domain.ReviewRunCancelled || run.CancelledBy != domain.ReviewCancelledByUser {
+		c.t.Fatalf("before releasing startup: run=%+v, err=%v", run, err)
+	}
+}
+
+func (c *reviewedChat) cancelDuringStart(engine *review.Engine, resume bool) {
+	t := c.t
+	t.Helper()
+	method, hold, turns := "session/new", "hold-new", 0
+	if resume {
+		method, hold, turns = "session/resume", "hold-resume", 1
+	}
+	if err := os.WriteFile(filepath.Join(c.reviewer.agent, hold), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := engine.TriggerWithOptions(ctx, c.session, review.TriggerOptions{Rerun: resume})
+		done <- err
+	}()
+	eventually(t, "reviewer never requested "+method, func() bool {
+		_, err := os.Stat(filepath.Join(c.reviewer.agent, "inbox"))
+		return err == nil && len(c.reviewer.requestIDs(method)) == 1
+	})
+	c.cancelPass(engine, domain.ReviewRunLaunching)
+	c.reviewer.write(map[string]any{"id": c.reviewer.requestIDs(method)[0], "result": map[string]string{"sessionId": "provider-session"}})
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if handle := c.storedHandle(); handle != "" {
+		t.Fatalf("cancelled review kept handle %q", handle)
+	}
+	conversation, err := c.st.ConversationForReview(t.Context(), testReview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := c.st.LoadConversationSnapshot(t.Context(), conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prompts := len(c.reviewer.prompts()); prompts != 0 || len(snapshot.Turns) != turns {
+		t.Fatalf("cancelled during %s: %d prompts, %d turns, want 0 prompts and %d turns", method, prompts, len(snapshot.Turns), turns)
+	}
+}
+
+func TestCancelDuringFirstReviewLaunch(t *testing.T) {
+	chat, engine := prepareReview(t)
+	chat.cancelDuringStart(engine, false)
 }
 
 // latePrompts has every prompt reach the agent's host well after the service
@@ -539,9 +608,6 @@ func TestIdleReviewerStopsHostAndNextTriggerResumes(t *testing.T) {
 		settledAt, ready, err = chat.st.ReviewerTurnSettlement(ctx, owner.ID, before.ID)
 		return err == nil && ready && !settledAt.IsZero()
 	})
-	if _, err := chat.svc.SendForOwner(ctx, owner, humanMessage); err != nil {
-		t.Fatal(err)
-	}
 	now = settledAt.Add(30*time.Minute - time.Nanosecond)
 	sweep()
 	if !processalive.Alive(oldPID) {

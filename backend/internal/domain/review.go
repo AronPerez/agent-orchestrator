@@ -49,6 +49,8 @@ type Review struct {
 
 	// IsArchived retires the reviewer surface without deleting its history.
 	IsArchived bool `json:"-"`
+	// IdleStoppedAt is when the reviewer was stopped for being idle, until it starts again.
+	IdleStoppedAt *time.Time `json:"-"`
 }
 
 // ReviewerInterfaceMode selects the durable UI surface for a reviewer.
