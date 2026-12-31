@@ -226,6 +226,7 @@ func TestRetryDoesNotBringARefusedReportASecondTime(t *testing.T) {
 
 	q.send("go on")
 	q.finishTurn("provider-turn-2", 2)
+	q.atWork("provider-turn-2")
 	if _, err := q.svc.RetryTurn(context.Background(), testSession, refused); !errors.Is(err, chatsvc.ErrRetryDeliveryUncertain) {
 		t.Fatalf("retry = %v, want %v", err, chatsvc.ErrRetryDeliveryUncertain)
 	}
