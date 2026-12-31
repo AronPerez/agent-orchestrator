@@ -126,9 +126,14 @@ func (e *editedChat) restarted() *fakeConversation {
 		}},
 	})
 	e.t.Cleanup(func() { e.svc.StopAll(context.Background()) })
+	session, _, err := e.st.GetSession(context.Background(), testSession)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	kept.providerConversationID = session.Metadata.ProviderConversationID
 	ctrl, err := e.svc.Start(context.Background(), chatsvc.StartConfig{
 		SessionID: testSession, ProjectID: testProject, Harness: domain.HarnessCodex,
-		WorkspacePath: e.t.TempDir(), ProviderConversationID: "thread-1",
+		WorkspacePath: e.t.TempDir(), ProviderConversationID: session.Metadata.ProviderConversationID,
 	})
 	if err != nil {
 		e.t.Fatal(err)

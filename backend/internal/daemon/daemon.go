@@ -1311,6 +1311,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	store.OnQueuedNotesDropped(wakeOutcomes.QueuedNotesDropped)
 	botMentions := botmention.New(botmention.Deps{Store: store, Chat: chatSvc, Mode: settingsSvc.OrchestratorMode, Logger: log})
 	chatSvc.SetOrchestratorReply(wakeOutcomes.TurnReplied)
+	chatSvc.SetOrchestratorEditedMessage(func(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+		wakeOutcomes.EditedMessage(ctx, orchestrator, turnID, hidden)
+		botMentions.EditedMessage(ctx, orchestrator, turnID, hidden)
+	})
 	botMentionsDone := botMentions.Start(ctx)
 	healthLoop.SetDigestDelivery(wakeOutcomes.DeliverDigest)
 	healthLoop.AddTickHook(wakeOutcomes)

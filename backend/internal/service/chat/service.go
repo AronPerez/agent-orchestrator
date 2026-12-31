@@ -94,6 +94,7 @@ type Service struct {
 	stopProviderHost  func(context.Context, domain.SessionID) error
 	reports           *reportsvc.Coordinator
 	userMessage       OrchestratorUserMessage
+	editedMessage     OrchestratorEditedMessage
 	orchestratorReply OrchestratorReply
 	renders           RenderFiles
 	media             MediaFiles
