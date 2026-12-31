@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -181,6 +182,103 @@ func TestAWorkerStartedOnAWakeAfterTheRecordEndedIsRead(t *testing.T) {
 			})
 			w.must(err)
 			w.wantStatus("the new worker waits in the queue", taskStatusRunning)
+		})
+	}
+}
+
+func TestAWorkerStartedOnAWakeAfterALaterReportLeavesTheGoalDone(t *testing.T) {
+	ctx := context.Background()
+	w := newDeletedWorkers(t)
+	id := w.worker("work")
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	batch := w.report(id)
+	w.turn(w.boss, w.goalIn, "first", batch.IdempotencyKey(), batch.Render())
+	_, err := w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.now, "first")
+	w.must(err)
+	w.must(w.store.SettleTurnByID(ctx, "first", domain.TurnStateCompleted, "", w.now.Add(250*time.Millisecond)))
+	ended := w.sweep()
+	if ended.State != domain.SwarmDone {
+		t.Fatalf("record = %s, want done", ended.State)
+	}
+
+	w.more(id)
+	w.settle("more", domain.TurnStateCompleted, "")
+	report := domain.ReportRecord{
+		ID: "later", SessionID: id, ProjectID: "repo", State: domain.ReportCheckpoint, Note: "other work",
+		CreatedAt: w.tick(), DeliveryState: domain.ReportPending, AvailableAt: w.now, RepeatCount: 1,
+	}
+	_, err = w.store.CreateReport(ctx, report)
+	w.must(err)
+	batch.Reports, err = w.store.ClaimPendingReportBatch(ctx, report.Lane(), "later-token", w.tick())
+	w.must(err)
+	batch.Token = "later-token"
+	w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+	_, err = w.store.AcknowledgeReportBatch(ctx, "repo", batch.Token, w.tick(), "answer")
+	w.must(err)
+	w.settle("answer", domain.TurnStateCompleted, "")
+	w.wantStatus("the later report was answered", taskStatusDone)
+
+	rec, conv := newTaskChat(t, w.store, domain.KindWorker, w.tick())
+	w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "", domain.ConversationActivity{
+		ID: "spawn-woken", ProviderItemID: "spawn-woken", Kind: domain.ActivityKindAOAction, Status: domain.ActivityStatusCompleted,
+		Summary: "spawn", Detail: []byte(`{"action":"session.spawned","originTurnId":"answer","targetSessionId":"` + string(rec.ID) + `"}`),
+	}, w.tick()))
+	w.turn(rec, conv, "woken-work", "", "another part")
+	w.wantStatus("the wake belongs to the later report", taskStatusDone)
+	read, err := w.reads.read(ctx, w.boss.ID, "goal")
+	w.must(err)
+	if read.Status != taskStatusDone || slices.Contains(read.SessionIDs, string(rec.ID)) || slices.Contains(read.Turns, "answer") {
+		t.Errorf("goal followed later work: %+v", read)
+	}
+	if got := w.sweep(); got.State != domain.SwarmDone || len(got.Workers) != 1 || got.Workers[0].SessionID != id {
+		t.Errorf("record = %s, workers %+v", got.State, got.Workers)
+	}
+}
+
+func TestTaskCompletionWithinTheEndingSecond(t *testing.T) {
+	ctx := context.Background()
+	for _, extra := range []time.Duration{0, 250 * time.Microsecond} {
+		t.Run(extra.String(), func(t *testing.T) {
+			w := newDeletedWorkers(t)
+			id := w.worker("work")
+			w.settle("goal", domain.TurnStateCompleted, "")
+			beforeReport := w.now.Add(250 * time.Millisecond)
+			end := beforeReport.Add(4*time.Second + 250*time.Millisecond)
+			w.must(w.store.SettleTurnByID(ctx, "work", domain.TurnStateCompleted, "", end))
+			if saved := w.sweep(); saved.EndedAt == nil || !saved.EndedAt.Equal(end) {
+				t.Fatalf("saved end = %v, want %v", saved.EndedAt, end)
+			}
+
+			w.now = beforeReport
+			batch := w.report(id)
+			w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+			_, err := w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.now, "answer")
+			w.must(err)
+			finish := end.Add(extra)
+			w.must(w.store.SettleTurnByID(ctx, "answer", domain.TurnStateCompleted, "", finish))
+			w.more(id)
+			want := taskStatusDone
+			if extra > 0 {
+				want = taskStatusRunning
+			}
+			w.wantStatus("worker after the answer", want)
+
+			path := "/api/v1/sessions/" + string(w.boss.ID)
+			read := func(ctx context.Context, suffix string) string {
+				req := httptest.NewRequestWithContext(ctx, http.MethodGet, path+suffix, nil)
+				response := httptest.NewRecorder()
+				w.reads.root.ServeHTTP(response, req)
+				if response.Code != http.StatusOK || strings.Contains(response.Body.String(), finish.Format(time.RFC3339Nano)) {
+					t.Errorf("%s returned %d %s", suffix, response.Code, response.Body)
+				}
+				return response.Body.String()
+			}
+			read(ctx, "/task?turn=goal")
+			internal, completed := domain.WithTaskCompletions(ctx)
+			if read(ctx, "/conversation") != read(internal, "/conversation") || completed["answer"] == nil || !completed["answer"].Equal(finish) {
+				t.Error("internal read must capture the exact finish without changing the page")
+			}
 		})
 	}
 }
