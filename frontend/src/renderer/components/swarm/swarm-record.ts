@@ -185,12 +185,12 @@ function attempts(page: TurnHistory, turnId: string | undefined) {
 }
 
 /**
- * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
+ * Whether `turnId` carried the goal's message, took a report, or was a retry of
  * either. A report can go along with a person's message: that turn is theirs, and
  * so is a retry of it.
  */
 const fromGoal = (page: TurnHistory, turnId: string | undefined, goalTurnId: string, reportTurnIds: readonly string[]) =>
-	attempts(page, turnId).some(({ id, sent, personal }) => id === goalTurnId || (!personal && sent.some((one) => reportTurnIds.includes(one))));
+	attempts(page, turnId).some(({ sent, personal }) => sent.includes(goalTurnId) || (!personal && sent.some((one) => reportTurnIds.includes(one))));
 
 /** The first of `turnId`'s attempts whose own message is not in `page`, unless the turn is a person's anyway. */
 export const unreadAttempt = (page: TurnHistory, turnId: string | undefined): string | undefined =>
