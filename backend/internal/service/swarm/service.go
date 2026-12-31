@@ -85,7 +85,7 @@ type Store interface {
 	ListPRsBySession(ctx context.Context, id domain.SessionID) ([]domain.PullRequest, error)
 	ListUsageModelAggregates(ctx context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error)
 	SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error)
-	SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (time.Time, error)
+	SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (next time.Time, uncertain bool, err error)
 	ListBacklogTasks(ctx context.Context, filter domain.BacklogFilter) ([]domain.BacklogTask, error)
 	SwarmGoalLineage(ctx context.Context, turnID string) ([]string, error)
 	SwarmFeedRows(ctx context.Context, query domain.SwarmFeedQuery) ([]domain.SwarmFeedEntry, error)
@@ -1066,13 +1066,13 @@ func processed(usage *domain.SwarmUsage) (total int64) {
 
 // wentOn is when a session first went on after ended, or zero when it did not or
 // ended is not given. The last reply's usage can carry a time after the finish.
-func (s *Service) wentOn(ctx context.Context, id domain.SessionID, ended *time.Time) (time.Time, error) {
+func (s *Service) wentOn(ctx context.Context, id domain.SessionID, ended *time.Time) (time.Time, bool, error) {
 	if ended == nil {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	conversation, err := s.store.ConversationForSession(ctx, id)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	return s.store.SwarmNextWork(ctx, id, conversation.ID, *ended)
 }
@@ -1088,11 +1088,12 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, before time.T
 
 // usage counts what a session used, all of it or up to its first work after ended.
 func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, bool, error) {
-	next, err := s.wentOn(ctx, rec.ID, ended)
+	next, uncertain, err := s.wentOn(ctx, rec.ID, ended)
 	if err != nil {
 		return nil, false, err
 	}
 	rows, unplaced, err := s.usedBy(ctx, rec.ID, next)
+	unplaced = unplaced || uncertain
 	if err != nil || len(rows) == 0 && !unplaced {
 		return nil, false, err
 	}

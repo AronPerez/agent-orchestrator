@@ -942,6 +942,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// pass (ReconcileRuntime, after Chat reviewer recovery) settles runs a
 	// previous daemon left in progress.
 	lcStack.runtimeReaper.BindReviewers(reviewSvc.ReviewerObserver())
+	chatSvc.SetReviewerWakeCallback(reviewSvc.WakeReviewer)
 	sessionSvc.SetOrchestratorMode(settingsSvc.OrchestratorMode)
 	sessionSvc.SetMoveNoter(chatSvc)
 	if usage != nil {

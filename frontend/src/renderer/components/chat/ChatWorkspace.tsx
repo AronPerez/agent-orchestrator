@@ -142,7 +142,8 @@ import { isLinuxPlatform, isMacPlatform } from "../../lib/platform";
 import { handleTerminalTabListKeyDown } from "../../lib/terminal-tabs";
 import { agentLabel } from "../../lib/agent-options";
 import { labelForHost } from "../../lib/host-clients";
-import { LOCAL_HOST, sessionHostId } from "../../lib/hosts";
+import { LOCAL_HOST, sessionHostId, sessionUiKey } from "../../lib/hosts";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import type { ApprovalMode } from "../../types/conversation";
 import type { ConversationLocalEcho, UpdateAttachmentLeases } from "../../hooks/useConversation";
 import type { ShellTerminal } from "../../hooks/useShellTerminals";
@@ -290,7 +291,7 @@ import type { ComposerChatPlace } from "./ComposerSessionSource";
 import type { ComposerMention } from "../../lib/cloud-mentions";
 import { ContextMeter } from "./ContextMeter";
 import { AgyQuotaProbe, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
-import { stagedAttachmentParts, attachmentName } from "./messageAttachments";
+import { stagedAttachmentParts, attachmentName, IMAGE_ATTACHMENT_PATH } from "./messageAttachments";
 import type { QueuedMessageEditOptions } from "../../types/conversation";
 import { QueuedMessageDock, type QueuedMessage } from "./QueuedMessageDock";
 import { LOCAL_TURN_PREFIX, type CloudSteerOutcomes, type PreparedSend } from "../../lib/cloud-sent-messages";
@@ -2162,9 +2163,13 @@ function ChatWorkspaceContent({
 			// The box holds what was typed; the block the chat hides waits beside it for the save.
 			const typed = humanVisibleText(text);
 			const parts = stagedAttachmentParts(typed);
+			const chat = sessionUiKey(snapshot.sessionId, activeRemoteHostId);
 			// Paths and native blocks have no shared persisted identity.
 			const attachments: StoredComposerAttachment[] = parts.attachments.map((path) => ({
-				id: path, name: attachmentName(path), path,
+				id: path,
+				name: IMAGE_ATTACHMENT_PATH.test(path) ? attachmentName(path)
+					: parts.names?.[path] ?? originalAttachmentName(path, chat) ?? attachmentName(path),
+				path,
 			}));
 			(message.content ?? []).forEach((item, index) => {
 				attachments.push({ id: `content-${index}`, contentIndex: index, contentType: item.type,
@@ -2178,7 +2183,7 @@ function ChatWorkspaceContent({
 			});
 			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, hidden: text.slice(typed.length) || undefined, expectedRevision: message.revision, opened: queuedMessageSeen(message), attachments, stagedAttachments: [] });
 		},
-		[newWorkDisabled, queuedMessages, updateQueueDraft],
+		[activeRemoteHostId, newWorkDisabled, queuedMessages, snapshot.sessionId, updateQueueDraft],
 	);
 	const cancelQueuedEdit = useCallback(() => {
 		const current = queueEditRef.current;
@@ -6712,7 +6717,7 @@ export function Timeline({
 		? virtualRows.map((row) => ({ group: groups[row.index]!, row, index: row.index }))
 		: groups.map((group, index) => ({ group, row: undefined, index }));
 	useEffect(() => {
-		if (!annotationTarget) return;
+		if (!annotationTarget || timelineHistoryPending) return;
 		const activitySequence = annotationTarget.activitySequence;
 		if (activitySequence !== undefined) {
 			// A search match in a tool call or command: open the folds that hold its
@@ -6898,7 +6903,7 @@ export function Timeline({
 			setAnnotationTarget(undefined);
 		});
 		return () => cancelAnimationFrame(frame);
-	}, [annotationTarget, groups, hasOlder, loadingOlder, onLoadOlder, sourceSnapshot.oldestSequence, virtualized, virtualizer, virtualRows, activityDisclosureOverrides, showFindWindowAt, openSubagent, openSubagentId, subagentPanel?.container]);
+	}, [annotationTarget, timelineHistoryPending, groups, hasOlder, loadingOlder, onLoadOlder, sourceSnapshot.oldestSequence, virtualized, virtualizer, virtualRows, activityDisclosureOverrides, showFindWindowAt, openSubagent, openSubagentId, subagentPanel?.container]);
 	const showTimelineStart = Boolean(timelineStart) && (!hasOlder || Boolean(timelineStartWithOlder));
 	// The prefix (timelineStart) sits above the virtual content: its coming or
 	// going, and any change in its height (a bot's setup answers settling), move
@@ -8809,7 +8814,12 @@ const TurnGroup = memo(function TurnGroup({
 		: [];
 	const foldedRuns = workedRuns.filter((run) => !noticeRuns.includes(run) && !rendersNothing(run));
 	// The reply drawn last can come before a question the turn then ended on.
-	const askedAfterReply = finalRun ? noticeRuns.filter((run) => isTurnlessQuestion(run.items[0]) && runs.indexOf(run) > finalAssistantRunIndex) : [];
+	const askedAfterReply = finalRun ? noticeRuns.filter((run) => {
+		const item = run.items[0];
+		const nativeQuestion = item?.kind === "activity" && item.activityKind === "user_input" &&
+			item.turnId && item.status !== "pending" && !outlivesTurn(item);
+		return (isTurnlessQuestion(item) || nativeQuestion) && runs.indexOf(run) > finalAssistantRunIndex;
+	}) : [];
 	// A worker turn the orchestrator only read has nothing to unfold; its duration alone is noise.
 	const onlyRead = workerUpdates && foldedRuns.length === 0 && !finalRun && (group.leadless || isWorkerLead(group.items[0]));
 	// What the live row names: the step the agent is on right now. Items the user acts

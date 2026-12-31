@@ -49,6 +49,8 @@ type Review struct {
 
 	// IsArchived retires the reviewer surface without deleting its history.
 	IsArchived bool `json:"-"`
+	// IdleStoppedAt is when the reviewer was stopped for being idle, until it starts again.
+	IdleStoppedAt *time.Time `json:"-"`
 }
 
 // ReviewerInterfaceMode selects the durable UI surface for a reviewer.
@@ -137,7 +139,8 @@ type ReviewRun struct {
 	// LastActivityAt is when the reviewer was last seen working on a running
 	// pass. It is read when runs are listed, never stored on the run, and nil
 	// when nothing was observed.
-	LastActivityAt *time.Time `json:"lastActivityAt,omitempty"`
+	LastActivityAt     *time.Time `json:"lastActivityAt,omitempty"`
+	WaitingForReviewer bool       `json:"waitingForReviewer,omitempty"`
 }
 
 // ReviewWorkerNotice is the delivery state of a pass's "review done" message.
@@ -260,9 +263,7 @@ func (s ReviewRunStatus) ContractStatus() contract.AOReviewRunStatus {
 	}
 }
 
-// ReviewFailureReason is the daemon-assigned reason a run failed. The reviewer
-// never reports one. Clients show one generic message; the code is kept for
-// `ao review ls`, telemetry and auto-review retry decisions.
+// ReviewFailureReason is the daemon-assigned reason a run failed.
 type ReviewFailureReason string
 
 // Review failure reasons.

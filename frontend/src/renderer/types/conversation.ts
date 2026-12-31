@@ -1376,6 +1376,16 @@ export function askingTurns(
 		.filter(({ startedAt }) => Number.isFinite(startedAt))
 		.sort((a, b) => a.startedAt - b.startedAt);
 	for (const question of questions) {
+		const detail = question.kind === "activity" ? question.detail : undefined;
+		if (detail?.askedInTurnId && !detail.inputAsync) {
+			const id = detail.askedInTurnId;
+			const turn = turns.find((candidate) => candidate.id === id);
+			if (turn && !turn.rolledBack && turn.state !== "queued" && turn.state !== "cancelled" &&
+				!childTurns.has(id) && !notDrawn?.has(id) && (firstRow.has(id) || turn.anchorSequence !== undefined)) {
+				askedIn.set(question, id);
+			}
+			continue;
+		}
 		const at = Date.parse(question.createdAt);
 		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
 		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];

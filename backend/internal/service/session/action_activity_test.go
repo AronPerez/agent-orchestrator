@@ -475,9 +475,11 @@ func TestAStartWithNoTurnNamesTheTurnItCountsFor(t *testing.T) {
 		name, from string
 		mode       domain.SessionMode
 		running    []string
+		taken      map[string]string
 		want       string
 	}{
 		{name: "the woken agent", from: "parent", mode: domain.SessionModeChat, want: "turn-before"},
+		{name: "after another turn carried the message", from: "parent", mode: domain.SessionModeChat, taken: map[string]string{"turn-before": "turn-ran"}, want: "turn-ran"},
 		{name: "after its switch to a terminal", from: "parent", mode: domain.SessionModeTUI},
 		{name: "in its turn", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1"}},
 		{name: "two running turns", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1", "turn-2"}},
@@ -487,6 +489,7 @@ func TestAStartWithNoTurnNamesTheTurnItCountsFor(t *testing.T) {
 		svc, st, fc := actionFixture(t)
 		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: tc.mode}
 		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		st.takenAlongBy = tc.taken
 		fc.spawnRecord = domain.SessionRecord{ID: "child", ProjectID: "mer", Harness: "codex", CreatedAt: time.Now()}
 		cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, ParentSessionID: "parent"}
 		if _, _, _, err := svc.Spawn(caller.With(context.Background(), tc.from), cfg); err != nil {

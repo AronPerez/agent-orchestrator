@@ -8201,6 +8201,19 @@ describe("SessionInspector summary reviews", () => {
     expect(pending).not.toHaveAttribute("aria-expanded");
   });
 
+  it("keeps Stop available without timing a pass waiting behind another turn", async () => {
+    mockCommonGets([], "reviewer-pane", [{
+      ...reviewState(3, "running"),
+      latestRun: { ...approvedReview, status: "running", waitingForReviewer: true, verdict: "" },
+    }], "active");
+
+    renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+    await openReviewsSection();
+
+    expect(screen.getByRole("status").textContent).toBe("Waiting for the reviewer to finish its last task");
+    expect(screen.getByRole("button", { name: "Stop review" })).toBeEnabled();
+  });
+
   it("locks the reviewer choice while one is running", async () => {
     const running = {
       ...reviewState(3, "running", "sha-1"),
@@ -8220,6 +8233,7 @@ describe("SessionInspector summary reviews", () => {
     // AO runs one reviewer per worker, so a second harness cannot start
     // alongside it. Say so rather than silently ignoring the choice.
     expect(await screen.findByText("Reviewing #3")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/\d+:\d{2}/);
     expect(
       screen.getByRole("button", { name: /Select reviewer agent/ }),
     ).toBeDisabled();
@@ -8465,6 +8479,7 @@ describe("SessionInspector summary reviews", () => {
       triggerSource: "auto",
       body: "",
       failureReason: "preflight_failed",
+      launchingAt: approvedReview.createdAt,
     };
     mockCommonGets([], "", [
       {
@@ -8480,7 +8495,7 @@ describe("SessionInspector summary reviews", () => {
     );
     await openReviewsSection();
 
-    expect(screen.getByRole("status")).toHaveTextContent("Last review failed.");
+    expect(screen.getByRole("status")).toHaveTextContent("Last review failed. The reviewer agent is not ready.");
     expect(screen.getByRole("button", { name: "Retry review" })).toBeEnabled();
   });
 
@@ -8499,12 +8514,28 @@ describe("SessionInspector summary reviews", () => {
     expect(screen.queryByText("Last review failed.")).not.toBeInTheDocument();
   });
 
+  it.each(["preflight_failed", "launch_failed", "turn_ended_without_submit", "unknown"])(
+    "keeps an unverified %s failure generic",
+    async (failureReason) => {
+      mockCommonGets([], "", [{
+        ...reviewState(3, "needs_review", "abc123"),
+        latestRun: { ...failedReview, failureReason },
+      }]);
+      renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+      await openReviewsSection();
+
+      expect(screen.getByRole("status").textContent).toBe("Last review failed.");
+    },
+  );
+
   it("surfaces a failed manual review", async () => {
     const failedManualReview = {
       ...failedReview,
       triggerSource: "manual",
       body: "",
       failureReason: "turn_ended_without_submit",
+      startedAt: approvedReview.createdAt,
+      firstActivityAt: approvedReview.createdAt,
     };
     mockCommonGets([], "", [
       {
@@ -8516,8 +8547,7 @@ describe("SessionInspector summary reviews", () => {
     renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
     await openReviewsSection();
 
-    // The reason code is for diagnostics; people get one message and a retry.
-    expect(screen.getByRole("status")).toHaveTextContent("Last review failed.");
+    expect(screen.getByRole("status")).toHaveTextContent("Last review failed. The reviewer stopped without giving a result.");
     expect(screen.getByRole("button", { name: "Retry review" })).toBeEnabled();
     expect(screen.getByRole("status")).not.toHaveTextContent("turn_ended_without_submit");
   });
@@ -10735,6 +10765,36 @@ describe("SessionInspector modular sidebar", () => {
     act(() => useUiStore.getState().toggleInspector(key));
     expect(scrolled.mock.contexts.map((element) => (element as Element).textContent)).toEqual([expect.stringContaining("Artifacts")]);
     scrolled.mockRestore();
+  });
+
+  it.each(["behind", "in front"] as const)("keeps the front tab in view when a side panel tab is added %s", (place) => {
+    const key = `ao-scroll-add-${place}`;
+    const s = session([], { id: key });
+    function Host() {
+      const currentView = useUiStore((ui) => ui.inspectorSessions[key]?.view ?? "summary");
+      return <SessionInspector isInspectorVisible session={s} view={place === "behind" ? "summary" : currentView} />;
+    }
+    renderWithQuery(<Host />);
+    const strip = document.querySelector(".session-inspector__tablist") as HTMLElement;
+    const scrollTo = vi.fn();
+    Object.defineProperties(strip, {
+      scrollLeft: { configurable: true, value: 0 },
+      scrollTo: { configurable: true, value: scrollTo },
+      scrollWidth: { configurable: true, value: 400 },
+    });
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      act(() => {
+        useUiStore.getState().openInspectorTab(key, "files");
+        if (place === "in front") useUiStore.getState().setInspectorView(key, "files");
+      });
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(scrollTo).not.toHaveBeenCalled();
+      const target = place === "behind" ? "Summary" : "Files";
+      expect((scrolled.mock.contexts.at(-1) as Element | undefined)?.textContent).toContain(target);
+    } finally {
+      scrolled.mockRestore();
+    }
   });
 
   it("names an orchestrator's Summary after its bot, in the tab and the + menu, with the bot's details on top", async () => {

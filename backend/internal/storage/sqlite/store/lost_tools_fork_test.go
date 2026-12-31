@@ -95,3 +95,32 @@ func TestToolsOfALostAgentFail(t *testing.T) {
 		expectToolRows(t, s, reviewer.ID, "after the reviewer's clean-up", failed, running)
 	})
 }
+
+func TestLostCommandAllowedAfterItsTurn(t *testing.T) {
+	ctx := t.Context()
+	s, session, conversation := conversationFixture(t)
+	seedToolTurn(t, s, conversation, session, "first", 1, histClock)
+	later := histClock.Add(time.Minute)
+	mustNoError(t, s.UpsertActivity(ctx, conversation, "", domain.ConversationActivity{
+		ID: "approval", Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusResolved,
+		Detail: []byte(`{"toolItemId":"first-exec-0","decision":"yes","decisions":[{"id":"yes","kind":"allow_once"}]}`),
+	}, later))
+	command := domain.ConversationActivity{ProviderItemID: "first-exec-0", Kind: domain.ActivityKindCommand, Status: domain.ActivityStatusRunning}
+	mustNoError(t, s.UpsertActivity(ctx, conversation, "", command, later.Add(time.Second)))
+	before := activitiesByID(t, s, conversation)["first-tool-0"]
+	now := later.Add(time.Minute)
+	owned, err := s.CleanupOwnedControllerWork(ctx, session, conversation, "gen-1", true, now)
+	if err != nil || !owned {
+		t.Fatalf("cleanup: owned=%v err=%v", owned, err)
+	}
+	got := activitiesByID(t, s, conversation)[before.ID]
+	if got.Status != domain.ActivityStatusFailed || got.TurnID != "first" || got.Revision != before.Revision+1 || !got.UpdatedAt.Equal(now) {
+		t.Fatalf("command after agent loss = %+v", got)
+	}
+	seedToolTurn(t, s, conversation, session, "second", 0, now.Add(time.Minute))
+	mustNoError(t, s.UpsertActivity(ctx, conversation, "provider-second", command, now.Add(2*time.Minute)))
+	mustNoError(t, s.FinishLostTurnlessWork(ctx, conversation, now.Add(3*time.Minute)))
+	if got := activitiesByID(t, s, conversation)[before.ID]; got.Status != domain.ActivityStatusRunning {
+		t.Fatalf("old approval matched a reused id: %+v", got)
+	}
+}

@@ -395,8 +395,8 @@ func (f *fakeStore) ListActiveReviewRuns(context.Context) ([]domain.ReviewRun, e
 	return out, nil
 }
 
-func (f *fakeStore) ReviewPassLastActivity(context.Context, string, string) (time.Time, error) {
-	return time.Time{}, nil
+func (f *fakeStore) ReviewPassProgress(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (f *fakeStore) ListLiveReviewerHandles(context.Context) ([]domain.ReviewerHandle, error) {
@@ -458,28 +458,30 @@ func (r singleReviewerResolver) Reviewer(domain.ReviewerHarness) (ports.Reviewer
 type sqliteReviewChatController struct {
 	store   *sqlite.Store
 	started *ReviewerChatStart
+	prompt  *string
 }
 
 func (c sqliteReviewChatController) SupportsReviewChat(domain.AgentHarness) bool { return true }
 func (c sqliteReviewChatController) PreflightReviewChat(context.Context, domain.AgentHarness, string) error {
 	return nil
 }
-func (c sqliteReviewChatController) StartReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
+func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
 	if c.started != nil {
 		*c.started = cfg
 	}
 	_, err := c.store.CreateReviewConversation(ctx, "review-conversation", cfg.ReviewID, cfg.ProjectID, cfg.WorkerID, time.Now().UTC())
 	return "provider-conversation", err
 }
-func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
-	return c.StartReviewChat(ctx, cfg)
-}
-func (sqliteReviewChatController) SendReviewChat(context.Context, string, string, string) error {
+func (c sqliteReviewChatController) SendReviewChat(_ context.Context, _, message, _ string) error {
+	if c.prompt != nil {
+		*c.prompt = message
+	}
 	return nil
 }
 func (sqliteReviewChatController) ReviewChatAlive(string) bool                       { return true }
 func (sqliteReviewChatController) InterruptReviewChat(context.Context, string) error { return nil }
 func (sqliteReviewChatController) StopReviewChat(context.Context, string) error      { return nil }
+func (sqliteReviewChatController) EndReviewChat(context.Context, string) error       { return nil }
 
 type fakeLauncher struct {
 	interfaceMode    domain.ReviewerInterfaceMode
@@ -958,6 +960,79 @@ func TestTriggerRejectsUnsupportedChatWithoutDestroyingOtherReviewer(t *testing.
 	}
 	if launcher.destroyed || store.runs[0].Status != domain.ReviewRunRunning || store.reviews[domain.ReviewerCodex].ReviewerHandleID != old.ReviewerHandleID {
 		t.Fatalf("invalid request changed active reviewer: launcher=%+v review=%+v runs=%+v", launcher, store.reviews[domain.ReviewerCodex], store.runs)
+	}
+}
+
+type cancelBeforeChatStart struct {
+	Launcher
+	cancel func()
+}
+
+func (l cancelBeforeChatStart) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
+	l.cancel()
+	return l.Launcher.Spawn(ctx, spec)
+}
+
+func TestTriggerSwitchFromTerminalToChat(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"cancel before launch", true},
+		{"deliver after launch", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := newSQLiteReviewStore(t)
+			worker := liveWorker()
+			worker.ReviewerHarness = domain.ReviewerCodex
+			seedReviewWorker(t, store, worker)
+			now := time.Now().UTC()
+			old := domain.Review{
+				ID: "review", SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: worker.ReviewerHarness,
+				InterfaceMode: domain.ReviewerInterfaceTUI, ReviewerHandleID: "old-pane", ReviewerLaunchID: "old-launch",
+				AgentSessionID: "native", CreatedAt: now, UpdatedAt: now,
+			}
+			if err := store.UpsertReview(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			terminal := &fakeRuntime{alive: true}
+			var started ReviewerChatStart
+			var prompt string
+			launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, terminal, t.TempDir(),
+				WithReviewerChat(sqliteReviewChatController{store: store, started: &started, prompt: &prompt}))
+			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+			if tc.cancel {
+				eng.launcher = cancelBeforeChatStart{launcher, func() {
+					if _, err := eng.Cancel(ctx, worker.ID); err != nil {
+						t.Fatal(err)
+					}
+				}}
+			}
+			result, err := eng.TriggerWithOptions(ctx, worker.ID, TriggerOptions{InterfaceMode: domain.ReviewerInterfaceChat})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, ok, err := store.GetReviewByID(ctx, old.ID)
+			if err != nil || !ok {
+				t.Fatalf("review missing: %v", err)
+			}
+			if len(terminal.sentMsgs) != 0 {
+				t.Errorf("sent %d messages to terminal %q", len(terminal.sentMsgs), terminal.sentTo)
+			}
+			if tc.cancel {
+				if result.Run.Status != domain.ReviewRunCancelled || result.Run.CancelledBy != domain.ReviewCancelledByUser || started.ReviewID != "" || prompt != "" {
+					t.Fatalf("cancelled switch: status=%s by=%s chat=%q prompt=%q", result.Run.Status, result.Run.CancelledBy, started.ReviewID, prompt)
+				}
+				if terminal.destroyed != "" || result.ReviewerHandleID != old.ReviewerHandleID || row.InterfaceMode != old.InterfaceMode ||
+					row.ReviewerHandleID != old.ReviewerHandleID || row.ReviewerLaunchID != old.ReviewerLaunchID || row.AgentSessionID != old.AgentSessionID {
+					t.Fatalf("lost terminal: destroyed=%q returned=%q row=%+v", terminal.destroyed, result.ReviewerHandleID, row)
+				}
+			} else if result.Run.Status != domain.ReviewRunRunning || terminal.destroyed != old.ReviewerHandleID ||
+				row.InterfaceMode != domain.ReviewerInterfaceChat || row.ReviewerHandleID != "review-chat:"+old.ID || started.ReviewID != old.ID || prompt == "" {
+				t.Fatalf("switch: status=%s destroyed=%q chat=%q prompt=%q row=%+v", result.Run.Status, terminal.destroyed, started.ReviewID, prompt, row)
+			}
+		})
 	}
 }
 
@@ -4493,9 +4568,6 @@ func TestTriggerDeliversReviewerRulesInEveryNewPass(t *testing.T) {
 				var delivered string
 				if mode == domain.ReviewerInterfaceChat {
 					delivered = chat.lastMessage
-					if delivered == "" {
-						delivered = chat.started.Prompt
-					}
 				} else {
 					delivered = terminalReviewer.gotInv.Prompt
 				}
