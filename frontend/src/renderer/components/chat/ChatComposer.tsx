@@ -179,6 +179,10 @@ import {
 	type ChatDraftMutationToken,
 	type ChatComposerDelivery,
 	type ChatDraftScope,
+	heldPictureKey,
+	newTaskEditorText,
+	newTaskPicturePositions,
+	replaceHeldPicture,
 	type ChatDraftAttachment,
 	type ChatDraftExcerptReference,
 	type ChatDraftRetainedAttachment,
@@ -186,7 +190,7 @@ import {
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
 import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, releaseLostReturn, saveHeldFiles } from "../../lib/held-files";
-import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
+import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, spawnAttachmentPaths, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
 import { canvasCommentTile, formatCanvasCommentsWithMessage } from "../../lib/canvas-comments";
@@ -1449,9 +1453,13 @@ export const ChatComposer = memo(function ChatComposer({
 		heldWork.current++;
 		return work.finally(() => { heldWork.current--; });
 	}, []);
-	const describeAttachments = useCallback((attachments: FileAttachment[]): ChatDraftAttachment[] =>
-		attachments.flatMap(({ id, stagedPath, name, mimeType, bytes }) => stagedPath || heldScope ? [{ id, path: stagedPath ?? "", name, mimeType, bytes }] : []),
-	[heldScope]);
+	const describeAttachments = useCallback((attachments: FileAttachment[]): ChatDraftAttachment[] => {
+		const saved = heldScope && readChatSessionDraft(heldScope).composer.attachments;
+		return attachments.flatMap(({ id, stagedPath, name, mimeType, bytes }) => {
+			const inline = saved?.find((file) => file.id === id)?.inline;
+			return stagedPath || heldScope ? [{ id, path: stagedPath ?? "", name, mimeType, bytes, ...(inline && { inline }) }] : [];
+		});
+	}, [heldScope]);
 	const persistAttachments = useCallback(
 		(attachments: FileAttachment[]): boolean => {
 			const descriptors = describeAttachments(attachments);
@@ -1944,9 +1952,10 @@ export const ChatComposer = memo(function ChatComposer({
 			// A file the app can show previews from the staged copy once the picked file is gone.
 			const mediaUrl = path && previewSessionId && !isCloudAttachmentReference(path) && assetOrigin !== undefined && (attachmentPreviewKind(file.name) ?? attachmentPreviewKind(path))
 				? attachmentURL(assetOrigin, previewSessionId, path) : undefined;
-			return { file, path, preview, mediaUrl };
+			const imagePath = path ?? (heldScope && "mimeType" in file && isSupportedImageAttachment(file.mimeType) ? heldPictureKey(file.id) : undefined);
+			return { file, path, preview, mediaUrl, imagePath };
 		}),
-		[assetOrigin, fileAttachments.attachments, stripConcealed, previewSessionId, visibleRetainedAttachments],
+		[assetOrigin, fileAttachments.attachments, heldScope, stripConcealed, previewSessionId, visibleRetainedAttachments],
 	);
 	// An attached artifact opens where the chat opens its own: in this session's panel,
 	// or, from another session, by its link, as an artifact link in a message does.
@@ -1964,7 +1973,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const landedArtifacts = new Set([...pendingAttachments, ...stripAttachments.map(({ file }) => file)].flatMap((file) => artifactAttachmentRows.get(file.id) ?? []));
 	const artifactPreviews = [...droppedArtifacts, ...readingArtifacts, ...(previewedArtifact ? [previewedArtifact] : [])].filter((row) => !landedArtifacts.has(row));
 	const composerImages = useMemo<ComposerImage[]>(() => {
-		const images = stripAttachments.flatMap(({ file, path, preview }) =>
+		const images = stripAttachments.flatMap(({ file, imagePath: path, preview }) =>
 			path && IMAGE_ATTACHMENT_PATH.test(path) ? [{ path, name: file.name, src: preview }] : []);
 		return images.length > 0 ? images : NO_COMPOSER_IMAGES;
 	}, [stripAttachments]);
@@ -2505,8 +2514,8 @@ export const ChatComposer = memo(function ChatComposer({
 		const committedSeedText =
 			draftSeed?.text ??
 			(committedDraft
-				? committedDraft.composer.text || (!getChatComposerMutation(draftScope ?? "").pending
-					? sentDraft?.text ?? ""
+				? (heldScope ? newTaskEditorText(committedDraft.composer) : committedDraft.composer.text) || (!getChatComposerMutation(draftScope ?? "").pending
+					? (heldScope && sentDraft ? newTaskEditorText(sentDraft) : sentDraft?.text ?? "")
 					: "")
 				: draftSeedText);
 		if (committedSeedText === undefined) {
@@ -2521,7 +2530,10 @@ export const ChatComposer = memo(function ChatComposer({
 		setHasText(hasTextRef.current);
 		if (editor.current?.getSnapshot().text !== committedSeedText) {
 			historyBrowse.current = null;
-			editor.current?.setText(committedSeedText);
+			const attached = heldScope && !draftSeed
+				? (sentDraft ?? committedDraft?.composer)?.attachments.flatMap(({ id, path, inline }) => path || (inline ? heldPictureKey(id) : []))
+				: undefined;
+			editor.current?.setText(committedSeedText, undefined, undefined, { attached });
 			dismissedKeyRef.current = null;
 			setDismissedKey(null);
 			highlightedRef.current = 0;
@@ -2553,6 +2565,7 @@ export const ChatComposer = memo(function ChatComposer({
 		draftSeed,
 		draftSeedId,
 		draftSeedText,
+		heldScope,
 		editingQueuedTurnId,
 		fileAttachments.reconcilePersistedAttachments,
 		flushPendingDraftPersist,
@@ -3606,10 +3619,18 @@ export const ChatComposer = memo(function ChatComposer({
 		// Staging that just settled has filled its inline chips, so read the text the
 		// user sees now. First drop chips whose image is gone (an undo can restore
 		// one); typed paths are the user's text and stay.
-		if (editor.current?.pruneImages(attachedPaths)) await Promise.resolve();
+		const heldFiles = heldScope ? settledAttachments.filter((file) => !file.stagedPath) : [];
+		const renamed = new Map<string, string>();
+		spawnAttachmentPaths(heldFiles.map((file) => file.mimeType)).forEach((path, index) => {
+			const file = heldFiles[index]!;
+			if (isSupportedImageAttachment(file.mimeType)) renamed.set(heldPictureKey(file.id), path);
+		});
+		const pictures = [...attachedPaths, ...renamed.keys()];
+		if (editor.current?.pruneImages(pictures)) await Promise.resolve();
 		flushPendingDraftPersist();
 		currentText = textRef.current;
-		body = proseBesideImages(currentText.trim(), attachedPaths);
+		body = proseBesideImages(currentText.trim(), pictures);
+		for (const [key, path] of renamed) body = replaceHeldPicture(body, key, path);
 		// The message carries only each chip's text; remember the chips so its bubble
 		// can draw them again. A first message sent before its session exists is
 		// found by its text.
@@ -3859,13 +3880,15 @@ export const ChatComposer = memo(function ChatComposer({
 			if (canSendDraft && !recoveringDelivery) {
 				if (!await restoreNativePayloads() || !canSendDraft()) return;
 			}
+			const descriptors = describeAttachments(settledAttachments);
+			const draft = renamed.size ? newTaskPicturePositions(currentText, descriptors) : { text: currentText, attachments: descriptors };
 			const prepared = prepareChatComposerDelivery(draftScope, {
 			resetContext: sendResetContext,
 			kind: recoveringDelivery?.kind ?? (shouldSteer ? "steer" : "send"),
 			optimistic: !shouldSteer || Boolean(steerOutcomes),
 			nativeImages: sendNativeImages,
-			composerText: currentText,
-			attachments: describeAttachments(settledAttachments),
+			composerText: draft.text,
+			attachments: draft.attachments,
 			excerpts: capturedReferences,
 			fileReferences: capturedFiles,
 			mentions: sendMentions,
@@ -4007,9 +4030,9 @@ export const ChatComposer = memo(function ChatComposer({
 			// An open undo window still holds the slot for the discarded message.
 			const parks = parkUnsentSends && !refused && !discardedUnsentRef.current && fitsUnsentSlot(delivery, draftScope);
 			// The strip still hides what was sent, so name the draft's pictures for the box.
-			const sentPictures = { attached: delivery.draft?.attachments.flatMap(({ path }) => path || []) ?? attachedPaths };
+			const sentPictures = { attached: delivery.draft?.attachments.flatMap(({ id, path, inline }) => path || (heldScope && inline ? heldPictureKey(id) : [])) ?? pictures };
 			if ((delivery.kind === "send" || delivery.draft) && !parks && !textRef.current) {
-				textRef.current = delivery.draft?.text ?? currentText;
+				textRef.current = heldScope && delivery.draft ? newTaskEditorText(delivery.draft) : delivery.draft?.text ?? currentText;
 				hasTextRef.current = textRef.current.trim().length > 0;
 				setHasText(hasTextRef.current);
 				editor.current?.setText(textRef.current, undefined, delivery.mentions ?? [], sentPictures);
@@ -4025,7 +4048,7 @@ export const ChatComposer = memo(function ChatComposer({
 				setDurableDelivery(cleared.draft.composer.delivery);
 				if (cleared.ok && !cleared.draft.composer.delivery) {
 					composerRevision.current = cleared.draft.composer.revision;
-					textRef.current = cleared.draft.composer.text;
+					textRef.current = heldScope ? newTaskEditorText(cleared.draft.composer) : cleared.draft.composer.text;
 					hasTextRef.current = textRef.current.trim().length > 0;
 					setHasText(hasTextRef.current);
 					editor.current?.setText(textRef.current, undefined, delivery.mentions ?? [], sentPictures);
@@ -4278,7 +4301,8 @@ export const ChatComposer = memo(function ChatComposer({
 		const retained = sendAwaitsDictation.current ? [] : visibleRetainedAttachments;
 		const gone = [...retained, ...fileAttachments.getAttachments()].flatMap((file) => {
 			const path = "stagedPath" in file ? file.stagedPath : "path" in file ? file.path : undefined;
-			return path !== undefined && paths.includes(path) ? [{ file, path }] : [];
+			const image = path ?? (heldScope ? heldPictureKey(file.id) : undefined);
+			return image && paths.includes(image) ? [{ file, path }] : [];
 		});
 		if (gone.length > 0) dropStripFiles(gone);
 	});
@@ -4845,7 +4869,7 @@ export const ChatComposer = memo(function ChatComposer({
 						{(staged && !stripConcealed) || pendingAttachments.length > 0 || artifactPreviews.length > 0 ? (
 							<MediaGalleryProvider>
 								<ul className="contents" aria-label="Attached files">
-								{stripAttachments.map(({ file, path, preview, mediaUrl }) => {
+								{stripAttachments.map(({ file, path, imagePath, preview, mediaUrl }) => {
 									const bytes = "bytes" in file ? file.bytes : undefined;
 									const removeLabel = `Remove ${file.name}`;
 									const removeDisabled = controlsDisabled || queuedEditRecovery || draftMutationPending;
@@ -4854,9 +4878,9 @@ export const ChatComposer = memo(function ChatComposer({
 									const removeBusy = fileAttachments.preparing;
 									const onRemove = () => {
 										if (submitInFlight.current) return;
-										if (path) {
-											editor.current?.removeImage(path);
-											removeImageFromSavedDraft(path);
+										if (imagePath) {
+											editor.current?.removeImage(imagePath);
+											removeImageFromSavedDraft(imagePath);
 										}
 										dropStripFiles([{ file, path }]);
 										editor.current?.focus();

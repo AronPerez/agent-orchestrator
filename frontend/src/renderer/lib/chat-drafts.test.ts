@@ -24,6 +24,9 @@ import {
 	getChatInlineEditMutation,
 	markChatComposerDeliveryAccepted,
 	markChatInlineEditDeliveryAccepted,
+	heldPictureKey,
+	newChatDraftScope,
+	newTaskEditorText,
 	parkChatComposerDelivery,
 	prepareChatComposerDelivery,
 	chatDraftCanvasCommentIds,
@@ -57,6 +60,63 @@ class MemoryStorage implements DraftStorage {
 		this.values.delete(key);
 	}
 }
+
+it("remembers only the inline picture when a New task workspace goes away", () => {
+	const storage = new MemoryStorage();
+	const scope = newChatDraftScope();
+	const tile = { id: "tile", path: ".ao/attachments/attachment-a.png", name: "tile.png", mimeType: "image/png", bytes: 4 };
+	const picture = { ...tile, id: "picture", path: ".ao/attachments/attachment-b.png" };
+	writeChatAttachments(scope, [tile, picture], storage);
+	const text = `Match ${picture.path} here`;
+	const { attachments } = writeChatComposerText(scope, text, storage).draft.composer;
+	expect(attachments[0]).toEqual(tile);
+	expect(attachments[1]?.inline).toBeDefined();
+	writeChatAttachments(scope, attachments.map((file) => ({ ...file, path: "" })), storage);
+	writeChatComposerText(scope, "Match here", storage);
+	const restored = newTaskEditorText(readChatSessionDraft(scope, storage).composer);
+	expect(restored).toBe(`Match ${heldPictureKey(picture.id)} here`);
+	writeChatComposerText(scope, restored.replace(" here", "here"), storage);
+	expect(readChatSessionDraft(scope, storage).composer.text).toBe("Match here");
+	expect(newTaskEditorText(readChatSessionDraft(scope, storage).composer)).toBe(restored);
+	const next = `Now ${restored} beside ${picture.path}`;
+	writeChatComposerText(scope, next, storage);
+	const edited = readChatSessionDraft(scope, storage).composer;
+	expect(edited.text).toBe(`Now Match here beside ${picture.path}`);
+	expect(newTaskEditorText(edited)).toBe(next);
+});
+
+it("keeps New task text and files without a valid inline position, including during delivery", () => {
+	const storage = new MemoryStorage();
+	const scope = newChatDraftScope();
+	const file = { id: "a", path: "", name: "picture.png", mimeType: "image/png", bytes: 4 };
+	const text = "See .ao/attachments/attachment-example.png";
+	writeChatAttachments(scope, [file], storage);
+	writeChatComposerText(scope, text, storage);
+	const legacy = readChatSessionDraft(scope, storage).composer;
+	expect(newTaskEditorText(legacy)).toBe(text);
+	expect(legacy.attachments).toEqual([file]);
+	const { draft } = prepareChatComposerDelivery(scope, {
+		kind: "send", composerText: text, requestText: text, attachments: [file], optimistic: true, clientMessageId: "first",
+	}, storage);
+	const invalid = { ...file, inline: { at: -1, space: true } };
+	draft.composer.attachments = [invalid];
+	draft.composer.delivery!.draft!.attachments = [invalid];
+	storage.setItem("ao.chat.draft:new-chat%3Alocal", JSON.stringify(draft));
+	const restored = readChatSessionDraft(scope, storage).composer;
+	expect(restored.attachments).toEqual([file]);
+	expect(restored.delivery?.draft).toEqual({ text, attachments: [file] });
+});
+
+it("keeps an ordinary delivery identical when there are no held pictures", () => {
+	const storage = new MemoryStorage();
+	const file = { id: "a", path: ".ao/attachments/attachment-a.png", name: "a.png", mimeType: "image/png", bytes: 4 };
+	const text = `See ${file.path} here`;
+	const { draft } = prepareChatComposerDelivery("ordinary", {
+		kind: "send", composerText: text, requestText: text, attachments: [file], optimistic: true, clientMessageId: "first",
+	}, storage);
+	expect(draft.composer.delivery?.draft).toEqual({ text, attachments: [file] });
+	expect(newTaskEditorText(draft.composer.delivery!.draft!)).toBe(text);
+});
 
 it("persists and prepares a chart-only annotation without inventing selected text", () => {
 	const storage = new MemoryStorage();
