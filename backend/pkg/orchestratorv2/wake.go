@@ -20,8 +20,8 @@ const taggedWakeLead = "Your final reply, after your last command, decides what 
 // TaggedWakeEnding closes a wake on a host that reads every tag.
 const TaggedWakeEnding = taggedWakeLead + " If work is stuck until they pick between options, " + askInCard + "use " + SilentTag + "."
 
-// LocalWakeEnding keeps choice blockers in the local decision ledger.
-const LocalWakeEnding = taggedWakeLead + " A choice they have to make is a decision call: raise it with `ao decision raise` and say in your reply that it is waiting, with its link. For any other blocker, " + askInCard + "use " + SilentTag + "."
+// LocalWakeEnding keeps human questions in the local decision ledger.
+const LocalWakeEnding = taggedWakeLead + " For every human question, including clarification and diagnostics, search with `ao decision search` and reuse the current answer or open call. If none applies, use `ao decision raise`. Link the waiting call without repeating the question in chat."
 
 // PRWatchNote follows a fired PR watch in a wake: whether the user hears about it.
 const PRWatchNote = "The user does not see this. Tell them only if what they should do next has changed since your last message about this PR; otherwise end this wake silently."

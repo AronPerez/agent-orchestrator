@@ -22,7 +22,8 @@ var (
 		"kind": textOut, "harness": textOut, "mode": textOut, "model": textOut, "modelPending": boolOut, "effort": textOut, "projectId": textOut, "branch": textOut,
 		"isTerminated": boolOut, "provisionState": textOut, "provisionError": textOut, "lastTurnError": textOut, "lastEventAt": textOut,
 	}
-	sessionOut = object(sessionFields)
+	sessionOut  = object(sessionFields)
+	decisionOut = object(map[string]any{"id": textOut, "link": textOut, "title": textOut, "state": textOut, "note": textOut})
 )
 
 func withField(fields map[string]any, name string, schema map[string]any) map[string]any {
@@ -96,6 +97,8 @@ var toolOutputs = map[string]map[string]any{
 	"review_cancel":       object(map[string]any{"reviews": listOut}),
 	"automation_create":   object(map[string]any{"automation": anyOut}),
 	"automation_update":   object(map[string]any{"automation": anyOut}),
+	"decision_search":     object(map[string]any{"calls": listOf(decisionOut)}),
+	"decision_raise":      decisionOut,
 	"report":              object(map[string]any{"id": textOut}),
 	"connector_list": object(map[string]any{
 		"connectors": listOf(object(map[string]any{
