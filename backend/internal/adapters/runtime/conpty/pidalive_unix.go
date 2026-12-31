@@ -4,20 +4,14 @@ package conpty
 
 import (
 	"os"
-	"syscall"
 
-	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 )
 
-// pidAlive probes PID liveness via signal 0. nil and EPERM both mean alive
-// (process exists but may not be signallable). ESRCH means dead.
-// Mirrors ptyregistry.defaultPidAlive (same signal-0 pattern).
+// pidAlive reports whether the host still runs. One that exited counts as gone
+// even when nothing collects it, as in a container without an init process.
 func pidAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	if err == nil {
-		return true
-	}
-	return errors.Is(err, syscall.EPERM)
+	return processalive.Alive(pid)
 }
 
 // defaultOSProcessFinder wraps os.FindProcess for Unix (always succeeds on
