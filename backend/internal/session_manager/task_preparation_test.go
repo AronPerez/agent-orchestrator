@@ -1166,8 +1166,19 @@ func TestTaskPreparationFileOwnership(t *testing.T) {
 				if err := os.WriteFile(root, []byte("keep"), 0600); err != nil {
 					t.Fatal(err)
 				}
+				folders := []string{m.systemPromptDir(domain.SessionID(old)), m.artifactDir(domain.SessionID(old))}
+				for _, folder := range folders {
+					if err := os.MkdirAll(folder, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
 				if err := m.CancelTaskPreparation(ctx, old); err == nil {
 					t.Fatal("cleanup accepted an invalid store directory")
+				}
+				for _, folder := range folders {
+					if _, err := os.Stat(folder); !os.IsNotExist(err) {
+						t.Fatalf("folder %s of the deleted preparation remained: %v", folder, err)
+					}
 				}
 				if prepare() == old {
 					t.Fatal("reused number after failed cleanup")

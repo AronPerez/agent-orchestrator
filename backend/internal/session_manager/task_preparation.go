@@ -319,15 +319,16 @@ func (m *Manager) cleanupTaskPreparation(ctx context.Context, prep *taskPreparat
 
 // deleteTaskPreparation deletes a hidden preparation row, then the files an
 // early agent start made for that session id: its prompt, skill copies and
-// artifact directory.
+// artifact directory. A row can be gone although removing its attachments
+// failed. A retry no longer finds that row, so the files go now.
 func (m *Manager) deleteTaskPreparation(ctx context.Context, id domain.SessionID) error {
 	deleted, err := m.store.DeleteTaskPreparation(ctx, id)
-	if err != nil || !deleted {
+	if !deleted {
 		return err
 	}
 	m.cleanupSystemPromptDir(id)
 	m.cleanupArtifactDir(id)
-	return nil
+	return err
 }
 
 // returnTaskPreparation gives a claimed preparation that was never promoted back
