@@ -170,8 +170,7 @@ func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCo
 	dir := filepath.Dir(path)
 	if receipt.RetryBuild != "" && receipt.RetryLedger != "" {
 		older, err := readUpdateCopyReceipt(dir)
-		if err == nil && older.Attempt == "" && older.RetryBuild != "" && older.Build == older.RetryBuild &&
-			!older.FirstHealthy.IsZero() && older.SourceDB.sameFile(receipt.SourceDB) {
+		if err == nil && older.Attempt == "" && older.CaptureReady && older.SourceDB.sameFile(receipt.SourceDB) {
 			ledger, err := snapshotLedger(ctx, path)
 			if err != nil || ledger != receipt.RetryLedger {
 				return errors.Join(errors.New("replacement snapshot migration ledger does not match its source"), err)

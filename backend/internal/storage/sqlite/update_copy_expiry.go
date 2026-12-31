@@ -37,6 +37,7 @@ type updateCopyReceipt struct {
 	RetryBuild   string              `json:"retry_build,omitempty"`
 	RetryLedger  string              `json:"retry_ledger,omitempty"`
 	RetryWAL     updateCopyFile      `json:"retry_wal,omitzero"`
+	CaptureReady bool                `json:"capture_ready,omitempty"`
 	Superseded   updateCopyReference `json:"superseded,omitzero"`
 	Build        string              `json:"build"`
 	FirstHealthy time.Time           `json:"first_healthy"`
@@ -129,10 +130,13 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 	}
 	receipt.FirstHealthy = first
 	receipt.Build = s.build
+	if receipt.Attempt == "" && receipt.RetryBuild == s.build {
+		receipt.CaptureReady = true
+	}
 	if err := writeUpdateCopyReceipt(s.dir, receipt); err != nil {
 		return 0, err
 	}
-	if receipt.Attempt == "" && receipt.RetryBuild == s.build && receipt.Superseded.Name != "" {
+	if receipt.Attempt == "" && receipt.CaptureReady && receipt.Superseded.Name != "" {
 		if err := removeSupersededUpdateCopy(s.dir, receipt, receipt.Superseded); err != nil {
 			return 0, err
 		}

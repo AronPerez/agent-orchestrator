@@ -1021,7 +1021,7 @@ func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
 	if !updateCopyIdentitySupported {
 		t.Skip("requires host update file identity")
 	}
-	for _, scenario := range []string{"healthy", "pending", "legacy", "replaced"} {
+	for _, scenario := range []string{"healthy", "intermediate healthy", "intermediate only", "pending", "legacy", "replaced"} {
 		t.Run(scenario, func(t *testing.T) {
 			dir := t.TempDir()
 			db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
@@ -1058,8 +1058,11 @@ func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if scenario != "pending" {
+			if scenario != "pending" && scenario != "intermediate only" {
 				healthy("old build")
+			}
+			if scenario == "intermediate healthy" || scenario == "intermediate only" {
+				healthy("intermediate build")
 			}
 			newer := capture("new build")
 			if _, err := os.Stat(older); err != nil {
@@ -1074,7 +1077,8 @@ func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
 				healthy("new build")
 			}
 			_, err := os.Stat(older)
-			if scenario == "healthy" && !os.IsNotExist(err) || scenario != "healthy" && err != nil {
+			prunesOlder := scenario == "healthy" || scenario == "intermediate healthy"
+			if prunesOlder && !os.IsNotExist(err) || !prunesOlder && err != nil {
 				t.Fatalf("unexpected previous copy status after readiness: %v", err)
 			}
 			if _, err := os.Stat(newer); err != nil {
