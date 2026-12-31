@@ -362,7 +362,7 @@ describe("waiting chat questions", () => {
 		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
 			pendingSwarmQuestions(
 				swarm({ turnId }),
-				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt, detail: { askedInTurnId: goal.id } })], turns: started, messages: [], hasMoreBefore } as never]]),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, messages: [], hasMoreBefore } as never]]),
 			).length;
 		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
 		// The goal's question, and the next goal starts within the second.
@@ -375,6 +375,16 @@ describe("waiting chat questions", () => {
 		expect(claimedOn(true, goal.startedAt, "turn-1", goal, next)).toBe(0);
 		// No earlier turn could have asked it.
 		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
+	});
+
+	it("keeps a local question's display hint out of the waiting count", () => {
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const question = activity("ao-ask-goal", undefined as never, { createdAt: goal.startedAt, detail: { askedInTurnId: goal.id } });
+		const waiting = (turns: typeof goal[]) =>
+			pendingSwarmQuestions(swarm(), new Map([["orch", { activities: [question], turns, messages: [] } as never]]));
+		expect(waiting([before, goal])).toHaveLength(0);
+		expect(waiting([goal])).toHaveLength(1);
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
