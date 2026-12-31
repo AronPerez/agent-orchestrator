@@ -2124,7 +2124,9 @@ func (s *Service) Send(
 			return domain.ConversationTurn{}, errors.Errorf("prepare worker reports: %w", err)
 		}
 		msg.Text = reports.AppendToUserMessage(msg.Text)
-		msg.ReportClaimToken = reports.Token
+		if len(reports.Reports) > 0 {
+			msg.ReportClaimToken = reports.Token
+		}
 	}
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
@@ -4455,6 +4457,9 @@ func (s *Service) relayChatTurn(
 		turn, err := controller.Send(ctx, msg)
 		release()
 		if err != nil {
+			if msg.ReportClaimToken != "" && errors.Is(err, errWakeReportsReturned) {
+				return retriedTurn(turn), nil
+			}
 			return domain.ConversationTurn{}, err
 		}
 		if turn.ID == "" {
