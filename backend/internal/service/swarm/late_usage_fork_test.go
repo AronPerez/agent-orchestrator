@@ -154,6 +154,25 @@ func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
 	}
 }
 
+func TestOnlyAnUncertainSwitchThatEndsTheCountMakesItPartial(t *testing.T) {
+	for _, phase := range []domain.SessionInterfaceTransitionPhase{domain.SessionInterfaceTransitionSourceStopped, domain.SessionInterfaceTransitionRecovery} {
+		t.Run(string(phase), func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, phase, finished.Add(500*time.Millisecond), finished.Add(700*time.Millisecond))
+			w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+			wantUsage(t, "at the switch", w.opened(builder).Usage, 5, 2, "model-a", domain.SwarmInexactMissingCounts)
+			wantUsage(t, "saved", w.kept(builder).Usage, 5, 2, "model-a", domain.SwarmInexactMissingCounts)
+		})
+	}
+
+	w, _, builder, finished := endedSwarm(t)
+	w.used(builder, finished.Add(time.Second), spent("model-a", 12, 3e9))
+	next := w.again(builder)
+	w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, domain.SessionInterfaceTransitionRecovery, next.Add(time.Second), next.Add(2*time.Second))
+	wantUsage(t, "earlier turn", w.opened(builder).Usage, 12, 3, "model-a")
+}
+
 func TestASavedCountIsNeverLowered(t *testing.T) {
 	w, boss, builder, _ := endedSwarm(t, spent("model-a", 40, 4e9))
 	kept := func(why string) {

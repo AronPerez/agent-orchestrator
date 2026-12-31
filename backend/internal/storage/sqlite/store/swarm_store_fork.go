@@ -328,28 +328,29 @@ func (s *Store) LastTurnStartedBy(ctx context.Context, conversationID string, at
 // SwarmNextWork is when a session first went on after that time, or zero: a turn
 // started, or it was switched to a terminal, whose work has no turn. A switch asked
 // for before that time counts from when it was done.
-func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (next time.Time, err error) {
+func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (next time.Time, uncertain bool, err error) {
 	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
 	if err != nil {
-		return time.Time{}, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
+		return time.Time{}, false, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
 	}
 	switches, err := s.qr.SelectSwarmTerminalSwitches(ctx, id)
 	if err != nil {
-		return time.Time{}, errors.Errorf("read when %s was switched to a terminal: %w", id, err)
+		return time.Time{}, false, errors.Errorf("read when %s was switched to a terminal: %w", id, err)
 	}
-	wentOn := func(at time.Time) {
-		if at.After(after) && (next.IsZero() || at.Before(next)) {
-			next = at
+	wentOn := func(at time.Time, interrupted bool) {
+		if at.After(after) && (next.IsZero() || at.Before(next) || uncertain && at.Equal(next)) {
+			next, uncertain = at, interrupted
 		}
 	}
 	for _, turn := range turns {
-		wentOn(turn.StartedAt.Time)
+		wentOn(turn.StartedAt.Time, false)
 	}
 	for _, toTerminal := range switches {
-		wentOn(toTerminal.CreatedAt)
-		wentOn(toTerminal.CompletedAt.Time)
+		interrupted := !toTerminal.Phase.Terminal() || toTerminal.Phase == domain.SessionInterfaceTransitionRecovery
+		wentOn(toTerminal.CreatedAt, interrupted)
+		wentOn(toTerminal.CompletedAt.Time, interrupted)
 	}
-	return next, nil
+	return next, uncertain, nil
 }
 
 // SwarmUsageBefore is what a session used before that time, for each model, with
