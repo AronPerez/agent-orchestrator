@@ -193,7 +193,7 @@ for (const changed of [false, true]) test(`a task for a manager and a folder ${c
 	await (changed ? kept : emptied)(page, fixture);
 });
 
-test("a model list that loads between the tries is no change @T0", async ({ page }) => {
+test("a model list with only a Default entry that loads between the tries is no change @T0", async ({ page }) => {
 	const fixture = await losingEveryAnswer(page);
 	let release = () => {};
 	const models = new Promise<void>((resolve) => { release = resolve; });
