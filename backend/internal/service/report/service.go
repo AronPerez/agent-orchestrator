@@ -18,6 +18,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionartifacts"
 	"github.com/aoagents/agent-orchestrator/backend/internal/verification"
 	"github.com/aoagents/agent-orchestrator/backend/internal/workspacesnapshot"
@@ -84,6 +85,7 @@ type RoutineOutputs interface {
 
 // Service validates and creates durable worker reports.
 type Service struct {
+	agents            ports.AgentResolver
 	store             Store
 	now               func() time.Time
 	newID             func() string
@@ -101,6 +103,7 @@ type Service struct {
 
 // Deps configures a Service. Artifacts is optional.
 type Deps struct {
+	Agents            ports.AgentResolver
 	Store             Store
 	Now               func() time.Time
 	NewID             func() string
@@ -128,7 +131,7 @@ func New(d Deps) *Service {
 		d.WorkspaceSnapshot = workspacesnapshot.Capture
 	}
 	return &Service{
-		store: d.Store, now: d.Now, newID: d.NewID, onCreated: d.OnCreated, artifacts: d.Artifacts,
+		store: d.Store, agents: d.Agents, now: d.Now, newID: d.NewID, onCreated: d.OnCreated, artifacts: d.Artifacts,
 		verifier: d.Verifier, evidenceArtifacts: d.EvidenceArtifacts, dataDir: d.DataDir,
 		workspaceSnapshot: d.WorkspaceSnapshot,
 		serialize:         d.Serialize, routine: d.RoutineOutputs, mode: d.Mode, orchestrated: d.Orchestrated,
@@ -655,7 +658,20 @@ func (s *Service) reportTarget(ctx context.Context, worker domain.SessionRecord)
 	if err != nil {
 		return "", false, err
 	}
-	return domain.ReportTarget(worker, manager, found), found && manager.TakesReports(), nil
+	takes := found && manager.TakesReports()
+	if takes && worker.ProjectID == "" && domain.NormalizeSessionMode(manager.Mode) == domain.SessionModeTUI {
+		takes = s.terminalTakesReports(manager.Harness)
+	}
+	return domain.ReportTarget(worker, manager, found), takes, nil
+}
+
+func (s *Service) terminalTakesReports(harness domain.AgentHarness) bool {
+	if s.agents == nil {
+		return false
+	}
+	agent, registered := s.agents.Agent(harness)
+	signaler, ok := agent.(ports.SemanticMessageAcceptanceSignaler)
+	return registered && ok && signaler.EmitsSemanticMessageAcceptance()
 }
 
 // routineOrchestrator is the orchestrator a routine worker runs for: its parent. A worker reporting to an orchestrator has

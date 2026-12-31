@@ -11,8 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/opencodev2"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/verification"
 )
 
@@ -627,13 +630,21 @@ func TestCreateShowsEachReportedArtifactAfterTheReportIsStored(t *testing.T) {
 	}
 }
 
+type reportAgents map[domain.AgentHarness]ports.Agent
+
+func (a reportAgents) Agent(h domain.AgentHarness) (ports.Agent, bool) {
+	agent, ok := a[h]
+	return agent, ok
+}
+
 func TestStandaloneWorkerReportsNeedALocalTarget(t *testing.T) {
 	store := &fakeStore{
 		ok:      true,
 		session: domain.SessionRecord{ID: "kid", Kind: domain.KindWorker, ParentSessionID: "lead", ParentHostID: "other"},
-		others:  map[domain.SessionID]domain.SessionRecord{"lead": {ID: "lead", Kind: domain.KindWorker}},
+		others:  map[domain.SessionID]domain.SessionRecord{"lead": {ID: "lead", Kind: domain.KindWorker, Mode: domain.SessionModeChat}},
 	}
-	svc := New(Deps{Store: store, Verifier: &fakeVerifier{}})
+	agents := reportAgents{domain.HarnessClaudeCode: claudecode.New(), domain.HarnessOpenCodeV2: opencodev2.New()}
+	svc := New(Deps{Store: store, Agents: agents, Verifier: &fakeVerifier{}})
 	wantRefusal := func(state domain.ReportState) {
 		t.Helper()
 		_, err := svc.Create(t.Context(), CreateInput{SessionID: "kid", State: state, Note: "update"})
@@ -641,7 +652,7 @@ func TestStandaloneWorkerReportsNeedALocalTarget(t *testing.T) {
 		if !errors.As(err, &refused) || refused.Kind != apierr.KindInvalid || refused.Code != "REPORT_PROJECT_REQUIRED" {
 			t.Fatalf("%s without a local target: %v", state, err)
 		}
-		if store.created.ID != "" {
+		if store.created.ID != "" || store.contractOutcome != domain.SessionContractOutcomeNone {
 			t.Fatal("saved a report without a recipient")
 		}
 	}
@@ -655,11 +666,22 @@ func TestStandaloneWorkerReportsNeedALocalTarget(t *testing.T) {
 	wantRefusal(domain.ReportDone)
 
 	lead.Activity.State = domain.ActivityActive
+	lead.Mode, lead.Harness, lead.Metadata.RuntimeLaunchID = domain.SessionModeTUI, domain.HarnessOpenCodeV2, "launch"
 	store.others["lead"] = lead
-	got, err := svc.Create(t.Context(), CreateInput{SessionID: "kid", State: domain.ReportDone, Note: "finished"})
-	if err != nil || got.TargetSessionID != "lead" || got.Verification != nil {
-		t.Fatalf("local report: target=%q verification=%v err=%v", got.TargetSessionID, got.Verification, err)
+	wantRefusal(domain.ReportDone)
+
+	wantQueued := func() {
+		t.Helper()
+		store.others["lead"] = lead
+		got, err := svc.Create(t.Context(), CreateInput{SessionID: "kid", State: domain.ReportDone, Note: "finished"})
+		if err != nil || got.TargetSessionID != "lead" || got.Verification != nil {
+			t.Fatalf("local report: target=%q verification=%v err=%v", got.TargetSessionID, got.Verification, err)
+		}
 	}
+	lead.Mode = domain.SessionModeChat
+	wantQueued()
+	lead.Mode, lead.Harness, lead.Metadata.RuntimeLaunchID = domain.SessionModeTUI, domain.HarnessClaudeCode, ""
+	wantQueued()
 }
 
 func TestCreateTargetsTheSessionThatStartedTheWorkerUnlessItIsAnOrchestrator(t *testing.T) {
