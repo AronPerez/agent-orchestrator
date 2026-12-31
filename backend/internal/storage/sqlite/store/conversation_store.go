@@ -4001,6 +4001,7 @@ func returnSessionHeldSteers(ctx context.Context, q *gen.Queries, session domain
 // They settle as interrupted rather than failed: nothing went wrong, the user
 // stopped the agent, and a message that was never dispatched did not fail. The
 // cutoff keeps a message typed after the stop out of a cancellation it predates.
+// A person's stop also takes a worker report that came due after it.
 // The worker reports they carried go back in the same write, as by says.
 func (s *Store) CancelQueuedTurns(
 	ctx context.Context,
@@ -4021,6 +4022,7 @@ func (s *Store) CancelQueuedTurns(
 			CompletedAt:    sql.NullTime{Time: now, Valid: true},
 			ConversationID: conversationID,
 			RequestedAt:    cutoff,
+			ReportWakes:    by == domain.QueueStoppedByPerson,
 			CurrentHarness: string(harness),
 		})
 		if err != nil {

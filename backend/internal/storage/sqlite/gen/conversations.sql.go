@@ -587,15 +587,22 @@ UPDATE conversation_turns
 SET state = 'interrupted', completed_at = ?
 WHERE conversation_turns.conversation_id = ?2
   AND conversation_turns.state = 'queued'
-  AND conversation_turns.requested_at <= ?3
+  AND (
+      conversation_turns.requested_at <= ?3
+      OR (CAST(?4 AS BOOLEAN) AND EXISTS (
+          SELECT 1 FROM conversation_messages AS wake
+          WHERE wake.turn_id = conversation_turns.id AND wake.role = 'user' AND wake.origin = 'automation'
+            AND substr(wake.client_message_id, 1, 13) = 'report-batch:'
+      ))
+  )
   AND NOT EXISTS (
       SELECT 1 FROM conversation_turns AS handoff
-      WHERE CAST(?4 AS TEXT) <> ''
+      WHERE CAST(?5 AS TEXT) <> ''
         AND handoff.conversation_id = conversation_turns.conversation_id
         AND handoff.state = 'queued'
         AND (handoff.requested_at, handoff.rowid) <= (conversation_turns.requested_at, conversation_turns.rowid)
         AND CASE WHEN json_valid(handoff.provider_switch_json)
-                 THEN json_extract(handoff.provider_switch_json, '$.targetHarness') <> CAST(?4 AS TEXT)
+                 THEN json_extract(handoff.provider_switch_json, '$.targetHarness') <> CAST(?5 AS TEXT)
             END
   )
 RETURNING id
@@ -605,6 +612,7 @@ type CancelQueuedConversationTurnsParams struct {
 	CompletedAt    sql.NullTime
 	ConversationID string
 	RequestedAt    time.Time
+	ReportWakes    bool
 	CurrentHarness string
 }
 
@@ -612,11 +620,14 @@ type CancelQueuedConversationTurnsParams struct {
 // instead of ending it would be the wrong shape for the button the user pressed.
 // The cutoff is the moment the user pressed stop, so a message typed after that
 // is still delivered rather than swept up by a cancellation it predates.
+// With report_wakes a message that is nothing but worker reports goes whenever it
+// was queued. The agent would start again on it right after the person stopped it.
 func (q *Queries) CancelQueuedConversationTurns(ctx context.Context, arg CancelQueuedConversationTurnsParams) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, cancelQueuedConversationTurns,
 		arg.CompletedAt,
 		arg.ConversationID,
 		arg.RequestedAt,
+		arg.ReportWakes,
 		arg.CurrentHarness,
 	)
 	if err != nil {

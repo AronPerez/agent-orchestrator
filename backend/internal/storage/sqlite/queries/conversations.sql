@@ -2079,12 +2079,21 @@ WHERE id = ?
 -- instead of ending it would be the wrong shape for the button the user pressed.
 -- The cutoff is the moment the user pressed stop, so a message typed after that
 -- is still delivered rather than swept up by a cancellation it predates.
+-- With report_wakes a message that is nothing but worker reports goes whenever it
+-- was queued. The agent would start again on it right after the person stopped it.
 -- name: CancelQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'interrupted', completed_at = ?
 WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.state = 'queued'
-  AND conversation_turns.requested_at <= sqlc.arg(requested_at)
+  AND (
+      conversation_turns.requested_at <= sqlc.arg(requested_at)
+      OR (CAST(sqlc.arg(report_wakes) AS BOOLEAN) AND EXISTS (
+          SELECT 1 FROM conversation_messages AS wake
+          WHERE wake.turn_id = conversation_turns.id AND wake.role = 'user' AND wake.origin = 'automation'
+            AND substr(wake.client_message_id, 1, 13) = 'report-batch:'
+      ))
+  )
   AND NOT EXISTS (
       SELECT 1 FROM conversation_turns AS handoff
       WHERE CAST(sqlc.arg(current_harness) AS TEXT) <> ''
