@@ -131,12 +131,12 @@ func TestStatusReadinessDiscoveryFailureIsUnavailable(t *testing.T) {
 	if got := m.SessionStatusReadiness(domain.SessionRecord{ID: "s1"}); got != "unavailable" {
 		t.Fatalf("readiness = %s", got)
 	}
-	if m.ChatControllerStopped("s1") {
-		t.Fatal("failed discovery treated as stopped")
+	if !m.ChatControllerStopped("s1") {
+		t.Fatal("missed a stopped controller after failed discovery")
 	}
 }
 
-func TestChatControllerStoppedRequiresSuccessfulRecovery(t *testing.T) {
+func TestChatControllerStoppedOnceNoCheckRuns(t *testing.T) {
 	m, _, _, _ := newManager()
 	rec := domain.SessionRecord{ID: "chat", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityWaitingInput}}
 	launcher := &recordingLauncher{}
@@ -146,8 +146,8 @@ func TestChatControllerStoppedRequiresSuccessfulRecovery(t *testing.T) {
 	}
 	m.beginStatusRecovery(rec.ID)
 	m.finishStatusRecovery(t.Context(), rec, errors.New("no observation"))
-	if m.ChatControllerStopped(rec.ID) {
-		t.Fatal("treated as stopped after failed recovery")
+	if !m.ChatControllerStopped(rec.ID) {
+		t.Fatal("missed a stopped controller after failed recovery")
 	}
 	m.beginStatusRecovery(rec.ID)
 	if m.ChatControllerStopped(rec.ID) {

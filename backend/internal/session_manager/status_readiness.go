@@ -61,19 +61,20 @@ func (m *Manager) startupStatusReadinessLocked() string {
 	return "checking"
 }
 
-// ChatControllerStopped excludes sessions whose recovery is still uncertain.
+// ChatControllerStopped reports a chat with no live controller and no check of its
+// agent under way, so nobody can answer it. It does not prove the agent is gone.
 func (m *Manager) ChatControllerStopped(id domain.SessionID) bool {
 	if m.chat == nil {
 		return false
 	}
 	m.statusRecoveryMu.RLock()
 	result, found := m.statusRecoveries[id]
-	ready := !result.pending && result.failed == nil
+	checking := result.pending
 	if !found {
-		ready = m.startupStatusReadinessLocked() == "ready"
+		checking = m.startupStatusReadinessLocked() == "checking"
 	}
 	m.statusRecoveryMu.RUnlock()
-	return ready && !m.chat.HasLiveChatController(id)
+	return !checking && !m.chat.HasLiveChatController(id)
 }
 
 // statusRecoveryPending reports a check of the session's agent still under
