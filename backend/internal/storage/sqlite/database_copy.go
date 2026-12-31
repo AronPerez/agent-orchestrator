@@ -192,8 +192,12 @@ func verifiedPendingCopy(ctx context.Context, dataDir string, source updateCopyR
 	if err != nil || !source.SourceDB.sameFile(current) {
 		return updateCopyReceipt{}, false
 	}
-	return receipt, current == source.SourceDB && receipt.SourceDB == source.SourceDB &&
+	exact := current == source.SourceDB && receipt.SourceDB == source.SourceDB &&
 		receipt.RetryLedger == source.RetryLedger && receipt.RetryWAL == source.RetryWAL
+	if !exact && strings.HasSuffix(source.RetryBuild, "-dirty") {
+		return updateCopyReceipt{}, false
+	}
+	return receipt, exact
 }
 
 func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCopyReceipt) error {

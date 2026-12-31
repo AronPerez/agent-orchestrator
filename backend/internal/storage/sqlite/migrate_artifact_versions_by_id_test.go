@@ -1004,8 +1004,18 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 	if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
 		t.Fatal(err)
 	}
-	if _, exact := verifiedPendingCopy(t.Context(), dir, source); !exact {
+	original, exact := verifiedPendingCopy(t.Context(), dir, source)
+	if !exact {
 		t.Fatal("matching retry could not reuse its snapshot")
+	}
+	dirtySource, dirtyReceipt := source, original
+	dirtySource.RetryBuild += "-dirty"
+	dirtyReceipt.RetryBuild = dirtySource.RetryBuild
+	if err := writeUpdateCopyReceipt(filepath.Dir(path), dirtyReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, exact := verifiedPendingCopy(t.Context(), dir, dirtySource); !exact {
+		t.Fatal("matching dirty build could not reuse its exact snapshot")
 	}
 	mustExec(t, db, `UPDATE fixture SET value = 'changed'`)
 	files, err = updateDatabaseFiles(dir)
@@ -1013,6 +1023,13 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.SourceDB, source.RetryWAL = files[""], committedCopyWAL(files["-wal"])
+	dirtySource.SourceDB, dirtySource.RetryWAL = source.SourceDB, source.RetryWAL
+	if receipt, exact := verifiedPendingCopy(t.Context(), dir, dirtySource); receipt.Name != "" || exact {
+		t.Fatalf("a dirty build accepted an older snapshot: %q, exact %t", receipt.Name, exact)
+	}
+	if err := writeUpdateCopyReceipt(filepath.Dir(path), original); err != nil {
+		t.Fatal(err)
+	}
 	receipt, exact := verifiedPendingCopy(t.Context(), dir, source)
 	if receipt.Name != filepath.Base(path) || exact {
 		t.Fatalf("changed database generation must keep only the original recovery point: %q, exact %t", receipt.Name, exact)
