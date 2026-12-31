@@ -1,7 +1,6 @@
 import { useLayoutEffect, type RefObject } from "react";
 
-/** The least the list is held to: about one full task. */
-const LEAST_HEIGHT = 144;
+const LEAST_HEIGHT = 80;
 
 /** The highest and lowest the message box can reach and still be seen: the window's edges, or those of a box around it. */
 function seen(box: Element) {
@@ -14,6 +13,43 @@ function seen(box: Element) {
 		bottom = Math.min(bottom, edges.bottom);
 	}
 	return { top, bottom };
+}
+
+type WorkerTask = HTMLTextAreaElement & {
+	createValueRange?(start: number, end: number): { getBoundingClientRect(): DOMRect; disconnect?(): void };
+};
+
+function caretBounds(field: WorkerTask) {
+	const caret = field.selectionDirection === "backward" ? field.selectionStart : field.selectionEnd;
+	const range = field.createValueRange?.(caret, caret);
+	const rect = range?.getBoundingClientRect();
+	range?.disconnect?.();
+	if (rect?.height) return rect;
+
+	const mirror = document.createElement("div");
+	const style = getComputedStyle(field);
+	mirror.className = "fixed invisible whitespace-pre-wrap wrap-break-word";
+	mirror.style.font = style.font;
+	mirror.style.width = style.width;
+	const text = document.createTextNode(field.value + "\u200b");
+	mirror.append(text);
+	field.after(mirror);
+	const point = document.createRange();
+	point.setStart(text, caret);
+	const { top, bottom } = point.getBoundingClientRect();
+	const offset = field.getBoundingClientRect().top - mirror.getBoundingClientRect().top;
+	mirror.remove();
+	return { top: top + offset, bottom: bottom + offset };
+}
+
+function revealWorkerFocus(list: HTMLElement) {
+	const field = document.activeElement;
+	if (!(field instanceof HTMLElement) || !list.contains(field)) return;
+	const bounds = list.getBoundingClientRect();
+	const control = field.getBoundingClientRect();
+	const { top, bottom } = field instanceof HTMLTextAreaElement && control.height > bounds.height ? caretBounds(field) : control;
+	if (top < bounds.top) list.scrollTop += top - bounds.top;
+	else if (bottom > bounds.bottom) list.scrollTop += bottom - bounds.bottom;
 }
 
 /** Leaves the list whole while the message box fits. Otherwise gives it the most height that does. */
@@ -56,6 +92,8 @@ export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 	useLayoutEffect(() => {
 		const node = list.current;
 		if (!node) return;
+		const resize = new ResizeObserver(() => revealWorkerFocus(node));
+		resize.observe(node);
 		let frame = 0;
 		const watch = new ResizeObserver(() => {
 			cancelAnimationFrame(frame);
@@ -67,6 +105,7 @@ export function useKeepSendInView(list: RefObject<HTMLElement | null>) {
 		if (box?.previousElementSibling) watch.observe(box.previousElementSibling);
 		for (let up: Element | null = box; up; up = up.parentElement) watch.observe(up);
 		return () => {
+			resize.disconnect();
 			watch.disconnect();
 			cancelAnimationFrame(frame);
 		};

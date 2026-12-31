@@ -1,7 +1,6 @@
 package orchestratorevent
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -82,9 +81,7 @@ type WorkerQuestionDeps struct {
 	// Report puts a question on the orchestrator's lane, once per report ID.
 	Report func(context.Context, domain.SessionRecord, reportsvc.SubagentReport) error
 	Notify func(context.Context, ports.NotificationIntent) error
-	// AskReport asks the user, in the worker's chat, what a blocked report says.
-	AskReport func(ctx context.Context, id domain.SessionID, reportID, text string) error
-	Poke      func()
+	Poke   func()
 }
 
 // WorkerQuestions brings a worker's question to its V2 orchestrator first, and to the user when that leaves it.
@@ -202,7 +199,6 @@ func (q *WorkerQuestions) checkProject(ctx context.Context, project domain.Proje
 			errs = append(errs, q.handOver(ctx, rec, asks))
 		}
 	}
-	blocked := false
 	for _, worker := range workers {
 		open := slices.DeleteFunc(slices.Clone(asks), func(ask domain.OpenInteraction) bool { return ask.SessionID != worker.ID })
 		errs = append(errs, q.checkWorker(ctx, project, orchestrator, worker, open))
@@ -212,10 +208,6 @@ func (q *WorkerQuestions) checkProject(ctx context.Context, project domain.Proje
 			continue
 		}
 		errs = append(errs, q.leaveToUser(ctx, worker, latest))
-		blocked = blocked || (!project.Config.Paused && len(open) == 0 && worker.Activity.State == domain.ActivityIdle)
-	}
-	if blocked {
-		errs = append(errs, q.askBlocked(ctx, project, workers))
 	}
 	return errors.Join(errs...)
 }
@@ -306,25 +298,6 @@ func (q *WorkerQuestions) checkWorker(ctx context.Context, project domain.Projec
 	}
 	q.setHeld(worker.ID, false)
 	return q.dropQuestionReports(ctx, worker.ID)
-}
-
-// askBlocked asks the user, in the worker's own chat, about each blocked report the orchestrator left.
-func (q *WorkerQuestions) askBlocked(ctx context.Context, project domain.ProjectRecord, workers []domain.SessionRecord) error {
-	needs, _, err := q.d.NeedsYou.open(ctx, domain.ProjectID(project.ID))
-	if err != nil {
-		return err
-	}
-	var errs []error
-	for _, item := range needs {
-		reportID, reported := strings.CutPrefix(item.tie.Source, "report:")
-		if item.Kind != domain.NeedsYouStuck || !reported || !slices.ContainsFunc(workers, func(rec domain.SessionRecord) bool { return rec.ID == item.SessionID }) {
-			continue
-		}
-		if err := q.d.AskReport(ctx, item.SessionID, reportID, cmp.Or(item.report, "It is blocked. What should it do?")); err != nil {
-			errs = append(errs, errors.Errorf("ask about report %s: %w", reportID, err))
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // askSchema is the form of a question card.

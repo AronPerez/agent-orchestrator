@@ -19,7 +19,7 @@ func TestALocalWakeSendsAChoiceToADecisionCall(t *testing.T) {
 		t.Fatalf("submissions = %+v", r.delivery.sent)
 	}
 	got := r.delivery.sent[0].message
-	if want := "A choice they have to make is a decision call: raise it with `ao decision raise`"; !strings.Contains(got, want) {
-		t.Fatalf("wake is missing %q:\n%s", want, got)
+	if want := "ao decision raise"; !strings.Contains(got, want) || strings.Contains(got, "ask-the-user question tool") {
+		t.Fatalf("wake must route all human questions to %q:\n%s", want, got)
 	}
 }

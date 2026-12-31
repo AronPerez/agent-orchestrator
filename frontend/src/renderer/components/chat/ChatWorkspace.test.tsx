@@ -9346,6 +9346,32 @@ Task: Address the feedback below according to its wording. Visual adjustments ar
 describe("ChatWorkspace message actions", () => {
 	const reports = "\n\n<ao-worker-reports>\ndemo-worker: tests pass\n</ao-worker-reports>";
 
+	it("restores the inline picture in a worker edit and sends it with the edited words and hidden reports", async () => {
+		const user = userEvent.setup();
+		const image = ".ao/attachments/attachment-ab12.png";
+		const files = `\n\nAttached files (read these files in the workspace):\n- ${image}`;
+		const idle = idleSnapshot();
+		const snapshot = {
+			...idle,
+			items: idle.items.map((item) =>
+				item.kind === "message" && item.role === "user" && item.turnId === "turn-1"
+					? { ...item, text: `Use ${image} here${files}${reports}` } : item,
+			),
+		};
+		const onEditMessage = vi.fn(async () => undefined);
+		const chat = <ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />;
+		const first = render(chat);
+		await user.click(screen.getAllByRole("button", { name: "Edit user message" })[0]!);
+		const field = () => screen.getByRole("textbox", { name: "Edit message" });
+		await typeInLexicalEditor(field(), " please");
+		first.unmount();
+
+		render(chat);
+		expect(field()).toHaveTextContent(/^Use Image 1 here please$/);
+		await user.click(screen.getByRole("button", { name: "Send edited message" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledWith("turn-1", `Use ${image} here please${files}${reports}`, expect.any(String)));
+	});
+
 	it("keeps the hidden worker reports out of a sent message's editor, and sends them back with the edit", async () => {
 		const user = userEvent.setup();
 		const idle = idleSnapshot();
