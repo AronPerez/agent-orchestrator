@@ -3676,7 +3676,7 @@ async function recoverStagedHost(executable: string, pid: number, keep: boolean)
 		const { stdout } = await execFileAsync(executable, ["host-update", "restore", "--pid", String(pid)], { env: daemonEnv(keep) });
 		const restored = JSON.parse(stdout);
 		if (typeof restored?.previous_executable !== "string" || typeof restored?.converted_database !== "string") {
-			throw new Error("The recovery command did not report the restored release and converted database.");
+			throw new AoError("HOST_UPDATE_RESTORE_RESPONSE_INVALID", "The recovery command did not report the restored release and converted database.");
 		}
 		daemonHostRestored = { previous: restored.previous_executable, converted: restored.converted_database };
 	} catch (error) {
