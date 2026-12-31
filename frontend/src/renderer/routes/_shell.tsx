@@ -888,6 +888,21 @@ function ShellLayout() {
 		: undefined;
 	const startingSteps = startingOrchestratorSession?.provisionSteps;
 	const showGlobalToast = useUiStore((state) => state.showGlobalToast);
+	const lastHostRecovery = useRef<string | undefined>(undefined);
+	useEffect(() => {
+		const recovered = daemonStatus.hostUpdateRecovery;
+		if (daemonStatus.state !== "ready" || !recovered) return;
+		const key = recovered.converted || recovered.previous;
+		if (lastHostRecovery.current === key) return;
+		lastHostRecovery.current = key;
+		showGlobalToast(
+			"Orchestrator update failed. The previous service is ready.",
+			recovered.converted
+				? `Previous release: ${recovered.previous}. Work saved during the failed update is absent from the restored data. The converted database was kept at ${recovered.converted}.`
+				: `Previous release: ${recovered.previous}. The existing database did not change.`,
+			"error",
+		);
+	}, [daemonStatus.hostUpdateRecovery, daemonStatus.state, showGlobalToast]);
 	const replacementErrorProjectId = Object.keys(orchestratorReplacementErrors)[0] ?? null;
 	const replacementErrorCount = Object.keys(orchestratorReplacementErrors).length;
 	// Launch timing: the second frame runs once the first frame that shows the

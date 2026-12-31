@@ -85,6 +85,9 @@ func (s *server) addCatalogTools() {
 		if t.session && !inSession || t.noToken && withToken || t.backgroundCI && !s.cfg.BackgroundCI {
 			continue
 		}
+		if s.cfg.SideConversationID != "" && (t.name == "decision_search" || t.name == "decision_raise") {
+			continue
+		}
 		s.mcp.AddTool(t.definition(), func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return s.callCatalog(ctx, t, req.Params.Arguments), nil
 		})
@@ -908,6 +911,33 @@ var catalog = []catalogTool{
 			"enabled":      map[string]any{"type": "boolean", "description": "false pauses the automation."},
 		}, []string{"automationId"},
 		routeTool{method: http.MethodPatch, path: "automations/{automationId}"})),
+	ownSession(routed("decision_search", "Search decisions", "Search linked machines before asking the human. Reuse a current answer or an open call in this project. Never duplicate a pending question.", false,
+		map[string]any{"q": stringProp("Words to search for."), "limit": intProp("Maximum matches to return.", 1, 100)}, []string{"q"},
+		routeTool{method: http.MethodGet, path: "decisions", query: []string{"q", "limit"}})),
+	ownSession(routed("decision_raise", "Ask the human through Decisions", "After decision_search, raise one new question for this session only if needed. Return the call link without asking again. Never include secrets or invent answers.", true,
+		map[string]any{
+			"title":   stringProp("The question in one line."),
+			"context": stringProp("What the human needs to know."),
+			"options": map[string]any{"type": "array", "minItems": domain.MinDecisionOptions, "maxItems": domain.MaxDecisionOptions,
+				"items": map[string]any{"type": "object", "required": []string{"label", "consequence"}, "properties": map[string]any{
+					"label": stringProp("Short option label."), "consequence": stringProp("What this option leads to."),
+					"recommended": map[string]any{"type": "boolean", "description": "Set true on one option."},
+				}}},
+			"recommendWhy": stringProp("Why you recommend that option."),
+			"choose":       enumProp("Omit unless several options may be right.", domain.DecisionChooseSeveral),
+			"urgency":      enumProp("Use blocking only if all work must wait.", domain.DecisionUrgencyCanWait, domain.DecisionUrgencyBlocking),
+			"kind":         stringProp("Decision kind. Required on every call in observe mode."),
+			"prediction": map[string]any{
+				"type": "object", "description": "Required for non-reserved kinds in observe mode. Omit otherwise. The human still answers.",
+				"required": []string{"option", "why", "undo"},
+				"properties": map[string]any{
+					"option": intProp("Option you would choose, starting at 1.", 1, domain.MaxDecisionOptions),
+					"why":    stringProp("Why you would choose it."),
+					"undo":   stringProp("How the human could undo it."),
+				},
+			},
+		}, []string{"title", "context", "options", "recommendWhy"},
+		routeTool{method: http.MethodPost, path: "decisions"})),
 	{
 		name: "report", title: "Report progress", act: true, ungated: true, session: true,
 		desc: "Records a report for this worker's orchestrator. Under Orchestrator V2 use done (finished), blocked (a question, or cannot proceed) " +

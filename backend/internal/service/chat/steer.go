@@ -968,9 +968,6 @@ func (c *Controller) SteerOrSend(
 				queuedBatchIDs(batch), reason, c.now(), false); failErr != nil {
 				c.log.Error("failed to settle fallback batch", "error", failErr)
 			}
-			if c.neverSent(turn, err) {
-				c.returnNotes(ctx, queuedBatchIDs(batch)...)
-			}
 		}
 		return SteerOrSendResult{}, err
 	}
@@ -1019,7 +1016,7 @@ func (c *Controller) SendIfIdle(ctx context.Context, msg ports.ChatUserMessage) 
 			return false, ErrSteerDeliveryUncertain
 		}
 		c.setSendingTurn(turn.ID)
-		retried, retryErr := c.dispatch(ctx, turn.ID, msg, turn.RequestedAt, false, nil, []string{msg.ClientMessageID})
+		retried, retryErr := c.dispatch(ctx, turn.ID, msg, turn.RequestedAt, false, nil, []string{msg.ClientMessageID}, nil)
 		if retryErr != nil {
 			c.clearSendingTurn(turn.ID)
 			return false, retryErr

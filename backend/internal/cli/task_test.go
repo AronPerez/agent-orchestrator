@@ -3589,6 +3589,99 @@ func taskJSON(t *testing.T, out string) taskResult {
 	return res
 }
 
+func TestTaskQuestionAboutAWorkersOwnWorker(t *testing.T) {
+	const turns = `{"id":"t1","state":"completed"},{"id":"tD","state":"running","startedAt":"2026-12-01T10:00:00Z"}`
+	const asking = spawnedW1 + `,{"turnId":"tD","activityKind":"user_input","status":"pending"}`
+	const turnless = spawnedW1 + `,{"activityKind":"user_input","status":"pending","createdAt":"2026-12-01T10:00:02Z"}`
+	const card = spawnedW1 + `,{"activityKind":"user_input","status":"pending","requestId":"ao-decision:dec_1","createdAt":"2026-12-01T10:00:02Z"}`
+	for _, tc := range []struct {
+		name, parent, state, turn, activities, want string
+	}{
+		{"archived parent", "archived", "acknowledged", "tD", asking, taskStatusNeedsInput},
+		{"deleted parent", "deleted", "acknowledged", "tD", asking, taskStatusNeedsInput},
+		{"question without a turn", "deleted", "acknowledged", "tD", turnless, taskStatusNeedsInput},
+		{"pending decision card", "archived", "acknowledged", "tD", card, taskStatusDone},
+		{"delivered to live parent", "live", "acknowledged", "w1t", asking, taskStatusDone},
+		{"another goal's worker", "other", "acknowledged", "tD", asking, taskStatusDone},
+		{"still in delivery", "live", "claimed", "tD", asking, taskStatusDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := fmt.Sprintf(`{"sessionId":"repo-child","deliveryState":%q,"deliveredTurnId":%q}`, tc.state, tc.turn)
+			d := doneTaskDaemon(t, turns, tc.activities, "", report)
+			d.taskRoute = true
+			d.set("POST /api/v1/orchestrators", 201, `{"orchestrator":{"id":"repo-orch","projectId":"repo"}}`)
+			d.set("POST /api/v1/sessions/repo-orch/conversation/messages", 202, `{"turnId":"t1","state":"queued"}`)
+			parent := "repo-w1"
+			switch tc.parent {
+			case "archived":
+				d.set("GET /api/v1/sessions/repo-w1", 200, `{"session":{"id":"repo-w1","mode":"chat","isTerminated":true}}`)
+			case "deleted":
+				d.set("GET /api/v1/sessions/repo-w1", 404, `{"error":"not_found","code":"SESSION_NOT_FOUND","message":"gone"}`)
+			case "other":
+				parent = "repo-w2"
+			}
+			d.setFunc("GET /api/v1/sessions", func() (int, string) {
+				queries := d.queries()
+				q, _ := url.ParseQuery(queries[len(queries)-1])
+				if q.Get("project") != "repo" || q.Get("parentSessionId") != parent || q.Get("kind") != "worker" {
+					return 200, `{"sessions":[]}`
+				}
+				return 200, fmt.Sprintf(`{"sessions":[{"id":"repo-child","kind":"worker","projectId":"repo","parentSessionId":%q}]}`, parent)
+			})
+			for _, args := range [][]string{
+				{"status", "repo-orch:t1"},
+				{"wait", "repo-orch:t1", "--until", "done", "--timeout", "2s"},
+				{"start", "fix calc", "-p", "repo", "--wait", "--timeout", "2s"},
+			} {
+				out, _, err := executeCLI(t, fakeClockDeps(), append(append([]string{"task"}, args...), "--json")...)
+				got := taskJSON(t, out)
+				if got.Status != tc.want || !slices.Equal(got.SessionIDs, []string{"repo-orch", "repo-w1"}) {
+					t.Errorf("%s = %+v, want %s for the orchestrator and direct worker", args[0], got, tc.want)
+				}
+				if tc.want == taskStatusNeedsInput && (ExitCode(err) != taskExitNeedsInput || !strings.Contains(got.Fix, "session repo-orch")) {
+					t.Errorf("%s exit %d, fix %q, want exit 3 naming the orchestrator", args[0], ExitCode(err), got.Fix)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskWaitForAQuestionInTheSameSecondAsAReport(t *testing.T) {
+	ctx := context.Background()
+	w := newDeletedWorkers(t)
+	parent := w.worker("work")
+	child, err := w.store.CreateSession(ctx, domain.SessionRecord{
+		ProjectID: "repo", ParentSessionID: parent, Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode,
+		Mode: domain.SessionModeChat, ProvisionState: domain.SessionProvisionReady, CreatedAt: w.tick(), UpdatedAt: w.now,
+		Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: w.now},
+	})
+	w.must(err)
+	w.settle("work", domain.TurnStateCompleted, "")
+	w.settle("goal", domain.TurnStateCompleted, "")
+	w.archive(parent)
+	batch := w.report(child.ID)
+	w.turn(w.boss, w.goalIn, "answer", batch.IdempotencyKey(), batch.Render())
+	_, err = w.store.AcknowledgeReportBatch(ctx, "repo", "token", w.now.Add(100*time.Millisecond), "answer")
+	w.must(err)
+
+	check := func(turn, want string) {
+		t.Helper()
+		w.must(w.store.SettleTurnByID(ctx, turn, domain.TurnStateCompleted, "", w.now.Add(250*time.Millisecond)))
+		w.must(w.store.UpsertActivity(ctx, w.goalIn.ID, "", domain.ConversationActivity{
+			ID: turn, ProviderItemID: turn, RequestID: turn, Kind: domain.ActivityKindUserInput,
+			Status: domain.ActivityStatusPending, Summary: "Proceed?", Detail: []byte(`{}`),
+		}, w.now.Add(600*time.Millisecond)))
+		out, _, err := executeCLI(t, fakeClockDeps(), "task", "wait", string(w.boss.ID)+":goal", "--json", "--timeout", "5s")
+		if got := taskJSON(t, out); got.Status != want || !slices.Equal(got.SessionIDs, []string{string(w.boss.ID), string(parent)}) {
+			t.Errorf("question from %s: %+v, %v, want %s and only the direct worker", turn, got, err, want)
+		}
+	}
+	check("answer", taskStatusNeedsInput)
+	w.must(w.store.ResolveApproval(ctx, w.goalIn.ID, "answer", `{"action":"accept"}`, w.tick()))
+	w.turn(w.boss, w.goalIn, "other", "typed", "different request")
+	check("other", taskStatusDone)
+}
+
 func TestTaskDoneRule(t *testing.T) {
 	task := `{"id":"t1","state":"completed"}`
 	reply := `{"id":"m1","turnId":"t1","sequence":3,"role":"assistant","text":"started a worker"}`

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"cmp"
 	"fmt"
 	"testing"
 	"testing/synctest"
@@ -103,10 +104,12 @@ func TestStartClosesACommandThatNoLongerRuns(t *testing.T) {
 		config Config
 		setup  func(t *testing.T, config Config) *turnlessChat
 		start  func(chat *turnlessChat)
+		want   domain.ActivityStatus
 	}{
 		"its agent is gone": {
 			setup: allowedAfterItsTurn,
 			start: newAgent,
+			want:  domain.ActivityStatusFailed,
 		},
 		"its agent is gone, found after a restart": {
 			setup: func(t *testing.T, config Config) *turnlessChat {
@@ -115,6 +118,7 @@ func TestStartClosesACommandThatNoLongerRuns(t *testing.T) {
 				return chat
 			},
 			start: newAgent,
+			want:  domain.ActivityStatusFailed,
 		},
 		"its agent was replaced just before the service stopped": {
 			setup: allowedAfterItsTurn,
@@ -175,7 +179,7 @@ func TestStartClosesACommandThatNoLongerRuns(t *testing.T) {
 				chat.expectCommand("before the start", domain.ActivityStatusRunning)
 				time.Sleep(time.Second)
 				tc.start(chat)
-				chat.expectCommand("after the start", domain.ActivityStatusCompleted)
+				chat.expectCommand("after the start", cmp.Or(tc.want, domain.ActivityStatusCompleted))
 			})
 		})
 	}

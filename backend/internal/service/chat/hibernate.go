@@ -1002,6 +1002,23 @@ func (s *Service) wakeWithRetry(ctx context.Context, id domain.SessionID) error 
 	}
 }
 
+// StopChatWakes cancels only reviewer wakes so HTTP shutdown can drain.
+func (s *Service) StopChatWakes() {
+	s.cancelWakes()
+}
+
+func (s *Service) wakeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	wakeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), chatWakeLimit)
+	stop := context.AfterFunc(s.wakeLifetime, cancel)
+	if s.wakeLifetime.Err() != nil {
+		cancel()
+	}
+	return wakeCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
 func (s *Service) tryWake(ctx context.Context, id domain.SessionID) (timedOut bool, err error) {
 	wake := s.wakeCallback()
 	if wake == nil {
@@ -1165,14 +1182,13 @@ func (s *Service) failQueuedTurns(ctx context.Context, id domain.SessionID, mess
 		return
 	}
 	for {
-		queued, err := s.store.NextQueuedTurn(ctx, conversation.ID)
-		if errors.Is(err, domain.ErrNoQueuedTurn) {
-			return
-		}
+		// All in one write: a report given back behind a message that still waits
+		// would follow it, and wake the chat again.
+		queued, err := s.store.ListQueuedBatch(ctx, conversation.ID, 0)
 		if err != nil {
 			return
 		}
-		if err := s.store.FailUnsentTurn(ctx, queued.TurnID, message, s.now()); err != nil {
+		if err := s.store.FailUnsentTurns(ctx, queuedBatchIDs(queued), message, s.now()); err != nil {
 			return
 		}
 	}

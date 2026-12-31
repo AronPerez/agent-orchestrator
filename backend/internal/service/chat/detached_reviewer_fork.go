@@ -49,20 +49,33 @@ func (s *Service) awaitLostReviewer(c *Controller) {
 func (s *Service) settleReviewerIfGone(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, stopErr error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lostAgentSettleLimit)
 	defer cancel()
-	if !s.reviewerGone(host, stopErr) {
+	proven := s.reviewerGone(host, stopErr)
+	if !proven {
 		log := s.log.With("review", owner.ID)
 		if stopErr != nil {
 			log = log.With("error", stopErr)
 		}
 		log.Warn("reviewer not proven gone; its open work stays")
-		if s.providerHostGone != nil {
-			s.keepLookingForReviewer(ctx, owner, host)
+		if s.providerHostGone == nil {
+			return
 		}
+	}
+	conversationID, generation, err := s.reviewerChat(ctx, owner.ID)
+	if err != nil {
+		s.log.Error("look for a lost reviewer", "review", owner.ID, "error", err)
 		return
 	}
-	if err := s.settleGoneReviewer(ctx, owner.ID); err != nil {
+	if conversationID == "" {
+		return
+	}
+	if proven {
+		_, err = s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, generation, s.now())
+		if err == nil {
+			return
+		}
 		s.log.Error("close the work of a gone reviewer", "review", owner.ID, "error", err)
 	}
+	s.keepLookingForReviewer(owner, host, generation, proven)
 }
 
 // reviewerGone also takes the proof of the stop that returned stopErr. A killed
@@ -72,16 +85,6 @@ func (s *Service) reviewerGone(host domain.SessionID, stopErr error) bool {
 		return true
 	}
 	return stopErr != nil && s.onlyHostExited != nil && s.onlyHostExited(stopErr)
-}
-
-// settleGoneReviewer closes what a gone reviewer left open, as its own stop does.
-func (s *Service) settleGoneReviewer(ctx context.Context, reviewID string) error {
-	conversationID, generation, err := s.reviewerChat(ctx, reviewID)
-	if err != nil || conversationID == "" {
-		return err
-	}
-	_, err = s.store.CleanupOwnedReviewControllerWork(ctx, reviewID, conversationID, generation, s.now())
-	return err
 }
 
 // reviewerChat returns a reviewer's conversation and the controller generation

@@ -1,14 +1,14 @@
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { isSupportedImageAttachment, type FileAttachment, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
+import { attachmentPayload, isSupportedImageAttachment, type FileAttachment, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { useLatestCallback } from "../../hooks/useStable";
 import { useRemoteWorkspaces, useWorkspaceQuery } from "../../hooks/useWorkspaceQuery";
 import { agentLabel } from "../../lib/agent-options";
-import { getApiBaseUrl } from "../../lib/api-client";
+import { apiErrorCode, getApiBaseUrl } from "../../lib/api-client";
 import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { readChatSessionDraft, type ChatDraftAttachment, type ChatDraftScope } from "../../lib/chat-drafts";
-import { heldFileSaved } from "../../lib/held-files";
+import { heldFileSaved, readHeldFiles } from "../../lib/held-files";
 import { LOCAL_HOST } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { useUiStore } from "../../stores/ui-store";
@@ -22,7 +22,7 @@ import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
 	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, saveInsteadOfSwarmRequest, saveSwarmWorkers, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
-	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
+	type SwarmFile, type SwarmRequest, type SwarmStagedFile, type SwarmWorker,
 } from "./swarm-request";
 import { useOrchestratorLimit } from "./useOrchestratorLimit";
 import { useSwarmAvailability } from "./useSwarmAvailability";
@@ -78,6 +78,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const remote = useRemoteWorkspaces().data;
 	const workspaces = (hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local) ?? [];
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
+	const sendsHere = sourceSessionId !== undefined && sourceSessionId === orchestrator?.id;
 	const draftId = draftScope.sessionId;
 	const workers = useSwarmStore((state) => state.workers[draftId]) ?? NO_WORKERS;
 	const saved = useSwarmStore((state) => Boolean(state.on[draftId]));
@@ -96,12 +97,18 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	useEffect(() => () => dropSuggestionRun(draftId), [draftId, hostId, projectId]);
 
 	/** A file read from the chat it is staged in. */
-	const readStaged: ReadStagedFile = async (sessionId, { path, name, mimeType }) => {
+	const readStaged = async (sessionId: string, { path, name, mimeType }: SwarmStagedFile, draftFile?: ChatDraftAttachment): Promise<OutgoingAttachment> => {
 		const origin = hostId ? stagedFrom.origin : stagedFrom.origin ?? getApiBaseUrl();
 		const unreadable = new Error(t("chat.draft.readAttachmentFailed"));
 		if (origin === undefined) throw unreadable;
 		// Raw, or the service answers for a Markdown file with a page made from it.
 		const response = await fetch(`${attachmentURL(origin, sessionId, path)}?raw=true`).catch(() => undefined);
+		if (draftFile && response?.status === 404 && apiErrorCode(await response.json().catch(() => undefined)) === "SESSION_NOT_FOUND") {
+			const [copy] = await readHeldFiles(draftScope, [draftFile]);
+			if (copy?.dataUrl?.startsWith("blob:")) URL.revokeObjectURL(copy.dataUrl);
+			const payload = copy && attachmentPayload(copy)[0];
+			if (payload) return payload;
+		}
 		if (!response?.ok) throw unreadable;
 		const blob = await response.blob();
 		const file: Omit<OutgoingAttachment, "data"> = { mimeType, name };
@@ -114,7 +121,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		mimeType: attachment.mimeType,
 		read: async () => {
 			if (!stagedFrom.sessionId) throw new Error(t("chat.draft.readAttachmentFailed"));
-			return readStaged(stagedFrom.sessionId, attachment);
+			return readStaged(stagedFrom.sessionId, attachment, sourceSessionId === undefined ? attachment : undefined);
 		},
 	});
 
@@ -340,8 +347,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		endSuggestions(draftId);
 	} : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
+		() => ({ draftSessionId: draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };

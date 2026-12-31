@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"io"
@@ -29,14 +30,25 @@ func (f updateCopyFile) sameFile(other updateCopyFile) bool {
 }
 
 type updateCopyReceipt struct {
-	Name         string         `json:"name"`
-	Copy         updateCopyFile `json:"copy"`
-	SourceDB     updateCopyFile `json:"source_db"`
-	Build        string         `json:"build"`
-	FirstHealthy time.Time      `json:"first_healthy"`
-	StoppedAt    time.Time      `json:"stopped_at"`
-	StoppedDB    updateCopyFile `json:"stopped_db"`
-	Handoff      string         `json:"handoff"`
+	Name         string              `json:"name"`
+	Attempt      string              `json:"attempt,omitempty"`
+	Copy         updateCopyFile      `json:"copy"`
+	SourceDB     updateCopyFile      `json:"source_db"`
+	RetryBuild   string              `json:"retry_build,omitempty"`
+	RetryLedger  string              `json:"retry_ledger,omitempty"`
+	RetryWAL     updateCopyFile      `json:"retry_wal,omitzero"`
+	CaptureReady bool                `json:"capture_ready,omitempty"`
+	Superseded   updateCopyReference `json:"superseded,omitzero"`
+	Build        string              `json:"build"`
+	FirstHealthy time.Time           `json:"first_healthy"`
+	StoppedAt    time.Time           `json:"stopped_at"`
+	StoppedDB    updateCopyFile      `json:"stopped_db"`
+	Handoff      string              `json:"handoff"`
+}
+
+type updateCopyReference struct {
+	Name string         `json:"name"`
+	Copy updateCopyFile `json:"copy"`
 }
 
 // UpdateCopyStartup tracks rollback-copy continuity while the daemon owns the data directory.
@@ -95,6 +107,9 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if receipt.Attempt != "" && !resolvedUpdateCopy(filepath.Dir(s.dbPath), receipt) {
+		return 0, nil
+	}
 	db, err := statUpdateCopyFile(s.dbPath)
 	if err != nil || !receipt.SourceDB.sameFile(db) {
 		return 0, err
@@ -113,16 +128,24 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		s.before.sameFile(db) && !previous.FirstHealthy.IsZero() && !previous.StoppedAt.Before(previous.FirstHealthy) && !now.Before(previous.StoppedAt) {
 		first = previous.FirstHealthy
 	}
+	receipt.FirstHealthy = first
+	receipt.Build = s.build
+	if receipt.Attempt == "" && receipt.RetryBuild == s.build {
+		receipt.CaptureReady = true
+	}
+	if err := writeUpdateCopyReceipt(s.dir, receipt); err != nil {
+		return 0, err
+	}
+	if receipt.Attempt == "" && receipt.CaptureReady && receipt.Superseded.Name != "" {
+		if err := removeSupersededUpdateCopy(s.dir, receipt, receipt.Superseded); err != nil {
+			return 0, err
+		}
+	}
 	if now.Sub(first) >= updateCopyWindow {
 		if err := os.Remove(copyPath); err != nil {
 			return 0, err
 		}
 		return copyFile.Size, removeUpdateCopyReceipt(s.dir)
-	}
-	receipt.FirstHealthy = first
-	receipt.Build = s.build
-	if err := writeUpdateCopyReceipt(s.dir, receipt); err != nil {
-		return 0, err
 	}
 	s.healthy = receipt
 	return 0, nil
@@ -159,23 +182,144 @@ func quietUpdateCopyFile(path string) (updateCopyFile, error) {
 	return statUpdateCopyFile(path)
 }
 
-func recordUpdateCopy(dataDir, path string) error {
-	if !updateCopyIdentitySupported {
-		return nil
-	}
+func newUpdateCopyReceipt(dataDir, path string) (updateCopyReceipt, error) {
 	dir := filepath.Dir(databaseCopyPath(dataDir))
 	if err := checkBackupDirectory(dir); err != nil {
-		return err
+		return updateCopyReceipt{}, err
 	}
 	copyFile, err := quietUpdateCopyFile(path)
 	if err != nil {
-		return err
+		return updateCopyReceipt{}, err
 	}
 	db, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
 	if err != nil {
+		return updateCopyReceipt{}, err
+	}
+	return updateCopyReceipt{Name: filepath.Base(path), Copy: copyFile, SourceDB: db}, nil
+}
+
+func (r updateCopyReceipt) identifies(other updateCopyReceipt) bool {
+	return r.Name == other.Name && r.Attempt == other.Attempt && r.Copy == other.Copy && r.SourceDB == other.SourceDB
+}
+
+func (s *HostUpdateStartup) checkSnapshotSpace(bytes int64) error {
+	dir := filepath.Dir(databaseCopyPath(s.record.DataDir))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return writeUpdateCopyReceipt(dir, updateCopyReceipt{Name: filepath.Base(path), Copy: copyFile, SourceDB: db})
+	if err := checkBackupDirectory(dir); err != nil {
+		return err
+	}
+	free, err := updateCopyFreeSpace(dir)
+	if err != nil {
+		return err
+	}
+	// Available space already excludes the previous copy, which stays in place during capture.
+	if bytes <= free {
+		return nil
+	}
+	var retained int64
+	if older, err := readUpdateCopyReceipt(dir); err == nil {
+		if file, err := quietUpdateCopyFile(filepath.Join(dir, older.Name)); err == nil && file == older.Copy {
+			retained = file.Size
+		}
+	}
+	return errors.Errorf("not enough free space for the %d-byte update snapshot: %d bytes free while keeping the %d-byte previous tracked snapshot", bytes, free, retained)
+}
+
+func (s *HostUpdateStartup) trackSnapshot() error {
+	dir := filepath.Dir(s.snapshotPath())
+	current, err := readUpdateCopyReceipt(dir)
+	if err == nil && current.identifies(s.state.Snapshot) {
+		return nil
+	}
+	if err == nil && (s.state.Superseded == nil || !current.identifies(*s.state.Superseded)) {
+		return errors.New("another update snapshot receipt was published")
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.Errorf("read the previous update snapshot receipt: %w", err)
+	}
+	if err := writeUpdateCopyReceipt(dir, s.state.Snapshot); err != nil {
+		return errors.Errorf("save host update snapshot receipt: %w", err)
+	}
+	return nil
+}
+
+func resolvedUpdateCopy(dataDir string, receipt updateCopyReceipt) bool {
+	release := receipt.Attempt
+	if release == "" {
+		return false
+	}
+	if path, err := hostRelease(releaseExecutable(release)); err != nil || path != release {
+		return false
+	}
+	data, err := filepath.EvalSymlinks(dataDir)
+	if err != nil {
+		return false
+	}
+	var record hostUpdateRecord
+	if err := readHostUpdateFile(filepath.Join(release, hostUpdateRecordName), &record); err != nil || record.DataDir != data {
+		return false
+	}
+	binary, err := statUpdateCopyFile(releaseExecutable(release))
+	if err != nil || binary != record.Candidate {
+		return false
+	}
+	var state hostUpdateState
+	if err := readHostUpdateFile(filepath.Join(release, hostUpdateStateName), &state); err != nil {
+		return false
+	}
+	return state.Ready && !state.Restored && state.Converted == "" && receipt.identifies(state.Snapshot)
+}
+
+func (s *HostUpdateStartup) pruneSupersededCopy() error {
+	older := s.state.Superseded
+	if !s.state.Ready || older == nil || older.Attempt == "" || older.Attempt != s.record.PreviousPath ||
+		older.Attempt == s.release || older.Name == s.state.Snapshot.Name || older.Copy.sameFile(s.state.Snapshot.Copy) {
+		return nil
+	}
+	dir := filepath.Dir(s.snapshotPath())
+	current, err := readUpdateCopyReceipt(dir)
+	if err != nil || !current.identifies(s.state.Snapshot) {
+		return err
+	}
+	if err := s.verifySnapshot(context.Background()); err != nil {
+		return err
+	}
+	previousBinary, err := statUpdateCopyFile(releaseExecutable(older.Attempt))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if previousBinary != s.record.Previous || !resolvedUpdateCopy(s.record.DataDir, *older) {
+		return nil
+	}
+	return removeSupersededUpdateCopy(dir, current, updateCopyReference{Name: older.Name, Copy: older.Copy})
+}
+
+func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older updateCopyReference) error {
+	if !validUpdateCopyName(older.Name) || older.Name == current.Name || older.Copy.sameFile(current.Copy) {
+		return nil
+	}
+	path := filepath.Join(dir, older.Name)
+	stamp, err := quietUpdateCopyFile(path)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+		return nil
+	}
+	if err != nil || stamp != older.Copy {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return syncUpdateCopyDirectory(dir)
+}
+
+func validUpdateCopyName(name string) bool {
+	return filepath.Base(name) == name && strings.HasSuffix(name, ".db") &&
+		(name == "ao-before-update.db" || strings.HasPrefix(name, "ao-before-update-"))
 }
 
 func updateCopyReceiptPath(dir string) string {
@@ -203,8 +347,7 @@ func readUpdateCopyReceipt(dir string) (updateCopyReceipt, error) {
 	if err := json.Unmarshal(body, &receipt); err != nil {
 		return receipt, err
 	}
-	if filepath.Base(receipt.Name) != receipt.Name || !strings.HasSuffix(receipt.Name, ".db") ||
-		(receipt.Name != "ao-before-update.db" && !strings.HasPrefix(receipt.Name, "ao-before-update-")) {
+	if !validUpdateCopyName(receipt.Name) {
 		return receipt, errors.New("invalid update database copy name")
 	}
 	return receipt, nil

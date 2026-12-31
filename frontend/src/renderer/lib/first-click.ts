@@ -22,12 +22,11 @@ let stopWatching: (() => void) | undefined;
  * is meant for it. A press elsewhere, or a later one, is a new click and goes
  * through.
  */
-export function dropRestOfDoubleClick(first: Pick<MouseEvent, "button" | "clientX" | "clientY" | "detail">, pressed: Element): void {
+export function dropRestOfDoubleClick(first: Pick<MouseEvent, "button" | "clientX" | "clientY" | "detail" | "timeStamp">, pressed: Element): void {
 	// Detail 0 is a click made by a key or by code, with no pointer behind it.
 	if (first.button !== 0 || first.detail === 0) return;
 	stopWatching?.();
 	const root = document.documentElement;
-	const startedAt = performance.now();
 	const listening = new AbortController();
 	const capture = { capture: true, signal: listening.signal };
 	const dropping = { pointer: false, mouse: false };
@@ -48,25 +47,28 @@ export function dropRestOfDoubleClick(first: Pick<MouseEvent, "button" | "client
 	let endTimer = window.setTimeout(stop, SLOW_DOUBLE_CLICK_MS);
 
 	const isRest = (event: MouseEvent) => event.button === 0 && !pressed.isConnected && !isAway(event)
-		&& (event.detail > 1 || performance.now() - startedAt < DOUBLE_CLICK_MS);
+		&& (event.detail > 1 || event.timeStamp - first.timeStamp < DOUBLE_CLICK_MS);
 	const onPress = (event: MouseEvent) => {
 		// Pointer events carry no click count, so a slow second press gets through
 		// as one. Then its release must too, or a drag it began would never end.
 		const kind = event.type.startsWith("pointer") ? "pointer" : "mouse";
 		if (event.type === "pointerdown" || event.type === "mousedown") {
 			dropping[kind] = isRest(event);
-			if (dropping[kind]) {
-				// Time for its release, and for the third press of a triple click.
-				window.clearTimeout(endTimer);
-				endTimer = window.setTimeout(stop, SLOW_DOUBLE_CLICK_MS);
-			} else if (kind === "mouse") return stop();
+			if (dropping[kind]) window.clearTimeout(endTimer);
+			else if (kind === "mouse") return stop();
 		}
 		if (!dropping[kind] || (event.type === "click" && event.detail === 0)) return;
+		if (event.type === "pointerup" || event.type === "mouseup") {
+			window.clearTimeout(endTimer);
+			endTimer = window.setTimeout(stop, SLOW_DOUBLE_CLICK_MS);
+		}
 		event.stopImmediatePropagation();
 		// Leaves the caret where the new page put it. A prevented pointerdown would hold back the mouse events after it.
 		if (event.type !== "pointerdown") event.preventDefault();
 	};
 	for (const type of PRESS_EVENTS) window.addEventListener(type, onPress, capture);
+	window.addEventListener("blur", stop, { signal: listening.signal });
+	window.addEventListener("pointercancel", stop, capture);
 	window.addEventListener("pointermove", (event) => {
 		// A drag of the dropped press is still that press.
 		if (event.buttons === 0 && isAway(event)) stop();

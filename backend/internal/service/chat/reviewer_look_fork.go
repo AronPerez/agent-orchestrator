@@ -20,7 +20,15 @@ type reviewerLooks struct {
 	running sync.WaitGroup
 }
 
-type reviewerLook struct{ stop context.CancelFunc }
+type reviewerLook struct {
+	stop       context.CancelFunc
+	generation string
+	proven     bool
+}
+
+func (l *reviewerLook) hasProofFor(generation string) bool {
+	return l.proven && generation != "" && l.generation == generation
+}
 
 func (l *reviewerLooks) stopAll() {
 	l.mu.Lock()
@@ -30,17 +38,7 @@ func (l *reviewerLooks) stopAll() {
 	}
 }
 
-// keepLookingForReviewer closes a reviewer's open work once a later look proves
-// it gone. It only looks: it asks no host to stop.
-func (s *Service) keepLookingForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID) {
-	conversationID, generation, err := s.reviewerChat(ctx, owner.ID)
-	if err != nil {
-		s.log.Error("look for a lost reviewer", "review", owner.ID, "error", err)
-		return
-	}
-	if conversationID == "" {
-		return
-	}
+func (s *Service) keepLookingForReviewer(owner domain.ConversationOwner, host domain.SessionID, generation string, proven bool) {
 	looks := &s.reviewerLooks
 	looks.mu.Lock()
 	defer looks.mu.Unlock()
@@ -48,14 +46,17 @@ func (s *Service) keepLookingForReviewer(ctx context.Context, owner domain.Conve
 		return
 	}
 	if previous := looks.open[owner.ID]; previous != nil {
+		if previous.hasProofFor(generation) {
+			return
+		}
 		previous.stop()
 	}
 	lookCtx, stop := context.WithCancel(context.Background())
-	look := &reviewerLook{stop: stop}
+	look := &reviewerLook{stop: stop, generation: generation, proven: proven}
 	looks.open[owner.ID] = look
 	looks.running.Go(func() {
 		defer stop()
-		s.lookUntilReviewerSettles(lookCtx, owner, host, generation)
+		s.lookUntilReviewerSettles(lookCtx, owner, host, look)
 		looks.mu.Lock()
 		defer looks.mu.Unlock()
 		if looks.open[owner.ID] == look {
@@ -64,17 +65,17 @@ func (s *Service) keepLookingForReviewer(ctx context.Context, owner domain.Conve
 	})
 }
 
-func (s *Service) lookUntilReviewerSettles(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, generation string) {
+func (s *Service) lookUntilReviewerSettles(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, look *reviewerLook) {
 	ticker := time.NewTicker(s.reviewerLooks.every)
 	defer ticker.Stop()
-	reported := false
+	reported := look.proven
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		done, err := s.lookForReviewer(ctx, owner, host, generation)
+		done, err := s.lookForReviewer(ctx, owner, host, look)
 		if done || ctx.Err() != nil {
 			return
 		}
@@ -88,14 +89,14 @@ func (s *Service) lookUntilReviewerSettles(ctx context.Context, owner domain.Con
 // lookForReviewer looks once, and reports whether to stop looking: the work is
 // closed, or a newer connection or reviewer has taken the review on. A review
 // without a generation has no owner: a failed restore leaves it like that.
-func (s *Service) lookForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, generation string) (done bool, err error) {
+func (s *Service) lookForReviewer(ctx context.Context, owner domain.ConversationOwner, host domain.SessionID, look *reviewerLook) (done bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, lostAgentSettleLimit)
 	defer cancel()
 	conversationID, current, err := s.reviewerChat(ctx, owner.ID)
 	if err != nil {
 		return false, err
 	}
-	if conversationID == "" || (current != "" && current != generation) {
+	if conversationID == "" || (current != "" && current != look.generation) {
 		return true, nil
 	}
 	rows, err := s.reader.LoadConversationSnapshot(ctx, conversationID)
@@ -105,7 +106,11 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	if !hasOpenWork(rows) {
 		return true, nil
 	}
-	if !s.providerHostGone(host) {
+	reuseProof := look.hasProofFor(current)
+	if !reuseProof && s.providerHostGone == nil {
+		return true, nil
+	}
+	if !reuseProof && !s.providerHostGone(host) {
 		return false, nil
 	}
 	gate := s.controllerGate(owner)
@@ -114,7 +119,7 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	}
 	defer gate.unlock()
 	// Another agent can have started while this waited for the gate.
-	if !s.providerHostGone(host) {
+	if !reuseProof && !s.providerHostGone(host) {
 		return false, nil
 	}
 	owned, err := s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, current, s.now())

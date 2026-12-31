@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { CircleCheck, X } from "@/components/app-icons";
 import { replaceSharedAttachments } from "../hooks/useFileAttachments";
@@ -31,7 +31,7 @@ import { Button } from "./ui/button";
 const ASK_AGAIN_MS = 5_000;
 
 /** What a send took along besides its message. */
-export type SentWith = { projectId?: string; managerId?: string; goal?: NewTaskGoalDraft };
+export type SentWith = { projectId?: string; managerId?: string; folder?: string | null; goal?: NewTaskGoalDraft };
 /** The same, while it waits above the box. */
 type ParkedLaunch = SentWith & { id: string };
 const parkedLaunchKey = (hostKey: string) => `ao.newTask.parkedLaunch.v1:${hostKey}`;
@@ -50,7 +50,7 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
 		if (parked) window.localStorage.setItem(parkedLaunchKey(hostKey), JSON.stringify(parked));
 		else window.localStorage.removeItem(parkedLaunchKey(hostKey));
 	} catch {
-		// Its message is kept with the draft; only its goal and manager would have to be given again.
+		// Its message is kept with the draft; only its goal, manager and folder would have to be given again.
 	}
 }
 
@@ -59,7 +59,7 @@ function writeParkedLaunch(hostKey: string, parked: ParkedLaunch | undefined): v
  * A task that started leaves the box. One that did not, or is still starting, comes back to it, under the same id unless
  * that is used up. While the service cannot be asked, the message waits above a free box. Nothing is ever sent from here.
  */
-export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal, restoreManager, onNeverStarted }: {
+export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, composerRef, isSending, savedLaunch, forgetLaunch, clearGoal, restoreTarget, onNeverStarted }: {
 	hostId?: string;
 	hostKey: string;
 	draftScope: ChatDraftScope;
@@ -72,7 +72,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 	forgetLaunch: (clientMessageId: string) => void;
 	clearGoal: () => void;
 	/** The text of a send is back in the box. One that waited above it left the box free meanwhile. */
-	restoreManager: (sent: SentWith, waited: boolean) => void;
+	restoreTarget: (sent: SentWith, waited: boolean) => void;
 	/** The text of this send is back in the box and its task is known not to run. Not called while nobody knows. */
 	onNeverStarted: (clientMessageId: string) => void;
 }) {
@@ -94,7 +94,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (!returnUnsentChatComposerDelivery(draftScope, delivery.clientMessageId, undefined, keepsId).ok) return false;
 		const goals = useNewTaskGoalStore.getState();
 		if (launch?.goal && !goals.drafts[hostKey]) goals.setDraft(hostKey, launch.goal);
-		if (launch) restoreManager(launch, waited);
+		if (launch) restoreTarget({ ...launch, folder: launch.folder ?? null }, waited);
 		// Files staged for another project's workspace come back from their copies.
 		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 		reloadBox();
@@ -108,6 +108,12 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		return true;
 	};
 
+	const filesReady = useRef<() => void>(undefined);
+	// New task renders again when the composer reports its held files.
+	useEffect(() => {
+		if (filesReady.current && !composerRef.current?.hasPendingAttachments?.()) filesReady.current();
+	});
+
 	/** Settles the send that holds the box. Reports whether to ask again later. */
 	const settleHeld = async (delivery: ChatComposerDelivery, isCurrent: () => boolean): Promise<boolean> => {
 		const id = delivery.clientMessageId;
@@ -117,13 +123,24 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		// Nobody can say what became of a Cloud send. Its text comes back, and Send repeats the same request. Cloud takes
 		// an id again only for the same request, and with files would send the old ones, so an edited text goes out as a new one.
 		const outcome: LaunchOutcome = launch?.cloud ? { kind: "none" } : await askLaunchOutcome(hostId, id);
+		while (isCurrent() && composerRef.current?.hasPendingAttachments?.()) {
+			await new Promise<void>((resolve) => {
+				const finish = () => {
+					clearTimeout(timer);
+					filesReady.current = undefined;
+					resolve();
+				};
+				const timer = setTimeout(finish, ASK_AGAIN_MS);
+				filesReady.current = finish;
+			});
+		}
 		const box = composerRef.current;
 		// A file still loading would be saved over the files put back here.
 		if (!isCurrent() || box?.hasUnsavedText?.() || box?.hasPendingAttachments?.()) return true;
 		const loaded = loadChatSessionDraft(draftScope);
 		if (!loaded.ok || isSending() || getChatComposerMutation(draftScope).pending || loaded.draft.composer.delivery?.clientMessageId !== id) return true;
-		const { goal, timeboxSeconds, managerSessionId: managerId } = launch?.replay ?? {};
-		const sentWith: SentWith = { projectId: launch?.projectId, managerId, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
+		const { goal, timeboxSeconds, managerSessionId: managerId, folder } = launch?.replay ?? {};
+		const sentWith: SentWith = { projectId: launch?.projectId, managerId, folder, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
 		if (outcome.kind === "started" && delivery.editedFrom !== undefined) {
 			if (!returnEdited(delivery, sentWith, outcome.task)) return true;
 		} else if (outcome.kind === "started") {
@@ -200,6 +217,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const unsubscribe = subscribeChatDraftRuntime(draftScope, () => void ask());
 		return () => {
 			closed = true;
+			filesReady.current?.();
 			clearTimeout(timer);
 			unsubscribe();
 		};

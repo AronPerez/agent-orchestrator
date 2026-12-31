@@ -30,7 +30,9 @@ export function ReviewerChatSurface({
 }) {
 	const { t } = useTranslation();
 	const { snapshot, isLoading, error, hasOlder, isLoadingOlder, loadOlder } = useReviewerConversation(reviewId, hostId);
-	const catalog = useReviewerConversationModels(reviewId, Boolean(snapshot && snapshot.controller.state !== "stopped") && !hostUnreachable, hostId);
+	// A message wakes a sleeping reviewer. Its models and settings wait until it is back.
+	const asleep = snapshot?.controller.state === "hibernated";
+	const catalog = useReviewerConversationModels(reviewId, Boolean(snapshot && !asleep && snapshot.controller.state !== "stopped") && !hostUnreachable, hostId);
 	const commands = useReviewerConversationCommands(reviewId, hostId);
 	const openSessionLink = useSessionLinkNavigation(hostId);
 	const { baseUrl: remoteBase } = useHostConnection(hostId);
@@ -73,6 +75,7 @@ export function ReviewerChatSurface({
 			commandError={commands.error ?? catalog.error}
 			models={catalog.models}
 			onChooseSettings={commands.chooseSettings}
+			settingsLocked={asleep}
 			approvalModes={["auto"]}
 			hasOlder={hasOlder}
 			loadingOlder={isLoadingOlder}

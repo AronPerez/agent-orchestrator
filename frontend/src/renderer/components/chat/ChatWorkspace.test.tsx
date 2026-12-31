@@ -5011,6 +5011,17 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.queryByText("The referenced message is no longer available in this chat.")).not.toBeInTheDocument();
 	});
 
+	it("keeps a search jump while the chat is waiting for history", async () => {
+		const messageId = chatFixtureSettled.items.find((item) => item.kind === "message")!.id;
+		const request = { id: "search:pending", text: "line", messageId };
+		const pending = { ...chatFixtureSettled, items: [], turns: [] };
+		const { rerender } = render(<ChatWorkspace snapshot={pending} historyPending annotationNavigationRequest={request} />);
+		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
+		rerender(<ChatWorkspace snapshot={chatFixtureSettled} />);
+		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
+		await waitFor(() => expect(document.querySelector(`[data-chat-message-id="${messageId}"] [data-chat-message-body]`)).toHaveClass("chat-annotation-target"));
+	});
+
 	// A search match in a command's output once scrolled to its turn but left the
 	// output folded away under "Worked for", with nothing marked.
 	it("opens a search match in command output: the folds open on its row and mark the word", async () => {
@@ -5263,7 +5274,7 @@ describe("ChatWorkspace timeline", () => {
 		expect(onResolveInput).toHaveBeenCalledExactlyOnceWith("input-1", "accept", { first_value: "Native" });
 	});
 
-	it.each(["running", "completed"] as const)("keeps answered questions and feedback readable during a %s turn", async (state) => {
+	it.each(["running", "completed"] as const)("keeps an answered question and feedback below the preceding reply in a %s turn", async (state) => {
 		const snapshot = withUserInput("resolved");
 		snapshot.turns[0] = { ...snapshot.turns[0], state };
 		render(<ChatWorkspace snapshot={snapshot} onResolveInput={vi.fn()} />);
@@ -5272,6 +5283,7 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.queryByRole("group", { name: "Agent question" })).not.toBeInTheDocument();
 		const history = within(screen.getByRole("region", { name: "Agent question history" }));
 		await waitFor(() => expect(history.getByText("Choose a direction")).toBeVisible());
+		expect(showsAbove(/Two files are modified against the base commit/, "Choose a direction")).toBe(true);
 		expect(history.getByText("ACP")).toBeVisible();
 		expect(history.getByText("Please tell me the worktree names first.")).toBeVisible();
 		expect(history.queryByRole("button")).not.toBeInTheDocument();
@@ -5326,7 +5338,7 @@ describe("ChatWorkspace timeline", () => {
 	}
 
 	/** Whether the first text shows above the second in the conversation. */
-	const showsAbove = (first: string, second: string) => {
+	const showsAbove = (first: string | RegExp, second: string) => {
 		const log = within(screen.getByRole("log", { name: "Conversation" }));
 		return Boolean(log.getAllByText(first)[0]!.compareDocumentPosition(log.getAllByText(second)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING);
 	};
@@ -5466,6 +5478,16 @@ describe("ChatWorkspace timeline", () => {
 			expect(screen.getByText("Second task").compareDocumentPosition(worked) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		},
 	);
+
+	it("keeps the next turn's first question between its prompt and reply when both turns share a second", async () => {
+		const snapshot = nextTurnAtOnce(3.5);
+		const question = snapshot.items.find((item): item is ConversationActivity => item.kind === "activity" && item.activityKind === "user_input")!;
+		question.detail = { ...question.detail, askedInTurnId: "next" };
+		render(<ChatWorkspace snapshot={snapshot} onResolveInput={vi.fn()} />);
+		await waitFor(() => expect(screen.getByText("Second task is done.")).toBeVisible());
+		expect(showsAbove("Second task", "Which repo first?")).toBe(true);
+		expect(showsAbove("Which repo first?", "Second task is done.")).toBe(true);
+	});
 
 	it("files an ask_user question under the next turn once that turn's agent wrote before it in the same second", async () => {
 		render(<ChatWorkspace
@@ -9345,6 +9367,32 @@ Task: Address the feedback below according to its wording. Visual adjustments ar
 
 describe("ChatWorkspace message actions", () => {
 	const reports = "\n\n<ao-worker-reports>\ndemo-worker: tests pass\n</ao-worker-reports>";
+
+	it("restores the inline picture in a worker edit and sends it with the edited words and hidden reports", async () => {
+		const user = userEvent.setup();
+		const image = ".ao/attachments/attachment-ab12.png";
+		const files = `\n\nAttached files (read these files in the workspace):\n- ${image}`;
+		const idle = idleSnapshot();
+		const snapshot = {
+			...idle,
+			items: idle.items.map((item) =>
+				item.kind === "message" && item.role === "user" && item.turnId === "turn-1"
+					? { ...item, text: `Use ${image} here${files}${reports}` } : item,
+			),
+		};
+		const onEditMessage = vi.fn(async () => undefined);
+		const chat = <ChatWorkspace snapshot={snapshot} onEditMessage={onEditMessage} />;
+		const first = render(chat);
+		await user.click(screen.getAllByRole("button", { name: "Edit user message" })[0]!);
+		const field = () => screen.getByRole("textbox", { name: "Edit message" });
+		await typeInLexicalEditor(field(), " please");
+		first.unmount();
+
+		render(chat);
+		expect(field()).toHaveTextContent(/^Use Image 1 here please$/);
+		await user.click(screen.getByRole("button", { name: "Send edited message" }));
+		await waitFor(() => expect(onEditMessage).toHaveBeenCalledWith("turn-1", `Use ${image} here please${files}${reports}`, expect.any(String)));
+	});
 
 	it("keeps the hidden worker reports out of a sent message's editor, and sends them back with the edit", async () => {
 		const user = userEvent.setup();

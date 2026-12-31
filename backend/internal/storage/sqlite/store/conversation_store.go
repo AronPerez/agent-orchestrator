@@ -2373,8 +2373,12 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 // SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
-	q, unlock := s.conversationWriter(ctx)
-	defer unlock()
+	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
+		return settleUnboundRunningTurn(ctx, q, conversationID, session, turnID, now)
+	})
+}
+
+func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	turn, err := q.SelectConversationTurnByID(ctx, turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -3665,17 +3669,22 @@ func (s *Store) FailQueuedBatch(ctx context.Context, conversationID string, turn
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "fail queued batch", func(q *gen.Queries) error {
-		for _, id := range turnIDs {
-			if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
-				State: domain.TurnStateFailed, ErrorMessage: reason,
-				StartedAt:   sql.NullTime{Time: now, Valid: accepted},
-				CompletedAt: sql.NullTime{Time: now, Valid: true}, ID: id,
-			}); err != nil {
-				return errors.Errorf("fail queued batch turn %s: %w", id, err)
-			}
-		}
-		return nil
+		return failQueuedBatch(ctx, q, turnIDs, reason, now, accepted)
 	})
+}
+
+// failQueuedBatch is FailQueuedBatch in the transaction q.
+func failQueuedBatch(ctx context.Context, q *gen.Queries, turnIDs []string, reason string, now time.Time, accepted bool) error {
+	for _, id := range turnIDs {
+		if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
+			State: domain.TurnStateFailed, ErrorMessage: reason,
+			StartedAt:   sql.NullTime{Time: now, Valid: accepted},
+			CompletedAt: sql.NullTime{Time: now, Valid: true}, ID: id,
+		}); err != nil {
+			return errors.Errorf("fail queued batch turn %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // FailReservedQueuedBatch closes stranded reservations during live reconnect.

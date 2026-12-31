@@ -493,7 +493,7 @@ func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRe
 	if len(replies) == 0 {
 		return "", func(string) {}
 	}
-	note := "Replies from orchestrators the user mentioned, which this chat has shown since your last message:"
+	note := domain.BotRepliesLead
 	for _, reply := range replies {
 		name := reply.TargetName
 		if reply.State == domain.BotMentionFailed {

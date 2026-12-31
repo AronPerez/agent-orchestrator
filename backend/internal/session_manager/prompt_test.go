@@ -315,7 +315,7 @@ func TestBuildSystemPrompt_WorkerRequiresDurableReports(t *testing.T) {
 		"ao report --done --note <text>",
 		"Do not report routine commands; this limits reports, not what you tell the user",
 		"summarize validation and mention anything else, such as issues you filed, in the note",
-		"When missing input that is not a choice between options blocks progress",
+		"When you need help with a technical blocker",
 		"`--done` does not terminate the session",
 		"`--artifact <absolute-path>`",
 		"takes only files in the session artifact directory",
@@ -630,7 +630,7 @@ func TestBuildSystemPrompt_WorkerPairsBlockingCallsWithStatusReport(t *testing.T
 	got := buildSystemPromptText(systemPromptConfig{Role: sessionPromptRoleWorker, OrchestratorSessionID: "shop-1"})
 	for _, want := range []string{
 		"raise a call for it (see Decisions for the Human) instead of guessing",
-		"For a choice, raise or reuse one call (see Decisions for the Human).",
+		"For human input, raise or reuse one call (see Decisions for the Human).",
 		`ao report --needs-input --note "Blocked by <call-link>; resume this session when it is answered"`,
 		"This is a status handoff, not a second question.",
 	} {
@@ -956,14 +956,8 @@ func TestBuildSystemPrompt_OnlyChatWorkersAskTheirV2OrchestratorFirst(t *testing
 		got := buildSystemPromptText(systemPromptConfig{
 			Role: sessionPromptRoleWorker, Project: promptProject{ID: "mer", Name: "Mercury"}, OrchestratorSessionID: "mer-orchestrator", V2: true, Chat: chat,
 		})
-		if strings.Contains(got, "your orchestrator sees it first") != chat || strings.Contains(got, "ask questions as Worker Reports says") != chat {
-			t.Fatalf("chat = %v:\n%s", chat, got)
-		}
-		if strings.Contains(got, "When you have a question, need a decision, or cannot proceed, run `ao report --blocked") == chat {
-			t.Fatalf("chat = %v, blocked reports:\n%s", chat, got)
-		}
-		if chat && !strings.Contains(got, "For choices reserved to the human, follow Decisions for the Human instead.") {
-			t.Fatalf("chat worker lost the human decision ledger rule:\n%s", got)
+		if strings.Contains(got, "technical clarification") != chat || !strings.Contains(got, "ao report --blocked") {
+			t.Errorf("chat = %v: expected technical coordination in chat and blocked reports in both modes", chat)
 		}
 	}
 }
@@ -988,8 +982,8 @@ func TestOrchestratorV2PromptAnswersTheUserBeforeGoingQuiet(t *testing.T) {
 		"If they already asked for several steps, don't add an approval between them, even before a hard-to-undo one, unless they asked for one or your rules require it.",
 		"One line under 200 characters",
 		"not the whole report unless they asked for it",
-		"ask with your ask-the-user question tool",
-		"Only the question card. Nothing in chat",
+		"Every question for the human",
+		"Link to the decision call",
 		"Use `[digest]` for something useful that can wait, never for anything they need.",
 		"## Follow-Ups With the User",
 	} {

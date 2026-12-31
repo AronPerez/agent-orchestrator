@@ -34,6 +34,7 @@ export function daemonFailureTitle(status: DaemonStatus, t: TFunction = appI18n.
 }
 
 export function daemonFailureHint(status: DaemonStatus, t: TFunction = appI18n.t): string {
+	if (status.exitReason === "update_recovery_failed") return "";
 	switch (status.code) {
 		case "binary_missing":
 			return t("daemon.hint.binaryMissing");

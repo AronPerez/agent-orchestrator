@@ -365,7 +365,22 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			log.Warn("update database copy continuity check failed", "err", err)
 		}
 	}
-	store, err := openStore(cfg, log, dataDirLock)
+	executable, err := os.Executable()
+	if err != nil {
+		return errors.Errorf("identify host update candidate: %w", err)
+	}
+	hostUpdate, err := sqlite.BeginHostUpdate(executable, cfg.DataDir, dataDirLock)
+	if err != nil {
+		return errors.Errorf("begin host update: %w", err)
+	}
+	defer func() {
+		if retErr != nil {
+			if err := hostUpdate.RecordFailure(); err != nil {
+				log.Warn("record failed host update database generation", "err", err)
+			}
+		}
+	}()
+	store, err := openStore(cfg, log, dataDirLock, hostUpdate)
 	if err != nil {
 		return err
 	}
@@ -927,6 +942,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// pass (ReconcileRuntime, after Chat reviewer recovery) settles runs a
 	// previous daemon left in progress.
 	lcStack.runtimeReaper.BindReviewers(reviewSvc.ReviewerObserver())
+	chatSvc.SetReviewerWakeCallback(reviewSvc.WakeReviewer)
 	sessionSvc.SetOrchestratorMode(settingsSvc.OrchestratorMode)
 	sessionSvc.SetMoveNoter(chatSvc)
 	if usage != nil {
@@ -1231,7 +1247,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		V1Report: func(context.Context, domain.ReportRecord) { reportCoordinator.Wake() },
 		Logger:   log,
 	})
-	reportSvc := reportsvc.New(reportsvc.Deps{Store: store, Artifacts: chatSvc, Verifier: verificationRunner, EvidenceArtifacts: evidenceArtifacts, DataDir: cfg.DataDir, OnCreated: orchestratorEvents.ReportCreated, Serialize: reportCoordinator.Exclusive, RoutineOutputs: sessionSvc, Mode: settingsSvc.OrchestratorMode,
+	reportSvc := reportsvc.New(reportsvc.Deps{Store: store, Agents: agents, Artifacts: chatSvc, Verifier: verificationRunner, EvidenceArtifacts: evidenceArtifacts, DataDir: cfg.DataDir, OnCreated: orchestratorEvents.ReportCreated, Serialize: reportCoordinator.Exclusive, RoutineOutputs: sessionSvc, Mode: settingsSvc.OrchestratorMode,
 		Orchestrated: func(ctx context.Context, projectID domain.ProjectID) bool {
 			active := true
 			orchestrators, err := sessionSvc.List(ctx, sessionsvc.ListFilter{ProjectID: projectID, Active: &active, OrchestratorOnly: true})
@@ -1307,7 +1323,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	needsYou.SetConnectorRequests(connectorSvc.OpenProposals)
 	chatSvc.SetOrchestratorUserMessage(joinUserMessageNotes(wakeOutcomes.UserMessage, botMentions.UserMessage, needsYou.UserMessage))
 	workerQuestions := orchestratorevent.NewWorkerQuestions(orchestratorevent.WorkerQuestionDeps{
-		Store: store, NeedsYou: needsYou, Report: reportSvc.FileForSubagent, Notify: notificationWriter.Notify, AskReport: chatSvc.AskReport, Poke: healthLoop.Poke,
+		Store: store, NeedsYou: needsYou, Report: reportSvc.FileForSubagent, Notify: notificationWriter.Notify, Poke: healthLoop.Poke,
 	})
 	notificationWriter.SetQuestionHeld(workerQuestions.Held)
 	healthLoop.AddAnyModeTickHook(workerQuestions)
@@ -2167,9 +2183,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// proxy never gets pinned to a dead port after an ephemeral fallback.
 	// Saved wake ownership is restored even when Connect Mobile is off.
 	// Best-effort: never blocks boot.
-	if err := restoreMobileOnBoot(mobilebridge.Path(cfg.DataDir), bs); err != nil {
-		log.Warn("restore mobile and awake settings on boot failed", "err", err)
-	}
 	go func() {
 		defer sentryobs.RecoverBackground()
 		runRemoteHostAddressPublisher(ctx, bs, cfg.CloudControlPlaneURL, log)
@@ -2201,8 +2214,11 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 
 	var startupReconcileDone <-chan struct{}
 	var usageLimitResumeDone <-chan struct{}
-	runErr := srv.RunWithReady(ctx, func() {
+	runErr := srv.RunWithReady(ctx, hostUpdate.ReadyToServe, func() {
 		steps.done(stepListen)
+		if err := restoreMobileOnBoot(mobilebridge.Path(cfg.DataDir), bs); err != nil {
+			log.Warn("restore mobile and awake settings on boot failed", "err", err)
+		}
 		emitStartupSteps(telemetrySink, daemonReadyEvent, steps, daemonReadyTotal)
 		if updateCopy.HasTrackedCopy() {
 			updateCopyDone = make(chan struct{})
@@ -2983,7 +2999,7 @@ func lockDataDir(ctx context.Context, dataDir string, wait time.Duration, log *s
 	if errors.Is(err, datadirlock.ErrUnsupported) {
 		// Some NFS, SMB and FUSE mounts cannot lock files. Start unguarded, as AO
 		// did before the lock, rather than refuse to run on them.
-		log.Warn("data dir file system cannot lock files; starting without the single-daemon guard", "err", err)
+		log.Warn("data folder does not support file locking; starting without the single-daemon guard, automatic recovery is unavailable", "err", err)
 		return nil, nil
 	}
 	if !errors.Is(err, datadirlock.ErrLocked) {

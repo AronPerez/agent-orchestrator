@@ -25,8 +25,7 @@ func (s *Store) LastPromptedTurnHoldsQueue(ctx context.Context, conversationID s
 }
 
 // MessagesHeldSince lists the messages that were left in the queue by a turn that
-// ended, at or after since, with anything but completion. A usage limit is not
-// such an end: it holds the queue by itself.
+// ended, at or after since, with anything but completion.
 func (s *Store) MessagesHeldSince(ctx context.Context, conversationID string, since time.Time) ([]domain.QueuedTurn, error) {
 	q := s.conversationReader(ctx)
 	ended, err := q.ListPromptedTurnsNotCompletedSince(ctx, gen.ListPromptedTurnsNotCompletedSinceParams{
@@ -37,9 +36,6 @@ func (s *Store) MessagesHeldSince(ctx context.Context, conversationID string, si
 	}
 	var held []domain.QueuedTurn
 	for _, turn := range ended {
-		if turnToDomain(turn).UsageLimit != nil {
-			continue
-		}
 		rows, err := q.ListMessagesQueuedAt(ctx, gen.ListMessagesQueuedAtParams{ConversationID: conversationID, At: turn.CompletedAt.Time})
 		if err != nil {
 			return nil, errors.Errorf("list messages of %s queued behind %s: %w", conversationID, turn.ID, err)

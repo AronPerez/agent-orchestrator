@@ -10408,6 +10408,8 @@ export interface components {
             subscription: components["schemas"]["PRSubscription"];
         };
         CancelReviewResponse: {
+            /** @description True if this request cancelled a pass or started cancelling it. */
+            cancelled?: null | boolean;
             reviewerHandleId: string;
             reviews: components["schemas"]["PRReviewState"][];
         };
@@ -15529,6 +15531,7 @@ export interface components {
             /** @enum {string} */
             triggerSource: "manual" | "agent" | "auto";
             verdict: string;
+            waitingForReviewer?: boolean;
             /** @enum {string} */
             workerNotice?: "" | "pending" | "sent" | "failed";
             /** Format: date-time */

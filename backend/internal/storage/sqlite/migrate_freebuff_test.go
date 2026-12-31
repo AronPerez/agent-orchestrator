@@ -3,8 +3,14 @@
 package sqlite
 
 import (
+	"database/sql"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 )
 
 const freebuffMigrationVersion = 20261224060000000
@@ -53,6 +59,71 @@ func TestFreebuffSchemaRepairAddsMissingHarness(t *testing.T) {
 		if strings.Count(schema, harness) != 1 {
 			t.Fatalf("repair lost or duplicated %s: %s", harness, schema)
 		}
+	}
+}
+
+func TestManagedUpdateCopiesLedgerCurrentDatabase(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires durable database file identity")
+	}
+	for _, repair := range []bool{false, true} {
+		name := "healthy schema"
+		if repair {
+			name = "schema repair"
+		}
+		t.Run(name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			db := openMigratedDatabaseCopyAt(t, dataDir, embeddedHead(t), pragmas)
+			if repair {
+				mustExec(t, db, `PRAGMA writable_schema = ON`)
+				mustExec(t, db, `UPDATE sqlite_master SET sql = replace(sql, '''freebuff'', ', '') WHERE type = 'table' AND name = 'sessions'`)
+				mustExec(t, db, `PRAGMA writable_schema = RESET`)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Release() }()
+			update := &HostUpdateStartup{
+				release: t.TempDir(),
+				record:  hostUpdateRecord{DataDir: dataDir, PreviousPath: "verified-prior-release"},
+				state:   hostUpdateState{PID: os.Getpid()},
+			}
+			store, err := update.OpenStore(dataDir, false, lock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			receipt := &HostUpdateStartup{release: update.release, record: update.record}
+			if err := readHostUpdateFile(receipt.statePath(), &receipt.state); err != nil {
+				t.Fatal(err)
+			}
+			if err := receipt.verifySnapshot(t.Context()); err != nil {
+				t.Fatalf("verify pre-update snapshot: %v", err)
+			}
+			const sessionSchema = `SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'sessions'`
+			for path, want := range map[string]bool{receipt.snapshotPath(): !repair, filepath.Join(dataDir, "ao.db"): true} {
+				uri := url.URL{Path: path}
+				reader, err := sql.Open("sqlite", "file:"+uri.EscapedPath()+"?mode=ro&immutable=1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var schema string
+				err = reader.QueryRow(sessionSchema).Scan(&schema)
+				_ = reader.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Contains(schema, "'freebuff'"); got != want {
+					t.Fatalf("%s: schema has freebuff = %v, want %v", path, got, want)
+				}
+			}
+		})
 	}
 }
 

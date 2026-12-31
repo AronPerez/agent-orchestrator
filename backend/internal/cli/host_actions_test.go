@@ -33,7 +33,7 @@ func configureSavedHost(t *testing.T, handler http.Handler) *httptest.Server {
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/identity":
+		case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/identity" || r.URL.Path == "/api/v1/mobile/status"):
 			_, _ = io.WriteString(w, `{"hostId":"`+testLocalHostID+`","apiVersion":1}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/sessions/"):
 			id := strings.TrimPrefix(r.URL.Path, "/api/v1/sessions/")
@@ -305,12 +305,20 @@ func TestSendSavedHostPinsAndNamesEveryWrite(t *testing.T) {
 				if authored, _ := payload["automationAuthored"].(bool); !authored {
 					t.Fatalf("remote write automationAuthored = %v, want true", payload["automationAuthored"])
 				}
+				wantHost := map[string]any{"hostId": testLocalHostID, "sessionId": "local-source", "projectId": "demo"}
+				if payload["senderName"] != "local-source on laptop" || !reflect.DeepEqual(payload["senderHost"], wantHost) || payload["userAuthored"] != nil {
+					t.Errorf("saved host sender = %v, want session on laptop with %v and no user attribution", payload, wantHost)
+				}
 				if got, want := payload[tc.payloadKey], "[from local-source on "+testLocalHostID+"] "+tc.message; got != want {
 					t.Fatalf("remote message source = %q, want %q", got, want)
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = io.WriteString(w, tc.body)
 			}))
+			t.Setenv("AO_PROJECT_ID", "demo")
+			if err := writeCLILogin(&cliLogin{Hosts: []accountHost{{HostID: testLocalHostID, Label: "laptop"}}}); err != nil {
+				t.Fatal(err)
+			}
 			args := append([]string{"send", "--host", testSavedHostLabel, "--session", "remote-1"}, tc.args...)
 			out, stderr, err := executeCLI(t, Deps{}, args...)
 			if err != nil {

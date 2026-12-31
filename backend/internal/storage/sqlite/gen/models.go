@@ -1058,6 +1058,7 @@ type Review struct {
 	ControllerError        string
 	IsArchived             bool
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 type ReviewRun struct {
@@ -1436,6 +1437,11 @@ type ShellTerminal struct {
 	EndedAt                   sql.NullTime
 	LastAgentHarness          string
 	AgentConversationID       string
+}
+
+type SwarmDeletedSubagentStart struct {
+	ParentSessionID string
+	CreatedAt       time.Time
 }
 
 type SwarmRequest struct {

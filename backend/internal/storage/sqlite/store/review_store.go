@@ -155,6 +155,7 @@ func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Re
 	n, err := s.qw.ClearStoppedReviewerHandle(ctx, gen.ClearStoppedReviewerHandleParams{
 		ID: review.ID, HandleID: review.ReviewerHandleID, LaunchID: review.ReviewerLaunchID,
 		Generation: review.ControllerGeneration, ProviderID: review.ProviderConversationID, StoppedAt: at,
+		IdleStoppedAt: nullTime(at),
 	})
 	return n != 0, err
 }
@@ -218,16 +219,17 @@ func (s *Store) ListRecoverableChatReviews(ctx context.Context) ([]domain.Review
 	return out, nil
 }
 
-// ReviewPassLastActivity returns when a Chat reviewer last wrote a reply,
-// activity or provider event on the turn answering clientMessageID. It is zero
-// when that turn has none, or no current turn answers the message.
-func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMessageID string) (time.Time, error) {
+// ReviewPassProgress returns the last activity time and whether the review turn is queued.
+func (s *Store) ReviewPassProgress(ctx context.Context, reviewID, clientMessageID string) (time.Time, bool, error) {
 	turn, err := s.qr.SelectReviewPassTurn(ctx, gen.SelectReviewPassTurnParams{ReviewID: reviewID, ClientMessageID: clientMessageID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	if err != nil {
-		return time.Time{}, errors.Errorf("find review pass turn: %w", err)
+		return time.Time{}, false, errors.Errorf("find review pass turn: %w", err)
+	}
+	if turn.State == domain.TurnStateQueued {
+		return time.Time{}, true, nil
 	}
 	var latest time.Time
 	// newest keeps the later of latest and one source, which may have no row.
@@ -244,10 +246,10 @@ func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMess
 		return nil
 	}
 	if err := newest(s.qr.SelectReviewPassReplyTime(ctx, gen.SelectReviewPassReplyTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if err := newest(s.qr.SelectReviewPassActivityTime(ctx, gen.SelectReviewPassActivityTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	// Without a provider turn id the filter would match events that name no turn.
 	if turn.ProviderTurnID != "" {
@@ -259,10 +261,10 @@ func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMess
 			at = time.Time{}
 		}
 		if err := newest(at, err); err != nil {
-			return time.Time{}, err
+			return time.Time{}, false, err
 		}
 	}
-	return latest, nil
+	return latest, false, nil
 }
 
 // ClearReviewerHandle removes all persisted terminal handles for a worker
@@ -743,6 +745,7 @@ func reviewFromGetReviewBySessionRow(r gen.GetReviewBySessionRow) domain.Review 
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -765,6 +768,7 @@ func reviewFromGetReviewBySessionAndHarnessRow(r gen.GetReviewBySessionAndHarnes
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -787,6 +791,7 @@ func reviewFromListReviewsBySessionRow(r gen.ListReviewsBySessionRow) domain.Rev
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -809,11 +814,12 @@ func reviewFromReview(r gen.GetReviewByIDRow) domain.Review {
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
 func reviewFromListRecoverableChatReviewsRow(r gen.ListRecoverableChatReviewsRow) domain.Review {
-	return domain.Review{ID: r.ID, SessionID: r.SessionID, ProjectID: r.ProjectID, Harness: r.Harness, PRURL: r.PRURL, ReviewerHandleID: r.ReviewerHandleID, AgentSessionID: r.AgentSessionID, ReviewerActivityState: domain.ActivityState(r.ReviewerActivityState), ReviewerLaunchID: r.ReviewerLaunchID, WorkspaceCheckoutRunID: r.WorkspaceCheckoutRunID, InterfaceMode: domain.ReviewerInterfaceMode(r.InterfaceMode), ProviderConversationID: r.ProviderConversationID, ControllerGeneration: r.ControllerGeneration, ControllerError: r.ControllerError, IsArchived: r.IsArchived, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	return domain.Review{ID: r.ID, SessionID: r.SessionID, ProjectID: r.ProjectID, Harness: r.Harness, PRURL: r.PRURL, ReviewerHandleID: r.ReviewerHandleID, AgentSessionID: r.AgentSessionID, ReviewerActivityState: domain.ActivityState(r.ReviewerActivityState), ReviewerLaunchID: r.ReviewerLaunchID, WorkspaceCheckoutRunID: r.WorkspaceCheckoutRunID, InterfaceMode: domain.ReviewerInterfaceMode(r.InterfaceMode), ProviderConversationID: r.ProviderConversationID, ControllerGeneration: r.ControllerGeneration, ControllerError: r.ControllerError, IsArchived: r.IsArchived, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IdleStoppedAt: nullTimeToTimePtr(r.IdleStoppedAt)}
 }
 
 func reviewRunFromRow(r gen.ReviewRun) domain.ReviewRun {

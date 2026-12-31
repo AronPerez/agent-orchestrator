@@ -39,6 +39,7 @@ function DaemonFailureContent({ status }: { status: DaemonStatus }) {
 	const canRestart =
 		!slowStartup &&
 		status.exitReason !== "schema_newer" &&
+		status.exitReason !== "update_recovery_failed" &&
 		(status.code === "not_ready" ||
 			// The binary can come back (an installer finishing, antivirus restoring it).
 			status.code === "binary_missing" ||
