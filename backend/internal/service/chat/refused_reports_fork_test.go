@@ -456,6 +456,48 @@ func TestAReportTakenButNotSentAtARestartComesByItself(t *testing.T) {
 	}
 }
 
+// A refusal is saved together with the report it gives back, so a restart right
+// after it loses nothing.
+func TestAReportRefusedRightBeforeARestartGoesWithTheNextMessage(t *testing.T) {
+	for carrier, send := range carriers {
+		t.Run(carrier, func(t *testing.T) {
+			ctx := context.Background()
+			q := queueReportsOn(t, chatWithALastingAgent(t))
+			q.report("tests pass")
+			if err := send(q, q.startWakes()); err != nil {
+				t.Fatal(err)
+			}
+			turnID := q.reportTurn("tests pass")
+			conversation, err := q.st.ConversationForSession(ctx, testSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if batch, err := q.st.ClaimQueuedBatch(ctx, conversation.ID, true, 0, q.now()); err != nil || len(batch) != 1 {
+				t.Fatalf("took %d messages, %v", len(batch), err)
+			}
+			if err := q.st.MarkTurnProviderDeliveryAttempted(ctx, turnID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := q.st.FailRefusedBatch(ctx, turnID, "not now", nil, "", []string{turnID}, q.now()); err != nil {
+				t.Fatal(err)
+			}
+
+			before := q.conv
+			h, agent := q.restartKeepingAgent(t)
+			h.conv, q.harness = agent, h
+			if err := q.st.SettleOrphanedTurns(ctx, testSession, "", time.Now().UTC()); err != nil {
+				t.Fatal(err)
+			}
+			q.owes("tests pass", "")
+			q.startWakes()
+			q.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
+			q.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State.Terminal() })
+			q.send("go on")
+			q.comesOnce("tests pass", []string{"provider-turn-11"}, before)
+		})
+	}
+}
+
 func TestIdleRefusalHoldsReportUntilNextMessage(t *testing.T) {
 	for carrier, send := range carriers {
 		t.Run(carrier, func(t *testing.T) {

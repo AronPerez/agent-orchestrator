@@ -123,12 +123,47 @@ func TestStatusReadinessDeadlineReleasesSessionForRetry(t *testing.T) {
 
 func TestStatusReadinessDiscoveryFailureIsUnavailable(t *testing.T) {
 	m, st, _, _ := newManager()
+	m.chat = &recordingLauncher{}
 	st.listAllErr = errors.New("storage unavailable")
 	if err := m.ReconcileBackground(context.Background()); err == nil {
 		t.Fatal("expected discovery failure")
 	}
 	if got := m.SessionStatusReadiness(domain.SessionRecord{ID: "s1"}); got != "unavailable" {
 		t.Fatalf("readiness = %s", got)
+	}
+	if !m.ChatControllerStopped("s1") {
+		t.Fatal("missed a stopped controller after failed discovery")
+	}
+}
+
+func TestChatControllerStoppedOnceNoCheckRuns(t *testing.T) {
+	m, _, _, _ := newManager()
+	rec := domain.SessionRecord{ID: "chat", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityWaitingInput}}
+	launcher := &recordingLauncher{}
+	m.chat = launcher
+	if m.ChatControllerStopped(rec.ID) {
+		t.Fatal("treated as stopped before discovery")
+	}
+	m.beginStatusRecovery(rec.ID)
+	m.finishStatusRecovery(t.Context(), rec, errors.New("no observation"))
+	if !m.ChatControllerStopped(rec.ID) {
+		t.Fatal("missed a stopped controller after failed recovery")
+	}
+	m.beginStatusRecovery(rec.ID)
+	if m.ChatControllerStopped(rec.ID) {
+		t.Fatal("treated as stopped during retry")
+	}
+	m.finishStatusRecovery(t.Context(), rec, nil)
+	if !m.ChatControllerStopped(rec.ID) {
+		t.Fatal("missed stopped controller after successful retry")
+	}
+	launcher.live = true
+	if m.ChatControllerStopped(rec.ID) {
+		t.Fatal("treated live controller as stopped")
+	}
+	m.chat = nil
+	if m.ChatControllerStopped(rec.ID) {
+		t.Fatal("treated absent launcher as stopped")
 	}
 }
 

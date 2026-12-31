@@ -354,11 +354,90 @@ func TestInterruptedChatSessionShowsInterruptedOnTheBoard(t *testing.T) {
 
 type awaitingUserStore struct {
 	*fakeStore
-	awaiting map[domain.SessionID]bool
+	rows      []domain.LiveSubagent
+	awaiting  map[domain.SessionID]bool
+	decisions map[domain.SessionID]bool
+	err       error // of the decisions
 }
 
 func (f awaitingUserStore) ListSessionsAwaitingUser(context.Context, []domain.SessionID) (map[domain.SessionID]bool, error) {
 	return f.awaiting, nil
+}
+
+func (f awaitingUserStore) ListSessionsAwaitingDecision(context.Context, []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return f.decisions, f.err
+}
+
+func (f awaitingUserStore) ListLiveSubagents(context.Context) ([]domain.LiveSubagent, error) {
+	return f.rows, nil
+}
+
+type stoppedChildCommander struct{ *fakeCommander }
+
+func (stoppedChildCommander) ChatControllerStopped(id domain.SessionID) bool { return id == "child" }
+
+func TestStoppedChatQuestionDoesNotAskThroughItsParent(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["parent"] = domain.SessionRecord{ID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityIdle}}
+	st.sessions["child"] = domain.SessionRecord{ID: "child", Kind: domain.KindSubagent, ParentSessionID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityWaitingInput}}
+	rows := []domain.LiveSubagent{
+		{ID: "child", ParentSessionID: "parent", Activity: domain.ActivityWaitingInput},
+		{ID: "other", ParentSessionID: "parent", Activity: domain.ActivityIdle},
+	}
+	asks := map[domain.SessionID]bool{"child": true}
+	svc := NewWithDeps(Deps{
+		Store:   awaitingUserStore{fakeStore: st, awaiting: asks, rows: rows},
+		Manager: stoppedChildCommander{&fakeCommander{}},
+	})
+	check := func(id domain.SessionID, want domain.SessionStatus) {
+		t.Helper()
+		got, err := svc.Get(t.Context(), id)
+		if err != nil || got.Status != want {
+			t.Fatalf("%s = %s, %v, want %s", id, got.Status, err, want)
+		}
+	}
+	check("child", domain.StatusIdle)
+	check("parent", domain.StatusIdle)
+	rows[1].Activity = domain.ActivityActive
+	check("parent", domain.StatusWorking)
+	asks["other"] = true
+	check("parent", domain.StatusNeedsInput)
+	delete(asks, "child")
+	check("child", domain.StatusNeedsInput)
+}
+
+// The ledger takes the answer to a decision card, so a sleeping or stopped agent
+// changes nothing. A failed lookup keeps the mark too.
+func TestStoppedChatDecisionStillAsksThroughItsParent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decisions map[domain.SessionID]bool
+		err       error
+		want      domain.SessionStatus
+	}{
+		"decision card": {decisions: map[domain.SessionID]bool{"child": true}, want: domain.StatusNeedsInput},
+		"unknown":       {err: errors.New("disk"), want: domain.StatusNeedsInput},
+		"other request": {want: domain.StatusIdle},
+	} {
+		for _, recorded := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityWaitingInput} {
+			t.Run(name+", "+string(recorded), func(t *testing.T) {
+				st := newFakeStore()
+				st.sessions["parent"] = domain.SessionRecord{ID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityIdle}}
+				st.sessions["child"] = domain.SessionRecord{ID: "child", Kind: domain.KindSubagent, ParentSessionID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: recorded}}
+				svc := NewWithDeps(Deps{
+					Store: awaitingUserStore{
+						fakeStore: st, awaiting: map[domain.SessionID]bool{"child": true}, decisions: tc.decisions, err: tc.err,
+						rows: []domain.LiveSubagent{{ID: "child", ParentSessionID: "parent", Activity: recorded}},
+					},
+					Manager: stoppedChildCommander{&fakeCommander{}},
+				})
+				for _, id := range []domain.SessionID{"child", "parent"} {
+					if got, err := svc.Get(t.Context(), id); err != nil || got.Status != tc.want {
+						t.Errorf("%s = %s, %v, want %s", id, got.Status, err, tc.want)
+					}
+				}
+			})
+		}
+	}
 }
 
 func TestAnOpenQuestionReadsAsNeedsInputWhileTheAgentWorks(t *testing.T) {
