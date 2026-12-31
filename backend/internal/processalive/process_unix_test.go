@@ -3,7 +3,9 @@
 package processalive
 
 import (
+	"os"
 	"os/exec"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -14,6 +16,9 @@ func TestAliveReportsZombieAsDead(t *testing.T) {
 		t.Fatalf("start child: %v", err)
 	}
 	defer func() { _ = cmd.Wait() }()
+	if runtime.GOOS == "linux" {
+		t.Setenv("PATH", "") // small containers have no ps
+	}
 
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -26,6 +31,21 @@ func TestAliveReportsZombieAsDead(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("child did not become a zombie before timeout")
+}
+
+func TestAliveIgnoresAStateInTheProgramName(t *testing.T) {
+	const comm = "/proc/self/comm"
+	name, err := os.ReadFile(comm)
+	if err != nil {
+		t.Skip("only Linux has the program name next to the state")
+	}
+	if err := os.WriteFile(comm, []byte("a) Z (b"), 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.WriteFile(comm, name, 0) })
+	if !Alive(os.Getpid()) {
+		t.Fatal("Alive returned false for a running process")
+	}
 }
 
 func TestExitedOnlyOnceTheProcessIsReaped(t *testing.T) {

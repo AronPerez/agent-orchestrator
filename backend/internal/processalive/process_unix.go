@@ -7,6 +7,7 @@ package processalive
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strconv"
 	"syscall"
 
@@ -29,6 +30,11 @@ func Alive(pid int) bool {
 }
 
 func isZombie(pid int) bool {
+	// Linux has the state in /proc, and small containers have no ps. The command
+	// name before it may hold any character, so look after its closing parenthesis.
+	if stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+		return bytes.HasPrefix(stat[bytes.LastIndexByte(stat, ')')+1:], []byte(" Z"))
+	}
 	out, err := aoprocess.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return false
