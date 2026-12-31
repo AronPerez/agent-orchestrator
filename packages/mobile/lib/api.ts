@@ -83,6 +83,8 @@ export type DashboardSession = {
 	parentSessionId?: string;
 	/** The manager a person chose for it, on its own computer. Absent: it reports to the session that spawned it. */
 	managerSessionId?: string;
+	/** The chat's latest message, the person's or the agent's. */
+	latestMessage?: string;
 	/** Opaque daemon runtime handle used only for terminal mux operations. */
 	terminalHandleId?: string;
 	status: string | null;
@@ -458,6 +460,8 @@ function mapSession(s: WireSession): DashboardSession {
 		parentHostId: s.parentHostId,
 		parentSessionId: s.parentSessionId,
 		managerSessionId: s.managerSessionId,
+		...(s.parentSessionId ? { parentSessionId: s.parentSessionId } : {}),
+		...(s.latestMessage?.trim() ? { latestMessage: s.latestMessage.trim() } : {}),
 		terminalHandleId: s.terminalHandleId,
 		status: s.status ?? null,
 		kanbanColumn: isKanbanColumn(s.kanbanColumn) ? s.kanbanColumn : null,

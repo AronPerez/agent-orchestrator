@@ -133,6 +133,11 @@ func New(version, dataDir string, app AppControl) *Updater {
 	return u
 }
 
+// Off reports the version and offers no update.
+func Off(version string) *Updater {
+	return &Updater{version: version}
+}
+
 func installRoot(exe string) string {
 	daemonDir := filepath.Dir(exe)
 	resources := filepath.Dir(daemonDir)
