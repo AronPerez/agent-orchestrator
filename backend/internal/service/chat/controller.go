@@ -96,6 +96,7 @@ type Store interface {
 	MarkTurnProviderDeliveryAttempted(ctx context.Context, turnID string) error
 	MarkTurnProviderDeliveryAccepted(ctx context.Context, turnID string) error
 	MarkTurnProviderDeliveryAcceptedByProviderID(ctx context.Context, conversationID, providerTurnID string) error
+	RecordFirstPromptLoss(ctx context.Context, conversationID, providerTurnID string) error
 	BindTurnToProvider(ctx context.Context, turnID, providerTurnID string, now time.Time) error
 	SettleTurn(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, now time.Time) error
 	SettleTurnWithFailureCode(ctx context.Context, conversationID, providerTurnID string, state domain.TurnState, errMessage string, failureCode domain.ConversationFailureCode, usageLimitResetsAt time.Time, now time.Time) error
@@ -155,6 +156,7 @@ type Store interface {
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
+	ReportsLeftWithTurn(ctx context.Context, turnID string) ([]domain.ReportRecord, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
 	QueuedEditDelivery(ctx context.Context, conversationID, clientMessageID string) (string, bool, error)
@@ -5298,6 +5300,11 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 		if err := c.store.SettleTurnWithFailureCode(
 			ctx, c.conversation.ID, event.ProviderTurnID, state, message, failureCode, event.UsageLimitResetsAt, now); err != nil {
 			return err
+		}
+		if event.FirstPromptNotReceived && state == domain.TurnStateFailed {
+			if err := c.store.RecordFirstPromptLoss(ctx, c.conversation.ID, event.ProviderTurnID); err != nil {
+				return err
+			}
 		}
 		if holds, ok := c.store.(queueHoldStore); ok && (state == domain.TurnStateCompleted || errors.Is(event.Err, ports.ErrChatPromptStalled)) &&
 			(event.ProviderConversationID == "" || event.ProviderConversationID == c.conv.ProviderConversationID()) {

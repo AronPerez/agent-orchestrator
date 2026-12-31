@@ -77,6 +77,7 @@ type sessionRenameRequest struct {
 }
 
 type sessionDTO struct {
+	Link          string          `json:"link,omitempty"`
 	ID            string          `json:"id"`
 	ProjectID     string          `json:"projectId"`
 	URL           string          `json:"url,omitempty"`
@@ -271,6 +272,7 @@ type claimPRResponse struct {
 }
 
 type sessionListEntry struct {
+	Link            string          `json:"link,omitempty"`
 	HostID          string          `json:"hostId,omitempty"`
 	HostLabel       string          `json:"hostLabel,omitempty"`
 	ParentHostID    string          `json:"parentHostId,omitempty"`
@@ -1363,6 +1365,7 @@ func (c *commandContext) getSession(ctx context.Context, cmd *cobra.Command, id 
 	if err != nil {
 		return err
 	}
+	sess.Link = c.sessionLink(sess)
 	if !req.enabled {
 		if opts.json {
 			return writeJSON(cmd.OutOrStdout(), sessionDetailsResponse{Session: sess, LatestReport: c.latestReport(ctx, sess)})
@@ -1809,6 +1812,25 @@ func (c *commandContext) fetchScopedSession(ctx context.Context, id, project str
 	return res.Session, nil
 }
 
+// sessionLink is the in-app link to a session this command read. With --host it names that machine by ID, or Cloud, and is
+// empty when the daemon resolved the machine and its ID is not known here.
+func (c *commandContext) sessionLink(sess sessionDTO) string {
+	project := cmp.Or(sess.ProjectID, string(domain.StandaloneLinkProject))
+	link := "ao://sessions/" + url.PathEscape(project) + "/" + url.PathEscape(sess.ID)
+	c.hostMu.Lock()
+	hostID := c.hostID
+	c.hostMu.Unlock()
+	switch {
+	case c.onCloud():
+		return link + "?host=cloud"
+	case c.host == "":
+		return link
+	case hostID == "":
+		return ""
+	}
+	return link + "?host=" + url.QueryEscape(hostID)
+}
+
 func filterAndSortSessions(sessions []sessionDTO, includeOrchestrators bool) []sessionDTO {
 	out := make([]sessionDTO, 0, len(sessions))
 	for _, sess := range sessions {
@@ -2141,6 +2163,7 @@ func writeSessionDetails(cmd *cobra.Command, sess sessionDTO, report *sessionRep
 		{"id", sess.ID},
 		{"project", sess.ProjectID},
 		{"name", sess.DisplayName},
+		{"link", sess.Link},
 		{"role", sessionRole(sess)},
 		{"status", sess.Status},
 		{"runtime", sessionRuntimeField(sess)},

@@ -43,6 +43,8 @@ func (m *Manager) stopAgentsForQuit(ctx context.Context, keep func(domain.Sessio
 				defer release()
 			}
 			reviewErr := m.teardownReviewerTerminal(ctx, rec.ID)
+			// A killed chat keeps its markers: this may be the computer restart it waits for.
+			waits := rec.Activity.State == domain.ActivityExited && m.needsComputerRestart(rec.ID)
 			// Markers first, so a crash during the stop still brings the
 			// session back. A failed record only costs the automatic resume,
 			// never the quit. An orchestrator running at the quit is started
@@ -51,7 +53,7 @@ func (m *Manager) stopAgentsForQuit(ctx context.Context, keep func(domain.Sessio
 				if err := m.noteStartAfterRestart(rec.ID); err != nil && m.logger != nil {
 					m.logger.Warn("record an orchestrator to start after restart", "sessionID", rec.ID, "error", err)
 				}
-			} else {
+			} else if !waits {
 				m.clearStartAfterRestart(rec.ID)
 			}
 			// A session not mid-turn now drops a marker an earlier quit left.
@@ -59,7 +61,7 @@ func (m *Manager) stopAgentsForQuit(ctx context.Context, keep func(domain.Sessio
 				if err := m.noteResumeAfterQuit(rec.ID); err != nil && m.logger != nil {
 					m.logger.Warn("record a session to resume after quit", "sessionID", rec.ID, "error", err)
 				}
-			} else {
+			} else if !waits {
 				m.clearResumeAfterQuit(rec.ID)
 			}
 			var stopErr error

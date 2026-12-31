@@ -495,11 +495,7 @@ func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRe
 	}
 	note := domain.BotRepliesLead
 	for _, reply := range replies {
-		name := reply.TargetName
-		if reply.State == domain.BotMentionFailed {
-			name += " (did not answer)"
-		}
-		note += "\n\n" + name + ": " + clip(reply.Reply, maxReplyInPrompt)
+		note += replyInNote(reply)
 	}
 	return note, func(turnID string) {
 		if turnID == "" {
@@ -509,6 +505,39 @@ func (s *Service) UserMessage(ctx context.Context, orchestrator domain.SessionRe
 			if err := s.store.MarkBotReplyShared(context.WithoutCancel(ctx), reply, turnID); err != nil {
 				s.log.Warn("bot mentions: mark reply shared", "projectID", orchestrator.ProjectID, "error", err)
 			}
+		}
+	}
+}
+
+func replyInNote(reply domain.BotMention) string {
+	name := reply.TargetName
+	if reply.State == domain.BotMentionFailed {
+		name += " (did not answer)"
+	}
+	return "\n\n" + name + ": " + clip(reply.Reply, maxReplyInPrompt)
+}
+
+// EditedMessage hears that the user edited a message and it went out again as turnID,
+// with the notes in hidden. Replies in it that are owed count as given.
+func (s *Service) EditedMessage(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+	if !strings.Contains(hidden, domain.BotRepliesLead) {
+		return
+	}
+	replies, err := s.store.UnsharedBotReplies(ctx, orchestrator.ProjectID)
+	if err != nil {
+		s.log.Warn("bot mentions: list replies", "projectID", orchestrator.ProjectID, "error", err)
+	}
+	given := map[string]int{}
+	for _, reply := range replies {
+		// To its end, or it could be the start of a longer reply.
+		line := replyInNote(reply)[1:] + "\n"
+		// The oldest of equal replies is the one that went along.
+		if given[line] == strings.Count(hidden, line) {
+			continue
+		}
+		given[line]++
+		if err := s.store.MarkBotReplyShared(ctx, reply, turnID); err != nil {
+			s.log.Warn("bot mentions: mark reply shared", "projectID", orchestrator.ProjectID, "error", err)
 		}
 	}
 }

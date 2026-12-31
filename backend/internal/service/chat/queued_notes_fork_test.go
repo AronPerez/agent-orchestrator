@@ -74,6 +74,10 @@ func (n *queuedNotes) hearUser() {
 // addNotes has the chat service send the notes along with the person's messages.
 func (n *queuedNotes) addNotes() {
 	bots := botmention.New(botmention.Deps{Store: n.st, Chat: n.svc, Mode: func(context.Context) domain.OrchestratorMode { return domain.OrchestratorModeV2 }})
+	n.svc.SetOrchestratorEditedMessage(func(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+		n.outcomes.EditedMessage(ctx, orchestrator, turnID, hidden)
+		bots.EditedMessage(ctx, orchestrator, turnID, hidden)
+	})
 	n.svc.SetOrchestratorUserMessage(func(ctx context.Context, orchestrator domain.SessionRecord) (string, func(string)) {
 		repos, reposTold := n.outcomes.UserMessage(ctx, orchestrator)
 		replies, repliesTold := bots.UserMessage(ctx, orchestrator)
