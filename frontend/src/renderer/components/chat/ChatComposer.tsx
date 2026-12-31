@@ -2172,7 +2172,7 @@ export const ChatComposer = memo(function ChatComposer({
 	// (the focus handle).
 	const takesFocus = useContext(ComposerTakesFocusContext);
 	const autoFocusEditor = useCallback(() => {
-		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm], [data-slot='command-dialog-content']")) return;
+		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm], [data-slot='command-dialog-content'], [data-session-inline-editor]")) return;
 		focusEditor();
 	}, [focusEditor, takesFocus]);
 
