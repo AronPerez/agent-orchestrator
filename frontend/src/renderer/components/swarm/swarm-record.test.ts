@@ -362,7 +362,7 @@ describe("waiting chat questions", () => {
 		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
 			pendingSwarmQuestions(
 				swarm({ turnId }),
-				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, messages: [], hasMoreBefore } as never]]),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt, detail: { askedInTurnId: goal.id } })], turns: started, messages: [], hasMoreBefore } as never]]),
 			).length;
 		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
 		// The goal's question, and the next goal starts within the second.
