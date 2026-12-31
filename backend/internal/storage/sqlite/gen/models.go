@@ -1058,6 +1058,7 @@ type Review struct {
 	ControllerError        string
 	IsArchived             bool
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 type ReviewRun struct {

@@ -757,8 +757,9 @@ func TestTriggerFocusReachesChatReviewerForOnePROnly(t *testing.T) {
 	worker := liveWorker()
 	seedReviewWorker(t, store, worker)
 	var started ReviewerChatStart
+	var prompt string
 	launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, &fakeRuntime{}, t.TempDir(),
-		WithReviewerChat(sqliteReviewChatController{store: store, started: &started}))
+		WithReviewerChat(sqliteReviewChatController{store: store, started: &started, prompt: &prompt}))
 	eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, twoRepoPRs(), fakeProjects{}, launcher)
 
 	res, err := eng.TriggerWithOptions(ctx, worker.ID, TriggerOptions{
@@ -778,7 +779,7 @@ func TestTriggerFocusReachesChatReviewerForOnePROnly(t *testing.T) {
 	if started.Model != "gpt-6.3-astra" || started.Effort != "high" {
 		t.Fatalf("native run model = %q, effort = %q", started.Model, started.Effort)
 	}
-	path := strings.TrimSuffix(strings.TrimPrefix(started.Prompt, reviewerTaskMessagePrefix), "`.")
+	path := strings.TrimSuffix(strings.TrimPrefix(prompt, reviewerTaskMessagePrefix), "`.")
 	task, err := os.ReadFile(filepath.FromSlash(path))
 	if err != nil {
 		t.Fatalf("read the task the reviewer was given: %v", err)
