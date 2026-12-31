@@ -430,7 +430,13 @@ func (s *HostUpdateStartup) beforeOpeningWriter() error {
 	return s.saveState()
 }
 
-func migrationLedgerDigest(ctx context.Context, db *sql.DB) (string, error) {
+// ledgerQuerier is a *sql.DB, or the *sql.Conn a caller already holds.
+type ledgerQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func migrationLedgerDigest(ctx context.Context, db ledgerQuerier) (string, error) {
 	var exists bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'goose_db_version')`).Scan(&exists); err != nil {
 		return "", err

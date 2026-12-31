@@ -21,6 +21,9 @@ import (
 
 const updateCopyStageLockName = ".ao-update-copy.lock"
 
+// cloneDatabaseFile is replaced in tests.
+var cloneDatabaseFile = platformCloneDatabaseFile
+
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
 }
@@ -227,6 +230,12 @@ func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCo
 }
 
 func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
+	return copyDatabaseFrom(ctx, db, target, recoverLegacyStage, "")
+}
+
+// copyDatabaseFrom is copyDatabase with an optional clone source: liveDataDir is the
+// data dir whose ao.db db is connected to, or "" to always use the backup API.
+func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool, liveDataDir string) (string, error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return target, err
@@ -277,7 +286,38 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 		return target, err
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.Raw(func(raw any) error {
+	if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
+		slog.Info("database clone not used; copying instead", "reason", err)
+		if err := recreateUpdateCopyStage(partial); err != nil {
+			return target, err
+		}
+		if err := backupDatabase(conn, partial); err != nil {
+			return target, err
+		}
+		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Finished: true})
+	} else {
+		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "clone", Finished: true})
+	}
+	file, err = os.OpenFile(partial, os.O_RDWR, 0)
+	if err != nil {
+		return target, err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return target, err
+	}
+	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err != nil {
+		return target, err
+	}
+	err = syncUpdateCopyDirectory(dir)
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		return target, nil
+	}
+	return target, err
+}
+
+func backupDatabase(conn *sql.Conn, partial string) error {
+	return conn.Raw(func(raw any) error {
 		if wrapped, ok := raw.(*timestampConn); ok {
 			raw = wrapped.sqliteConn
 		}
@@ -297,25 +337,89 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 			return err
 		}
 		return backup.Finish()
-	}); err != nil {
-		return target, err
+	})
+}
+
+// cloneLiveDatabase replaces partial with a file system clone of liveDataDir's
+// ao.db. A clone holds only the main file, so any error, including doubt about
+// rows outside that file, means the caller must copy through SQLite instead.
+func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial string) error {
+	if liveDataDir == "" {
+		return errors.New("no live data directory")
 	}
-	file, err = os.OpenFile(partial, os.O_RDWR, 0)
+	// A checkpoint that fails or is blocked leaves rows in the WAL, which
+	// quietLiveDatabase refuses. An already empty WAL needs no checkpoint.
+	_, checkpointErr := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	before, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
-		return target, err
+		return errors.Join(err, checkpointErr)
 	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
-		return target, err
+	if err := os.Remove(partial); err != nil {
+		return err
 	}
-	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err := cloneDatabaseFile(filepath.Join(liveDataDir, "ao.db"), partial); err != nil {
+		return err
+	}
+	after, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
-		return target, err
+		return err
 	}
-	err = syncUpdateCopyDirectory(dir)
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-		return target, nil
+	if !after.sameFile(before) || after.Size != before.Size || after.Modified != before.Modified {
+		return errors.New("database changed while cloning it")
 	}
-	return target, err
+	if err := os.Chmod(partial, 0o600); err != nil {
+		return err
+	}
+	info, err := os.Lstat(partial)
+	if err != nil {
+		return err
+	}
+	var bytes int64
+	if err := conn.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
+		return err
+	}
+	if info.Size() != bytes {
+		return errors.New("cloned database size does not match its source")
+	}
+	want, err := migrationLedgerDigest(ctx, conn)
+	if err != nil {
+		return err
+	}
+	got, err := snapshotLedger(ctx, partial)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return errors.New("cloned database migration ledger does not match its source")
+	}
+	return nil
+}
+
+// quietLiveDatabase identifies dataDir's ao.db when no committed or in-flight
+// rows live outside it.
+func quietLiveDatabase(dataDir string) (updateCopyFile, error) {
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil {
+		return updateCopyFile{}, err
+	}
+	if _, ok := files["-journal"]; ok {
+		return updateCopyFile{}, errors.New("database has a rollback journal")
+	}
+	if files["-wal"].Size != 0 {
+		return updateCopyFile{}, errors.New("database has rows in its write-ahead log")
+	}
+	return files[""], nil
+}
+
+func recreateUpdateCopyStage(partial string) error {
+	if err := removeUpdateCopyStage(partial); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func removeUpdateCopyStage(path string) error {
