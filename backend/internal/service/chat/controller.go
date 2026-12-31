@@ -389,7 +389,8 @@ type Controller struct {
 	// pendingTurnID by the round trip between turn/start returning and the
 	// turn-started notification arriving. Interrupt needs the distinction: a
 	// provider refuses to cancel a turn it has not acknowledged yet.
-	ackedTurnID string
+	ackedTurnID  string
+	observedRoot string
 	// artifactsShown holds the artifact paths the thread already shows in
 	// provider turn artifactsShownTurn: pages reported there, and renders
 	// kept as artifacts. A new turn replaces the set.
@@ -793,6 +794,7 @@ func (c *Controller) restoreLiveTurnOwnership(turns []domain.ConversationTurn) s
 	}
 	c.pendingTurnID = latest.ProviderTurnID
 	c.ackedTurnID = latest.ProviderTurnID
+	c.observedRoot = ""
 	c.state = ports.ChatControllerBusy
 	return latest.ProviderTurnID
 }
@@ -2975,6 +2977,7 @@ func (c *Controller) dispatch(
 	// Dispatched, not yet acknowledged: turn/start returning is AO's fact, and the
 	// provider's own turn-started notification is the one an interrupt needs.
 	c.ackedTurnID = ""
+	c.observedRoot = ""
 	c.mu.Unlock()
 
 	// ACP's session/prompt request stays open until the turn finishes, so an ACP
@@ -4497,6 +4500,7 @@ func (c *Controller) reconcileDurableTurnsLocked(
 	}
 	if c.ackedTurnID == targetProviderTurnID {
 		c.ackedTurnID = ""
+		c.observedRoot = ""
 	}
 	if c.pendingTurnID == "" {
 		c.state = ports.ChatControllerReady
@@ -5149,6 +5153,7 @@ func (c *Controller) applyCommittedTurnLifecycle(event ports.ChatEvent) bool {
 		c.pendingTurnID = event.ProviderTurnID
 		c.compactionPending = false
 		c.ackedTurnID = event.ProviderTurnID
+		c.observedRoot = event.ProviderTurnID
 		c.state = ports.ChatControllerBusy
 		return true
 	case ports.ChatEventTurnCompleted:
@@ -5167,6 +5172,7 @@ func (c *Controller) applyCommittedTurnLifecycle(event ports.ChatEvent) bool {
 		c.activeTurnEffort = ""
 		if c.ackedTurnID == event.ProviderTurnID {
 			c.ackedTurnID = ""
+			c.observedRoot = ""
 		}
 		c.state = ports.ChatControllerReady
 		c.signalSwitchContinueDoneLocked()
@@ -5621,7 +5627,7 @@ func (c *Controller) apply(ctx context.Context, event ports.ChatEvent) error {
 				Kind:           domain.ActivityKindUserInput,
 				Status:         domain.ActivityStatusPending,
 				Summary:        firstNonEmpty(event.Input.Message, "The agent needs more information"),
-				Detail:         inputDetail(event.Input),
+				Detail:         inputDetail(event.Input, c.askingTurn(ctx)),
 				RequestID:      event.RequestID,
 				ProviderItemID: event.ProviderItemID,
 			}, now)
@@ -6724,13 +6730,17 @@ func commandDetailCreatedPRs(detail []byte) []string {
 	return domain.CreatedPRURLs(d.Command, d.Output)
 }
 
-func inputDetail(input *ports.ChatInputRequest) json.RawMessage {
-	detail, _ := json.Marshal(map[string]any{
+func inputDetail(input *ports.ChatInputRequest, askedInTurnID string) json.RawMessage {
+	fields := map[string]any{
 		"inputMode":     input.Mode,
 		"message":       input.Message,
 		"schema":        input.Schema,
 		"url":           input.URL,
 		"elicitationId": input.ElicitationID,
-	})
+	}
+	if askedInTurnID != "" {
+		fields["askedInTurnId"] = askedInTurnID
+	}
+	detail, _ := json.Marshal(fields)
 	return detail
 }
