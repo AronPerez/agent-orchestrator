@@ -290,6 +290,9 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 		// conversation: without one the agent would start over from its first
 		// prompt, which nobody asked for, so that session is left to a person.
 		if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
+			if restartHistoryMismatch(ctx, err) {
+				return m.stopRestartForHistoryMismatch(ctx, id, err)
+			}
 			if errors.Is(err, ports.ErrNativeHistoryUnavailable) || errors.Is(err, ErrNotResumable) || errors.Is(err, ports.ErrChatUsageLimited) {
 				m.logResume("skipped: interrupted turn not resumed", "sessionID", id, "reason", err)
 				m.clearResumeAfterQuit(id)
@@ -320,6 +323,35 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 		// Not reported since the launch: look again on the next sweep.
 		return nil
 	}
+}
+
+func restartHistoryMismatch(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ports.ErrChatRecoveryInconclusive) &&
+		!errors.Is(err, ports.ErrChatHistoryLoadFailed) && len(ports.ChatHistoryMismatchDimensions(err)) > 0
+}
+
+func (m *Manager) stopRestartForHistoryMismatch(ctx context.Context, id domain.SessionID, cause error) error {
+	if err := m.cancelRestart(id); err != nil {
+		return errors.Join(cause, err)
+	}
+	m.logResume("automatic resume stopped: conversation history mismatch", "sessionID", id, "reason", cause)
+	store, ok := m.store.(interface {
+		conversationSettingsStore
+		UpsertActivity(context.Context, string, string, domain.ConversationActivity, time.Time) error
+	})
+	if !ok {
+		return cause
+	}
+	conversation, readErr := store.ConversationForSession(ctx, id)
+	if readErr != nil {
+		return errors.Join(cause, readErr)
+	}
+	key := m.newLaunchID()
+	return errors.Join(cause, store.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+		ID: key, ProviderItemID: "restart-failed:" + key,
+		Kind: domain.ActivityKindError, Status: domain.ActivityStatusFailed,
+		Summary: "Orchestrator stopped trying to resume this chat because the agent’s history didn’t match the saved conversation. Your saved messages are still here.",
+	}, m.clock()))
 }
 
 // startOrchestratorsAfterRestart starts each orchestrator the daemon's last
@@ -392,6 +424,9 @@ func (m *Manager) startOrchestratorAfterRestart(ctx context.Context, id domain.S
 		return nil
 	}
 	if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
+		if restartHistoryMismatch(ctx, err) {
+			return m.stopRestartForHistoryMismatch(ctx, id, err)
+		}
 		if errors.Is(err, ports.ErrNativeHistoryUnavailable) || errors.Is(err, ErrNotResumable) || errors.Is(err, ports.ErrChatUsageLimited) {
 			m.logResume("skipped: orchestrator not started", "sessionID", id, "reason", err)
 			m.clearStartAfterRestart(id)
