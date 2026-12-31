@@ -154,6 +154,7 @@ type Store interface {
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
+	SettleMovedReports(ctx context.Context, from, to string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error

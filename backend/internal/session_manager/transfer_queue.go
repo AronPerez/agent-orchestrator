@@ -24,6 +24,20 @@ type ChatMover interface {
 	NoteUnsentForMove(ctx context.Context, id domain.SessionID, key string, message domain.SessionTransferMessage) error
 }
 
+// MovedReportSettler ends a move's hold on the worker reports in the queued message
+// that was turnID.
+type MovedReportSettler interface {
+	SettleMovedReports(ctx context.Context, id domain.SessionID, turnID, clientMessageID string, sent bool) error
+}
+
+func (m *Manager) settleMovedReports(ctx context.Context, id domain.SessionID, message domain.SessionTransferMessage, key string, sent bool) error {
+	chat, ok := m.chat.(MovedReportSettler)
+	if !ok || message.SourceTurnID == "" {
+		return nil
+	}
+	return chat.SettleMovedReports(ctx, id, message.SourceTurnID, key, sent)
+}
+
 // MidTurnForMove reports work a move would cut off: a turn in progress, one
 // waiting for the user's answer, or a queued message about to start one.
 func (m *Manager) MidTurnForMove(ctx context.Context, id domain.SessionID) (bool, error) {
@@ -60,6 +74,7 @@ type movedQueue struct {
 	Key                   string
 	Messages              []domain.SessionTransferMessage
 	SourceDeliveryContent []string `json:",omitempty"`
+	SourceTurns           []string `json:",omitempty"`
 }
 
 func (m *Manager) movedQueuePath(id domain.SessionID) (string, error) {
@@ -92,6 +107,10 @@ func (m *Manager) readMovedQueue(id domain.SessionID) (movedQueue, error) {
 	}
 	for i, content := range queue.SourceDeliveryContent {
 		queue.Messages[i].SourceDeliveryContentJSON = content
+		// A file of an earlier version has none: its reports were never held.
+		if i < len(queue.SourceTurns) {
+			queue.Messages[i].SourceTurnID = queue.SourceTurns[i]
+		}
 	}
 	return queue, err
 }
@@ -111,7 +130,9 @@ func (m *Manager) writeMovedQueue(id domain.SessionID, queue movedQueue) error {
 		return err
 	}
 	queue.SourceDeliveryContent = make([]string, len(queue.Messages))
+	queue.SourceTurns = make([]string, len(queue.Messages))
 	for i, message := range queue.Messages {
+		queue.SourceTurns[i] = message.SourceTurnID
 		queue.SourceDeliveryContent[i] = message.SourceDeliveryContentJSON
 	}
 	return writeFileAtomic(path, queue)
@@ -139,6 +160,9 @@ func (m *Manager) holdChatForMove(ctx context.Context, rec domain.SessionRecord,
 			if returned, err := chat.HasChatMessage(ctx, rec.ID, queue.returnKey()); err != nil {
 				return err
 			} else if returned {
+				if err := m.settleMovedReports(ctx, rec.ID, queue.Messages[0], queue.returnKey(), true); err != nil {
+					return err
+				}
 				queue.Messages = queue.Messages[1:]
 			}
 		}
@@ -237,6 +261,10 @@ func (m *Manager) returnMovedQueueOnce(ctx context.Context, id domain.SessionID)
 			err = m.send(ctx, id, message.Text, queue.returnKey(), options)
 		default:
 			err = m.typeMovedMessage(ctx, id, queue)
+		}
+		if err == nil {
+			// One that may have been typed is not sent again, so its reports stay given.
+			err = m.settleMovedReports(ctx, id, message, queue.returnKey(), message.Sendable() || message.Unsure)
 		}
 		if err != nil {
 			return err

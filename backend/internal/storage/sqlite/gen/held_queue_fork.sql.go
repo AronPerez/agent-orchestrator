@@ -96,6 +96,29 @@ func (q *Queries) HoldReportBatch(ctx context.Context, arg HoldReportBatchParams
 	return result.RowsAffected()
 }
 
+const holdReportsOfMovedTurn = `-- name: HoldReportsOfMovedTurn :exec
+UPDATE reports
+SET delivery_state = 'claimed', acknowledged_at = NULL, maybe_sent = 0,
+    claim_token = 'moved:' || (SELECT turn.handled_by_session_id FROM conversation_turns AS turn WHERE turn.id = ?1),
+    claimed_at = ?2,
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
+`
+
+type HoldReportsOfMovedTurnParams struct {
+	TurnID    string
+	ClaimedAt sql.NullTime
+}
+
+// A move took this message out of the queue with its reports in the text. They
+// stay claimed, still naming it, so that nothing sends them while it is away and
+// the next start puts them back (RequeueClaimedReports).
+func (q *Queries) HoldReportsOfMovedTurn(ctx context.Context, arg HoldReportsOfMovedTurnParams) error {
+	_, err := q.db.ExecContext(ctx, holdReportsOfMovedTurn, arg.TurnID, arg.ClaimedAt)
+	return err
+}
+
 const holdStoppedReports = `-- name: HoldStoppedReports :exec
 UPDATE reports
 SET filter_decision = 'ride_along',
@@ -332,6 +355,22 @@ func (q *Queries) MarkStoppedReportBatchSent(ctx context.Context, arg MarkStoppe
 		arg.StoppedPrefix,
 	)
 	return err
+}
+
+const releaseReportsOfEndedMove = `-- name: ReleaseReportsOfEndedMove :execrows
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL
+WHERE delivery_state = 'claimed' AND claim_token = 'moved:' || (
+    SELECT ended.id FROM sessions AS ended WHERE ended.id = ?1 AND ended.is_terminated = 1)
+`
+
+// The message will not come back to a session that ended.
+func (q *Queries) ReleaseReportsOfEndedMove(ctx context.Context, sessionID domain.SessionID) (int64, error) {
+	result, err := q.db.ExecContext(ctx, releaseReportsOfEndedMove, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const requeueReportsOfStoppedTurn = `-- name: RequeueReportsOfStoppedTurn :many

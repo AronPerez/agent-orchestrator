@@ -1321,6 +1321,10 @@ func (s *Store) DeleteTerminatedSession(ctx context.Context, id domain.SessionID
 	if _, _, ok, err := deletableTerminatedSession(ctx, s.readDB, id); err != nil || !ok {
 		return false, err
 	}
+	// The watcher that does this for an ended session may not have run yet.
+	if err := s.AbandonSubagentReports(ctx, id); err != nil {
+		return false, err
+	}
 	for _, query := range sessionDeleteDrains {
 		if err := s.drainSessionRows(ctx, query, id); err != nil {
 			return false, errors.Errorf("delete session %s: clear history: %w", id, err)

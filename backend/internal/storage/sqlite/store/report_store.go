@@ -757,14 +757,30 @@ func nullString(v string) sql.NullString {
 	return sql.NullString{String: v, Valid: v != ""}
 }
 
-// AbandonSubagentReports drops what subagents had for a session that was stopped or has ended.
+// AbandonSubagentReports drops what subagents had for a session that was stopped
+// or has ended. What a move still held for an ended one waits again first.
 func (s *Store) AbandonSubagentReports(ctx context.Context, target domain.SessionID) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.qw.AbandonSubagentReports(ctx, string(target)); err != nil {
-		return errors.Errorf("abandon subagent reports for %s: %w", target, err)
-	}
-	return nil
+	return s.inTx(ctx, "abandon subagent reports", func(q *gen.Queries) error {
+		released, err := q.ReleaseReportsOfEndedMove(ctx, target)
+		if err != nil {
+			return errors.Errorf("release reports a move holds for %s: %w", target, err)
+		}
+		if released > 0 {
+			now := time.Now().UTC()
+			if s.onUndelivered != nil {
+				s.onUndelivered(target, now)
+			}
+			if err := s.moveReadyReports(ctx, q, now); err != nil {
+				return err
+			}
+		}
+		if err := q.AbandonSubagentReports(ctx, string(target)); err != nil {
+			return errors.Errorf("abandon subagent reports for %s: %w", target, err)
+		}
+		return nil
+	})
 }
 
 // AbandonReportsFrom drops a session's undelivered reports in state.

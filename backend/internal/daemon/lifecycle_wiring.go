@@ -1148,6 +1148,12 @@ func (c chatLauncher) HasChatMessage(ctx context.Context, id domain.SessionID, c
 	return c.svc.HasChatMessage(ctx, id, clientMessageID)
 }
 
+var _ sessionmanager.MovedReportSettler = chatLauncher{}
+
+func (c chatLauncher) SettleMovedReports(ctx context.Context, id domain.SessionID, turnID, clientMessageID string, sent bool) error {
+	return c.svc.SettleMovedReports(ctx, id, turnID, clientMessageID, sent)
+}
+
 func (c chatLauncher) NoteUnsentForMove(ctx context.Context, id domain.SessionID, key string, message domain.SessionTransferMessage) error {
 	return c.svc.NoteUnsentForMove(ctx, id, key, message)
 }

@@ -1173,6 +1173,16 @@ func (m *Manager) CommitTransfer(ctx context.Context, id domain.SessionID, trans
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
+	// Before the session ends here: that has the reports a move still holds wait again.
+	queue, err := m.readMovedQueue(id)
+	for _, message := range queue.Messages {
+		if message.ForAgent == "" {
+			err = errors.Join(err, m.settleMovedReports(ctx, id, message, "", true))
+		}
+	}
+	if err != nil {
+		m.logger.Warn("transfer: reports that moved may go out here again", "sessionID", id, "error", err)
+	}
 	m.returnMovedQueue(id)
 	if dest.Resumed && rec.Harness == domain.HarnessClaudeCode {
 		if err := removeMovedConversation(dir); err != nil {
