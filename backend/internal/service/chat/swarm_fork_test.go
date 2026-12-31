@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"testing"
@@ -120,12 +121,27 @@ func TestAQuestionAskedInATurnIsHeldByNoTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: sent.ProviderTurnID})
+	h.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+		return hasActivitySignal(h.activity.snapshot(), domain.ActivityActive, "chat.turn.started")
+	})
 	if _, err := h.ctrl.AskQuestions(ctx, []askuser.Question{{Question: "Which first?"}}, 0); err != nil {
 		t.Fatal(err)
 	}
 	shown := h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return len(s.Activities) == 1 })
 	if turn := shown.Activities[0].TurnID; turn != "" || len(shown.Turns) != 1 || shown.Turns[0].State != domain.TurnStateRunning {
 		t.Errorf("the question is held by turn %q of %+v, want none while one runs", turn, shown.Turns)
+	}
+	var detail struct {
+		AskedInTurnID string `json:"askedInTurnId"`
+	}
+	if err := json.Unmarshal(shown.Activities[0].Detail, &detail); err != nil || detail.AskedInTurnID != sent.ID {
+		t.Fatalf("question placement = %q, want %q, err = %v", detail.AskedInTurnID, sent.ID, err)
+	}
+	h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: sent.ProviderTurnID, TurnState: domain.TurnStateCompleted})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return s.Turns[0].State == domain.TurnStateCompleted })
+	work, err := swarmsvc.New(swarmsvc.Deps{Store: h.st, CanAnswer: h.svc.CanAnswer}).TurnlessWork(ctx, []string{string(testSession)})
+	if err != nil || len(work.Waiting) != 1 {
+		t.Fatalf("waiting after turn ended = %d, want 1, err = %v", len(work.Waiting), err)
 	}
 }
 
