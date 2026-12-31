@@ -883,7 +883,6 @@ describe("SessionInspector tabs", () => {
 	});
 
 	it("hides stopped session time and restores it when the session resumes", () => {
-		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-11-17T18:00:00Z"));
 		const interval = vi.spyOn(window, "setInterval");
 		const summary = (isTerminated: boolean) => <SessionContractSummary session={{
