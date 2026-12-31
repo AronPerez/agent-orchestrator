@@ -61,6 +61,7 @@ for (const [action, press, message] of [
 
 test("the line is in view when the narrow details are scrolled a little @P2", async ({ page }) => {
 	await openDetails(page, { width: 620, height: 420 });
+	await expect(details(page).getByRole("listitem")).toHaveCount(runs.length);
 	const pause = details(page).getByRole("switch", { name: `Disable ${NAME}` });
 	const scrolled = await pause.evaluate((button) => {
 		let pane = button.parentElement!;
