@@ -229,3 +229,38 @@ func TestPowerShellCommandBindsParametersOnWindows(t *testing.T) {
 		}
 	}
 }
+
+func TestUnverifiedHostNoticeMatchesRecovery(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("host releases support macOS and Linux")
+	}
+	for _, tc := range []struct {
+		name, previous string
+		restartable    bool
+	}{
+		{"recognized previous release", "20260101000000-101", true},
+		{"renamed previous release", "20260101000000-101-by-hand", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := t.TempDir()
+			previous := filepath.Join(host, "releases", tc.previous)
+			candidate := filepath.Join(host, "releases", "20260101000001-102", "resources", "daemon", "ao")
+			for _, executable := range []string{filepath.Join(previous, "resources", "daemon", "ao"), candidate} {
+				if err := os.MkdirAll(filepath.Dir(executable), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(executable, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(previous, filepath.Join(host, "current")); err != nil {
+				t.Fatal(err)
+			}
+			notice := unverifiedHostNotice(candidate)
+			if strings.Contains(notice, "the previous release can still be restarted") != tc.restartable ||
+				strings.Contains(notice, "Automatic recovery is unavailable") == tc.restartable {
+				t.Fatalf("notice does not match what recovery does: %q", notice)
+			}
+		})
+	}
+}

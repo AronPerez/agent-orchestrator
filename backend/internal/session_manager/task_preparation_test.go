@@ -2,6 +2,7 @@ package sessionmanager
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,9 +14,12 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/workspace/gitworktree"
+	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	browsersvc "github.com/aoagents/agent-orchestrator/backend/internal/service/browser"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/sqlitetest"
 )
 
 func TestTaskPreparationIsClaimedWithoutCreatingAnotherWorktree(t *testing.T) {
@@ -1075,5 +1079,253 @@ func TestFailedPreparationFallbackReportsTheStepThatEndedTheSpawn(t *testing.T) 
 	}
 	if _, ok := facts.StepMs["worktree_ms"]; !ok {
 		t.Fatalf("steps = %v, want the worktree step timed", facts.StepMs)
+	}
+}
+
+func TestTaskPreparationFileOwnership(t *testing.T) {
+	for _, mode := range []string{"cancel", "restart", "unowned", "failed", "in-flight", "commit", "promote", "held", "draft", "unleased"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			m, st, _, _ := newGitTaskPreparationManager(t)
+			store := sqlitetest.MustOpenAt(t, dir)
+			m.store = store
+			m.dataDir = dir
+			m.attachments = attachmentstore.New(dir)
+			project := st.projects["mer"]
+			project.RegisteredAt = time.Now().UTC()
+			if err := store.UpsertProject(ctx, project); err != nil {
+				t.Fatal(err)
+			}
+			prepare := func() domain.TaskPreparationToken {
+				t.Helper()
+				token, err := m.PrepareTaskWorkspace(ctx, project)
+				if err != nil || token == "" {
+					t.Fatalf("prepare: %q %v", token, err)
+				}
+				prep := m.taskPreparations[token]
+				if prep.err != nil {
+					t.Fatal(prep.err)
+				}
+				t.Cleanup(func() { prep.timer.Stop(); prep.cancel() })
+				return token
+			}
+			old := prepare()
+			prep := m.taskPreparations[old]
+			root := filepath.Join(dir, "attachments", string(old))
+			stage := func(token domain.TaskPreparationToken, text string) (string, error) {
+				put := m.StageDraftAttachments
+				if mode == "unleased" || mode == "promote" || mode == "in-flight" {
+					put = m.StageAttachments
+				}
+				refs, err := put(ctx, domain.SessionID(token), []ports.SpawnAttachment{{Data: []byte(text), Ext: ".txt"}})
+				if err != nil {
+					return "", err
+				}
+				return filepath.Join(dir, "attachments", string(token), filepath.Base(refs[0])), nil
+			}
+			path, err := stage(old, "old")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode != "draft" && mode != "unleased" && mode != "promote" && mode != "in-flight" && mode != "held" {
+				if err := store.ReleaseChatAttachmentLeases(ctx, domain.SessionID(old), []string{filepath.Base(path)}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch mode {
+			case "restart", "draft":
+				prep.timer.Stop()
+				prep.cancel()
+				delete(m.taskPreparations, old)
+				if err := m.CleanupInterruptedTaskPreparations(ctx); err != nil {
+					t.Fatal(err)
+				}
+			case "unowned":
+				other := filepath.Join(root, "attachment-prep-0123456789abcdef0123456789abcdef.txt")
+				if err := os.WriteFile(other, []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.CancelTaskPreparation(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+				if prepare() == old {
+					t.Fatal("reused occupied number")
+				}
+				if data, err := os.ReadFile(other); err != nil || string(data) != "keep" {
+					t.Fatal("unowned file lost")
+				}
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatal("abandoned file remained")
+				}
+				return
+			case "failed":
+				if err := os.Rename(root, root+".saved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(root, []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				folders := []string{m.systemPromptDir(domain.SessionID(old)), m.artifactDir(domain.SessionID(old))}
+				for _, folder := range folders {
+					if err := os.MkdirAll(folder, 0700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := m.CancelTaskPreparation(ctx, old); err == nil {
+					t.Fatal("cleanup accepted an invalid store directory")
+				}
+				for _, folder := range folders {
+					if _, err := os.Stat(folder); !os.IsNotExist(err) {
+						t.Fatalf("folder %s of the deleted preparation remained: %v", folder, err)
+					}
+				}
+				if prepare() == old {
+					t.Fatal("reused number after failed cleanup")
+				}
+				if data, err := os.ReadFile(root); err != nil || string(data) != "keep" {
+					t.Fatal("unknown entry lost")
+				}
+				return
+			case "commit":
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				db, err := sql.Open("ao-sqlite", filepath.Join(dir, "ao.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = db.Close() }()
+				_, err = db.ExecContext(ctx, `CREATE TABLE fail_commit(id TEXT REFERENCES sessions(id) DEFERRABLE INITIALLY DEFERRED);
+CREATE TRIGGER block_commit AFTER DELETE ON sessions BEGIN INSERT INTO fail_commit VALUES(OLD.id); END;`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store, err = sqlite.OpenPreMigrated(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = store.Close() }()
+				if _, err := store.DeleteTaskPreparation(ctx, domain.SessionID(old)); err == nil || !strings.Contains(err.Error(), "commit delete task preparation") {
+					t.Fatalf("expected failed commit, got %v", err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "old" {
+					t.Fatal("file lost after failed commit")
+				}
+				return
+			case "held":
+				held, err := store.HoldChatAttachmentLeases(ctx, domain.SessionID(old), []string{filepath.Base(path)})
+				if err != nil || len(held) != 1 {
+					t.Fatalf("hold failed: %v %v", held, err)
+				}
+				if err := store.ReleaseChatAttachmentLeases(ctx, domain.SessionID(old), []string{filepath.Base(path)}, time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				if err := m.CancelTaskPreparation(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+				if data, err := os.ReadFile(path); err != nil || string(data) != "old" || prepare() == old {
+					t.Fatal("held file lost or number reused")
+				}
+				return
+			case "in-flight", "promote":
+				entered, release := make(chan struct{}), make(chan struct{})
+				m.attachmentSuffix = func() (string, error) { close(entered); <-release; return randomSuffix() }
+				staged, cancelled := make(chan error, 1), make(chan error, 1)
+				go func() { _, err := stage(old, "late"); staged <- err }()
+				select {
+				case <-entered:
+				case err := <-staged:
+					t.Fatalf("stage failed: %v", err)
+				}
+				if mode == "promote" {
+					if m.claimTaskPreparation(old, "mer") != prep {
+						t.Fatal("claim failed")
+					}
+					done := make(chan error, 1)
+					go func() {
+						seed := prep.record
+						seed.IsTaskPreparation = false
+						_, err := m.promoteTaskPreparation(ctx, prep, seed)
+						done <- err
+					}()
+					close(release)
+					if err := <-staged; err != nil {
+						t.Fatal(err)
+					}
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+					if deleted, err := store.DeleteTaskPreparation(ctx, domain.SessionID(old)); deleted || err != nil {
+						t.Fatalf("deleted promoted session: %v %v", deleted, err)
+					}
+					if err := store.ExpireChatAttachmentLeases(ctx, domain.SessionID(old), time.Now().Add(time.Hour), time.Now()); err != nil {
+						t.Fatal(err)
+					}
+					if err := m.ReclaimChatAttachments(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if entries, err := os.ReadDir(root); err != nil || len(entries) != 2 {
+						t.Fatalf("lost promoted files: %v %v", entries, err)
+					}
+					return
+				}
+				stopping := make(chan struct{})
+				cancel := prep.cancel
+				prep.cancel = func() {
+					cancel()
+					select {
+					case <-stopping:
+					default:
+						close(stopping)
+					}
+				}
+				go func() { cancelled <- m.CancelTaskPreparation(ctx, old) }()
+				<-stopping
+				close(release)
+				if err := <-staged; err != nil {
+					t.Fatal(err)
+				}
+				if err := <-cancelled; err != nil {
+					t.Fatal(err)
+				}
+				m.attachmentSuffix = randomSuffix
+			default:
+				if err := m.CancelTaskPreparation(ctx, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "draft" || mode == "unleased" || mode == "in-flight" {
+				if data, err := os.ReadFile(path); err != nil || string(data) != "old" || prepare() == old {
+					t.Fatal("possible draft lost or number reused")
+				}
+				if mode == "in-flight" {
+					if entries, err := os.ReadDir(root); err != nil || len(entries) != 2 {
+						t.Fatalf("lost in-flight file: %v %v", entries, err)
+					}
+				}
+				return
+			}
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatalf("abandoned directory remained: %v", err)
+			}
+			next := prepare()
+			if next != old {
+				t.Fatal("clean number not reused")
+			}
+			fresh, err := stage(next, "new")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.cancelTaskPreparation(ctx, old, prep); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(fresh); err != nil || string(data) != "new" {
+				t.Fatal("stale expiry removed replacement file")
+			}
+		})
 	}
 }

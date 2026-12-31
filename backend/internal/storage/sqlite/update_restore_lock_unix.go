@@ -10,6 +10,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
+const hostUpdateRestoreSupported = true
+
 func lockHostInstallation(path string, installer bool) (*os.File, error) {
 	var file *os.File
 	if installer {

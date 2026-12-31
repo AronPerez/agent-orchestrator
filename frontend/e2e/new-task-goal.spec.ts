@@ -421,25 +421,157 @@ test("a file put in the workspace goes with the task after a reload @T0", async 
 	expect(fixture.pageErrors).toEqual([]);
 });
 
-test("a picture put in the text comes back as a file after a reload @T0", async ({ page, baseURL }) => {
+test("an inline picture keeps its place beside a separate tile after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
 	fixture.releasePermissions();
-	await fixture.task.fill("Match this ");
 	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
 	await page.waitForTimeout(500);
+	const tile = { ...PICTURE, name: "other.png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
+	await attach(page, tile);
+	await expect(removeButton(page, tile)).toBeVisible();
+	await fixture.task.fill("Match this ");
 	await attach(page, PICTURE);
-	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
-	const path = fixture.workspaces["goal-workspace-1"][0].path;
+	await expect(fixture.task.locator('[data-composer-token="image"]')).toBeVisible();
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially("here");
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+	const [first, second] = fixture.workspaces["goal-workspace-1"];
 	const draft = () => page.evaluate(() => JSON.parse(localStorage.getItem("ao.chat.draft:new-chat%3Alocal") ?? "{}").composer);
-	await expect.poll(async () => (await draft())?.text).toContain(path);
-	await expect.poll(async () => (await draft())?.attachments).toEqual([expect.objectContaining({ path })]);
+	await expect.poll(async () => (await draft())?.text).toBe(`Match this ${second.path} here`);
+	await expect.poll(async () => (await draft())?.attachments).toMatchObject([{ path: first.path }, { path: second.path }]);
 	await page.reload();
-	await expect(page.locator(`img[src="data:image/png;base64,${PIXEL}"]`)).toBeVisible();
+	await expect(page.getByRole("list", { name: "Attached files" }).locator(`img[src="data:image/png;base64,${inline(tile).data}"]`)).toBeVisible();
+	await expect(fixture.task.locator('[data-composer-token="image"] img')).toHaveAttribute("src", `data:image/png;base64,${PIXEL}`);
+	await expect(fixture.task).toHaveText("Match this Image 2 here");
 	await expect(fixture.sendButton).toBeEnabled();
 	await fixture.sendButton.click();
 	await expect.poll(() => fixture.requests.length).toBe(1);
-	expect(fixture.requests[0]).toMatchObject({ brief: "Match this", attachments: [inline(PICTURE)] });
+	expect(fixture.requests[0]).toMatchObject({ brief: "Match this .ao/attachments/attachment-2.png here", attachments: [inline(tile), inline(PICTURE)] });
 	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+/** New task after a reload with "Match this [picture] here" in the box. */
+async function openWithHeldPicture(page: Page, options: Parameters<typeof openNewTask>[1]) {
+	const fixture = await openNewTask(page, { workspace: true, ...options });
+	fixture.releasePermissions();
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await fixture.task.fill("Match this ");
+	await attach(page, PICTURE);
+	await expect(fixture.task.locator('[data-composer-token="image"]')).toBeVisible();
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially("here");
+	await expect.poll(() => savedText(page)).toMatch(/ here$/);
+	await page.reload();
+	await expect(fixture.task).toHaveText("Match this Image 1 here");
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	return fixture;
+}
+const savedText = (page: Page): Promise<string | undefined> => page.evaluate(() => JSON.parse(localStorage.getItem("ao.chat.draft:new-chat%3Alocal") ?? "{}").composer?.text);
+
+test("a draft with an inline picture that could not be saved keeps whole words, and its notice goes once it is saved @T0", async ({ page, baseURL }) => {
+	const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	await page.evaluate(() => {
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.startsWith("ao.chat.draft:") && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+		};
+	});
+	const notice = page.getByText("Draft couldn’t be saved. Keep this chat open or copy it before leaving.");
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially(" now");
+	await expect(notice).toBeVisible();
+	await leaveNewTask(page);
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); location.hash = "#/new?project=storefront"; });
+	await expect(fixture.task).toHaveText("Match this here now");
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await expect(notice).toHaveCount(0);
+	await page.reload();
+	await expect(fixture.task).toHaveText("Match this here now");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+for (const [what, brief, files] of [
+	["deleted from the text", "Match this here", 1],
+	["deleted from the text and undone", "Match this .ao/attachments/attachment-1.png here", 1],
+	["deleted, undone and redone", "Match this here", 1],
+	["cut and pasted behind the rest", "here Match this", 1],
+	["removed by its tile and undone", "Match this here", 0],
+] as const) {
+	for (const reloaded of [false, true]) {
+		test(`a picture kept over a reload and ${what} goes with the task as the box shows it${reloaded ? ", also after another reload" : ""} @T0`, async ({ page, baseURL }) => {
+			const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! } });
+			const chip = fixture.task.locator('[data-composer-token="image"]');
+			if (what.startsWith("cut")) {
+				const cut = await fixture.task.evaluate(async (node) => {
+					const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+					const words: Node[] = [];
+					while (walker.nextNode()) words.push(walker.currentNode);
+					const behind = words.find((word) => word.textContent === " here")!;
+					getSelection()!.setBaseAndExtent(words[0], 0, behind, 1);
+					// The editor hears of a new selection a moment later.
+					await new Promise((heard) => setTimeout(heard, 200));
+					const clipboardData = new DataTransfer();
+					node.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData }));
+					return clipboardData.getData("text/plain");
+				});
+				expect(cut).toContain("Match this ");
+				await expect(chip).toHaveCount(0);
+				for (let left = "here".length; left > 0; left--) await fixture.task.press("ArrowRight");
+				await fixture.task.pressSequentially(" ");
+				await fixture.task.evaluate((node, text) => {
+					const clipboardData = new DataTransfer();
+					clipboardData.setData("text/plain", text);
+					node.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
+				}, cut);
+			} else {
+				if (what.startsWith("removed")) await removeButton(page, PICTURE).click();
+				else {
+					await fixture.task.press("End");
+					for (let left = " here".length; left > 0; left--) await fixture.task.press("ArrowLeft");
+					await fixture.task.press("Backspace");
+				}
+				await expect(chip).toHaveCount(0);
+				if (what.includes("undone")) await fixture.task.press("ControlOrMeta+z");
+				if (what.includes("redone")) {
+					await expect(chip).toHaveCount(1);
+					await fixture.task.press("ControlOrMeta+Shift+z");
+				}
+			}
+			await expect(chip).toHaveCount(brief.includes("attachment") ? 1 : 0);
+			await expect(removeButton(page, PICTURE)).toHaveCount(files);
+			await expect(fixture.task).not.toContainText("image-");
+			await expect.poll(() => savedText(page)).not.toContain("image-");
+			await page.waitForTimeout(500);
+			if (reloaded) await page.reload();
+			await expect(chip).toHaveCount(brief.includes("attachment") ? 1 : 0);
+			await expect(removeButton(page, PICTURE)).toHaveCount(files);
+			await expect(fixture.sendButton).toBeEnabled();
+			await fixture.sendButton.click();
+			await expect.poll(() => fixture.requests.length).toBe(1);
+			expect(String(fixture.requests[0].brief).replace(/ +/g, " ").trim()).toBe(brief);
+			expect(fixture.requests[0].attachments ?? []).toEqual(files ? [inline(PICTURE)] : []);
+			expect(fixture.pageErrors).toEqual([]);
+		});
+	}
+}
+
+test("workers are suggested for the words around a picture kept over a reload @T0", async ({ page, baseURL }) => {
+	const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
+	const goals: string[] = [];
+	await page.route("**/api/v1/projects/storefront/worker-suggestions", (route) => {
+		goals.push(route.request().postDataJSON().goal);
+		return route.fulfill({ json: { workers: [{ agent: "codex", task: "Look" }] } });
+	});
+	await page.route("**/api/v1/projects/storefront", (route) => route.fulfill({ json: { status: "ok", project: { id: "storefront", agent: "codex", config: { worker: { agent: "codex" } }, workerSuggestions: true } } }));
+	await page.reload();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await fixture.task.press("End");
+	await fixture.task.pressSequentially(" please");
+	await expect.poll(() => goals.at(-1)).toBe("Match this here please");
 	expect(fixture.pageErrors).toEqual([]);
 });
 
@@ -497,7 +629,7 @@ test("files put in the workspace go with the task after a return once the worksp
 	await expect(fixture.sendButton).toBeEnabled();
 	await fixture.sendButton.click();
 	await expect.poll(() => fixture.requests.length).toBe(1);
-	expect(fixture.requests[0]).toMatchObject({ brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.requests[0]).toMatchObject({ brief: "Match this .ao/attachments/attachment-1.png", attachments: [inline(PICTURE), inline(TEXT)] });
 	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
 	expect(fixture.pageErrors).toEqual([]);
 });
@@ -506,21 +638,37 @@ for (const way of ["in the box", "after leaving New task"]) {
 	test(`files put in one project's workspace go with a task for another project picked ${way} @T0`, async ({ page, baseURL }) => {
 		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
 		fixture.releasePermissions();
-		await fixture.task.fill("Match this ");
 		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
 		await page.waitForTimeout(500);
+		const tile = { ...PICTURE, name: "other.png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
+		await attach(page, tile);
+		await expect(removeButton(page, tile)).toBeVisible();
+		await fixture.task.fill("Match this ");
 		await attach(page, PICTURE, TEXT);
-		await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+		await expect(fixture.task.locator('[data-composer-token="image"]')).toBeVisible();
+		await fixture.task.press("End");
+		await fixture.task.pressSequentially("here");
+		await expect.poll(() => workspaceFiles(fixture)).toEqual([3]);
 		await expect(removeButton(page, TEXT)).toBeVisible();
 		if (way === "after leaving New task") await leaveNewTask(page);
 		await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
 		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
 		await page.waitForTimeout(500);
 		await expect(removeButton(page, TEXT)).toBeVisible();
+		const picture = fixture.task.locator('[data-composer-token="image"] img');
+		await expect(picture).toHaveAttribute("src", `data:image/png;base64,${PIXEL}`);
+		for (const project of ["storefront", "warehouse"]) {
+			const previous = await fixture.task.evaluateHandle((node) => node);
+			await page.evaluate((id) => { location.hash = "#/new?project=" + id; }, project);
+			await previous.waitForElementState("hidden");
+			await expect(picture).toHaveAttribute("src", `data:image/png;base64,${PIXEL}`);
+			await expect(fixture.task).toHaveText("Match this Image 2 here");
+			await expect(page.getByRole("list", { name: "Attached files" }).locator(`img[src="data:image/png;base64,${inline(tile).data}"]`)).toBeVisible();
+		}
 		await expect(fixture.sendButton).toBeEnabled();
 		await fixture.sendButton.click();
 		await expect.poll(() => fixture.requests.length).toBe(1);
-		expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", taskPreparation: "goal-workspace-2", attachments: [inline(PICTURE), inline(TEXT)] });
+		expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this .ao/attachments/attachment-2.png here", taskPreparation: "goal-workspace-2", attachments: [inline(tile), inline(PICTURE), inline(TEXT)] });
 		expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
 		expect(fixture.pageErrors).toEqual([]);
 	});
@@ -550,7 +698,7 @@ test("a file still being put in the workspace, and what was just typed, go along
 	await expect(fixture.sendButton).toBeEnabled();
 	await fixture.sendButton.click();
 	await expect.poll(() => fixture.requests.length).toBe(1);
-	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this today", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this .ao/attachments/attachment-1.png today", attachments: [inline(PICTURE), inline(TEXT)] });
 	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
 	expect(fixture.pageErrors).toEqual([]);
 });
@@ -569,14 +717,14 @@ test("a target that takes no files says so and keeps them, and they go with the 
 	await expect(removeButton(page, PICTURE)).toBeVisible();
 	await expect(removeButton(page, TEXT)).toBeVisible();
 	await fixture.task.press("Enter");
-	await expect(fixture.task).toHaveText("Match this");
+	await expect(fixture.task).toHaveText("Match this Image 1");
 	expect(fixture.requests).toHaveLength(0);
 	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
 	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toHaveCount(0);
 	await expect(fixture.sendButton).toBeEnabled();
 	await fixture.sendButton.click();
 	await expect.poll(() => fixture.requests.length).toBe(1);
-	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this .ao/attachments/attachment-1.png", attachments: [inline(PICTURE), inline(TEXT)] });
 	expect(fixture.pageErrors).toEqual([]);
 });
 
