@@ -1,4 +1,5 @@
 import { expect, type Page } from "@playwright/test";
+import type { components } from "../../src/api/schema";
 import { agentReadiness } from "../../src/renderer/test/agent-readiness-fixtures";
 import { installFakeAgent } from "./fake-bridge";
 
@@ -72,7 +73,7 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 	}
 	const requests: Record<string, unknown>[] = [];
 	const rawRequests: string[] = [];
-	const staged: unknown[] = [];
+	const staged: { upload: components["schemas"]["AttachmentInput"]; path: string }[] = [];
 	const goals: Record<string, unknown>[] = [];
 	let goalWaits = false;
 	let releaseGoal = () => {};
@@ -130,14 +131,21 @@ export async function openNewTask(page: Page, { projectId = "storefront", refusa
 		if (swarm && pathname === "/api/v1/swarms") return route.fulfill({ json: { swarms: goalRecorded?.() && route.request().url().includes("clientMessageId=") ? [{ id: "goal-swarm" }] : [] } });
 		if (swarm && pathname === "/api/v1/orchestrators") return route.fulfill({ json: { orchestrator: { id: `${projectId}-orchestrator` } } });
 		if (swarm && pathname === `/api/v1/sessions/${projectId}-orchestrator/attachments`) {
-			const { attachments } = route.request().postDataJSON() as { attachments: unknown[] };
+			const { attachments } = route.request().postDataJSON() as components["schemas"]["StageSessionAttachmentsRequest"];
 			if (firstGoal === "files refused" && !goalWaits) {
 				goalWaits = true;
 				await goalAnswer;
 				return route.fulfill({ status: 400, json: { code: "VALIDATION", message: "The files were refused" } }).catch(() => undefined);
 			}
-			staged.push(...attachments);
-			return route.fulfill({ json: { attachments: attachments.map((_, index) => ({ path: `.ao/attachments/goal-${index + 1}.txt` })) } });
+			const added = attachments.map((upload, index) => ({
+				upload,
+				path: `.ao/attachments/attachment-goal-${staged.length + index + 1}.${upload.mimeType === "image/png" ? "png" : "txt"}`,
+			}));
+			staged.push(...added);
+			return route.fulfill({
+				status: 201,
+				json: { paths: added.map(({ path }) => path), sessionId: `${projectId}-orchestrator` } satisfies components["schemas"]["StageSessionAttachmentsResponse"],
+			});
 		}
 		if (swarm && pathname === `/api/v1/sessions/${projectId}-orchestrator/conversation/messages`) {
 			goals.push(route.request().postDataJSON() as Record<string, unknown>);
