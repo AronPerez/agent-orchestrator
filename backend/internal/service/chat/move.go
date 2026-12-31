@@ -212,9 +212,9 @@ func (s *Service) HasChatMessage(ctx context.Context, id domain.SessionID, clien
 }
 
 // SettleMovedReports ends a move's hold on the worker reports in the queued
-// message that was turnID. They belong to the message the chat took back under
-// clientMessageID, or stay given if it took none. When the message was not sent,
-// they are owed again.
+// message that was turnID. They stay given when it was sent, and are owed again
+// when it was not. A message the chat took back under clientMessageID got them as
+// it was saved, so normally there is nothing left to do for that one.
 func (s *Service) SettleMovedReports(ctx context.Context, id domain.SessionID, turnID, clientMessageID string, sent bool) error {
 	to := ""
 	if sent {

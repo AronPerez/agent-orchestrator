@@ -2224,6 +2224,7 @@ func (c *Controller) sendLocked(
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
 		ReportClaimToken:    msg.ReportClaimToken,
+		MovedFromTurnID:     msg.MovedFromTurnID,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -2286,7 +2287,7 @@ func (c *Controller) sendLocked(
 		providerMessage = c.fitAgentMessage(ctx, msg)
 	}
 	giveBack := followers
-	if msg.ReportClaimToken != "" {
+	if msg.ReportClaimToken != "" || msg.MovedFromTurnID != "" {
 		giveBack = append([]string{turnID}, followers...)
 		if ports.ReportClaimFromContext(ctx) != "" {
 			ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)

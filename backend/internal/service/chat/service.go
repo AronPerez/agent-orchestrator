@@ -4388,6 +4388,7 @@ func (s *Service) relayChatTurn(
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
 		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
 		ReportClaimToken: ports.ReportClaimFromContext(ctx),
+		MovedFromTurnID:  options.MovedFromTurnID,
 	})
 	if options.SourceDeliveryContentJSON != "" {
 		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {

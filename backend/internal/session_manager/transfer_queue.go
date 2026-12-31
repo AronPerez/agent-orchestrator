@@ -258,6 +258,7 @@ func (m *Manager) returnMovedQueueOnce(ctx context.Context, id domain.SessionID)
 		case domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat:
 			options := movedMessageOptions(message)
 			options.SourceDeliveryContentJSON = message.SourceDeliveryContentJSON
+			options.MovedFromTurnID = message.SourceTurnID
 			err = m.send(ctx, id, message.Text, queue.returnKey(), options)
 		default:
 			err = m.typeMovedMessage(ctx, id, queue)

@@ -960,6 +960,9 @@ type ConversationMessage struct {
 	// ReportClaimToken is an internal write fact: the claim of the worker reports
 	// the message carries.
 	ReportClaimToken string `json:"-"`
+	// MovedFromTurnID is an internal write fact: the queued message a move took
+	// and gave back as this one, which carries its worker reports again.
+	MovedFromTurnID string `json:"-"`
 	// InteractionAt is an internal write fact, independent of history CreatedAt.
 	InteractionAt  time.Time `json:"-"`
 	ID             string    `json:"id"`

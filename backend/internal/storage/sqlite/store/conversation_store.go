@@ -1687,6 +1687,11 @@ func (s *Store) appendUserMessage(
 				return errors.Errorf("note reports carried by turn %s: %w", turnID, err)
 			}
 		}
+		if msg.MovedFromTurnID != "" {
+			if _, err := bindMovedReports(ctx, q, msg.MovedFromTurnID, turnID, now); err != nil {
+				return err
+			}
+		}
 		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}

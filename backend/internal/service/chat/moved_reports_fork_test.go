@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -69,6 +71,14 @@ func newMovingReports(t *testing.T, carrier string) *movingReports {
 	q := newQueuedReports(t)
 	movedCarriers[carrier](q)
 	q.reportTurn("tests pass")
+	return moving(t, q)
+}
+
+// moving waits for the chat to hear that its turn runs. Until then it looks as
+// ready as after that turn.
+func moving(t *testing.T, q *queuedReports) *movingReports {
+	t.Helper()
+	q.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return q.ctrl.State() == ports.ChatControllerBusy })
 	return &movingReports{queuedReports: q, dataDir: t.TempDir()}
 }
 
@@ -125,6 +135,37 @@ func (m *movingReports) giveUp() string {
 		return ""
 	}
 	return next.TurnID
+}
+
+// comesBack is giveUp up to where the chat has saved the message.
+func (m *movingReports) comesBack() string {
+	m.t.Helper()
+	m.svc.AbortChatHandoff(testSession)
+	back, err := m.svc.RelaySessionChatTurn(context.Background(), testSession, m.kept[0].Text, "transfer:move:returned:1",
+		ports.MessageDeliveryOptions{AuthoredByUser: true, MovedFromTurnID: m.kept[0].SourceTurnID})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return back
+}
+
+// failed is the only message the chat shows as failed.
+func (m *movingReports) failed() string {
+	m.t.Helper()
+	snapshot, err := m.st.LoadConversationSnapshot(context.Background(), m.ctrl.ConversationID())
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var failed []string
+	for _, turn := range snapshot.Turns {
+		if turn.State == domain.TurnStateFailed {
+			failed = append(failed, turn.ID)
+		}
+	}
+	if len(failed) != 1 {
+		m.t.Fatalf("failed messages %q, want one", failed)
+	}
+	return failed[0]
 }
 
 // stopped has the agent confirm that the turn the move stopped is over.
@@ -379,13 +420,6 @@ func TestAReportIsNotLostWhenTheServiceQuitsDuringAMove(t *testing.T) {
 			}
 		}},
 		"queue cancelled": {want: 1, quit: (*movingReports).open},
-		"message back, report not yet": {want: 1, quit: func(m *movingReports) {
-			m.open()
-			m.svc.AbortChatHandoff(testSession)
-			if _, err := m.svc.RelaySessionChatTurn(ctx, testSession, m.kept[0].Text, "transfer:move:returned:1", ports.MessageDeliveryOptions{AuthoredByUser: true}); err != nil {
-				m.t.Fatal(err)
-			}
-		}},
 		// The next message takes the report before the one in the file is back.
 		"queue cancelled, a message first": {want: 2, quit: func(m *movingReports) {
 			m.open()
@@ -429,7 +463,7 @@ func TestALateAcknowledgementLeavesAMovedReportHeld(t *testing.T) {
 	if err != nil || turnID == "" {
 		t.Fatalf("queued as %q, %v", turnID, err)
 	}
-	m := &movingReports{queuedReports: q, dataDir: t.TempDir()}
+	m := moving(t, q)
 	m.state(domain.ReportClaimed)
 	m.open()
 	if n, err := q.st.AcknowledgeReportBatch(ctx, testProject, "claim", time.Now().UTC(), turnID); err != nil || n != 0 {
@@ -442,4 +476,263 @@ func TestALateAcknowledgementLeavesAMovedReportHeld(t *testing.T) {
 	m.giveUp()
 	m.stopped()
 	m.once()
+}
+
+// Nothing runs when the move is given up, so the message goes to the agent at
+// once. A refused one is tried again after two seconds and found in the chat.
+func TestAReportComesOnceWhenItsMessageReturnsToAnIdleChat(t *testing.T) {
+	for carrier := range movedCarriers {
+		for name, next := range nextMessages {
+			for answer, sendErr := range map[string]error{"taken": nil, "refused": errRefused, "connection lost": errors.New("connection reset")} {
+				t.Run(fmt.Sprintf("%s, %s, then %s", carrier, answer, name), func(t *testing.T) {
+					t.Parallel()
+					m := newMovingReports(t, carrier)
+					m.open()
+					m.stopped()
+					m.refuseSends(sendErr)
+					if back := m.giveUp(); back != "" {
+						t.Fatalf("%s waits in an idle chat", back)
+					}
+					m.refuseSends(nil)
+					switch answer {
+					case "refused":
+						m.staysHeld(1, "tests pass")
+					case "connection lost": // The agent may have it.
+						m.owes("tests pass", m.failed())
+						m.staysHeld(1)
+						next(m.queuedReports)
+						m.send("go on")
+						m.got(0, "tests pass")
+						return
+					}
+					next(m.queuedReports)
+					m.once()
+				})
+			}
+		}
+	}
+}
+
+// Retry stays refused for a returned message the agent refused.
+func TestRetryDoesNotBringAReturnedReportASecondTime(t *testing.T) {
+	m := newMovingReports(t, "a typed message")
+	m.open()
+	m.stopped()
+	m.refuseSends(errRefused)
+	m.giveUp()
+	m.refuseSends(nil)
+	failed := m.failed()
+	retry := func() {
+		t.Helper()
+		if _, err := m.svc.RetryTurn(context.Background(), testSession, failed); !errors.Is(err, chatsvc.ErrRetryDeliveryUncertain) {
+			t.Fatalf("retry = %v, want %v", err, chatsvc.ErrRetryDeliveryUncertain)
+		}
+	}
+	retry()
+	m.send("go on")
+	m.finishTurn("provider-turn-2", 2)
+	m.atWork("provider-turn-2")
+	retry()
+	m.comesOnce("tests pass", []string{"provider-turn-3"})
+}
+
+// The agent takes the returned message and then fails to start on it. As for any
+// message, Retry brings the report and no other message does.
+func TestARetriedReturnedMessageBringsItsReportItself(t *testing.T) {
+	agent := newFakeConversation()
+	var broken bool
+	var started []string
+	h := newHarnessWithConversation(t, &deferredConversation{fakeConversation: agent, start: func(string) error {
+		if broken {
+			return errors.New("the agent did not start")
+		}
+		sent := agent.sentTexts()
+		started = append(started, sent[len(sent)-1])
+		return nil
+	}})
+	h.conv = agent
+	m := moving(t, queueReportsOn(t, h))
+	movedCarriers["a typed message"](m.queuedReports)
+	m.open()
+	m.stopped()
+	broken = true
+	m.giveUp()
+	broken = false
+	failed := m.failed()
+	m.staysHeld(1)
+	m.owes("tests pass", failed)
+
+	m.send("go on")
+	m.conv.emit(
+		ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-3"},
+		ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-3", TurnState: domain.TurnStateCompleted})
+	m.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return s.Turns[len(s.Turns)-1].State == domain.TurnStateCompleted
+	})
+	if _, err := m.svc.RetryTurn(context.Background(), testSession, failed); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(strings.Join(started, "\n"), "tests pass"); got != 1 {
+		t.Fatalf("the agent started with the report %d times: %q", got, started)
+	}
+}
+
+// A usage limit holds the queue of the idle chat, and another message waits in
+// it. The returned one is the person's, so it joins the queue and starts it.
+func TestAReportReturnsToAHeldQueue(t *testing.T) {
+	ctx := context.Background()
+	for answer, sendErr := range map[string]error{"taken": nil, "refused": errRefused} {
+		t.Run(answer, func(t *testing.T) {
+			t.Parallel()
+			m := newMovingReports(t, "a typed message")
+			m.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1",
+				TurnState: domain.TurnStateFailed, Err: errors.New(timedUsageLimit)})
+			m.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return m.ctrl.State() == ports.ChatControllerReady })
+			m.open()
+			m.svc.AbortChatHandoff(testSession)
+			if _, err := m.svc.RelayChatTurn(ctx, testSession, "CI failed"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.st.NextQueuedTurn(ctx, m.ctrl.ConversationID()); err != nil {
+				t.Fatalf("the other message does not wait: %v", err)
+			}
+			m.refuseSends(sendErr)
+			m.giveUp()
+			m.refuseSends(nil)
+			if answer == "refused" {
+				m.owes("tests pass", "")
+			}
+			m.once()
+		})
+	}
+}
+
+// A sleeping chat keeps the returned message until it is awake.
+func TestAReportReturnsToASleepingChat(t *testing.T) {
+	ctx := context.Background()
+	for name, wakeErr := range map[string]error{"it wakes": nil, "it cannot wake": ports.ErrChatAuthRequired} {
+		t.Run(name, func(t *testing.T) {
+			resumed := newFakeConversation()
+			resumed.turnSeq = 1
+			h, asleep := hibernationHarnessWith(t, "", func(opts *chatsvc.Options) {
+				driver := opts.Drivers.(fakeRegistry).driver.(fakeDriver)
+				driver.resume = func(ports.ChatResumeConfig) (ports.ChatConversation, error) { return resumed, nil }
+				opts.Drivers = fakeRegistry{driver: driver}
+			})
+			makeOrchestrator(t, h)
+			m := moving(t, queueReportsOn(t, h))
+			movedCarriers["a typed message"](m.queuedReports)
+			m.open()
+			m.stopped()
+			m.svc.AbortChatHandoff(testSession)
+			awaitWake := func() {
+				if err := m.svc.WaitForWake(ctx, testSession); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wakeOnNewRelease(t, h, asleep, ports.ErrChatAuthRequired)
+			m.session(func(record *domain.SessionRecord) { // Quiet by the clock of this chat.
+				record.Activity = domain.Activity{State: domain.ActivityIdle, LastActivityAt: m.now().Add(-time.Hour)}
+			})
+			// Giving a move up looks at the queue once more, and the chat stays awake for that.
+			m.awaitSnapshot(t, func(store.ConversationSnapshot) bool {
+				stopped, err := m.svc.RestartForNewPrompt(ctx, testSession)
+				return err == nil && stopped
+			})
+			awaitWake()
+
+			before := m.conv
+			m.conv = resumed
+			wakeOnNewRelease(t, h, asleep, wakeErr)
+			m.giveUp()
+			awaitWake()
+			if wakeErr != nil {
+				m.awaitFailed(m.failed())
+				m.staysHeld(1, "tests pass")
+				wakeOnNewRelease(t, h, asleep, nil)
+			}
+			m.send("go on")
+			awaitWake()
+			m.comesOnce("tests pass", []string{"provider-turn-2", "provider-turn-3"}, before)
+		})
+	}
+}
+
+// The report is with the returned message from the moment the chat has it. What
+// happens to either before the move is done with them changes nothing.
+func TestAReportIsBoundWhenItsMessageIsBack(t *testing.T) {
+	for name, then := range map[string]func(m *movingReports){
+		"the service quits": func(m *movingReports) {
+			m.owes("tests pass", m.comesBack())
+			m.restart()
+			m.startWakes().retry()
+			m.giveUp()
+			m.stopped()
+		},
+		"the service quits after it was sent": func(m *movingReports) {
+			m.stopped()
+			m.owes("tests pass", m.comesBack())
+			m.restart()
+			m.startWakes().retry()
+			m.giveUp()
+		},
+		"deleted": func(m *movingReports) {
+			m.delete(m.comesBack())
+			m.owes("tests pass", "")
+			m.giveUp()
+			m.owes("tests pass", "")
+			m.stopped()
+		},
+		"stopped": func(m *movingReports) {
+			back := m.comesBack()
+			m.stopRunning(func() {})
+			m.awaitClosed(back)
+			m.giveUp()
+			m.owes("tests pass", "")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.open()
+			then(m)
+			m.once()
+		})
+	}
+}
+
+// Without a report in it, a refused message that came back fails like any other
+// relayed one. Its one-time notes stay given, as they do when it is taken.
+func TestAReturnedMessageWithoutAReportIsRefusedLikeAnyOther(t *testing.T) {
+	refused := func(returned bool) string {
+		n := newQueuedNotes(t)
+		n.send("first try")
+		m := moving(t, n.queuedReports)
+		m.open()
+		m.stopped()
+		m.svc.AbortChatHandoff(testSession)
+		options := ports.MessageDeliveryOptions{AuthoredByUser: true}
+		if returned {
+			options.MovedFromTurnID = m.kept[0].SourceTurnID
+		}
+		m.refuseSends(errRefused)
+		turnID, err := m.svc.RelaySessionChatTurn(context.Background(), testSession, m.kept[0].Text, "back", options)
+		m.refuseSends(nil)
+		if !errors.Is(err, errRefused) {
+			t.Fatalf("answered %v, want the refusal", err)
+		}
+		n.has(m.failed(), 1)
+		n.has(n.send("next"), 0)
+		snapshot, readErr := m.st.LoadConversationSnapshot(context.Background(), m.ctrl.ConversationID())
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		rows := fmt.Sprintf("answer %q %v", turnID, err)
+		for _, turn := range snapshot.Turns {
+			rows += fmt.Sprintf("\n%s %q %q %s", turn.State, turn.ErrorMessage, turn.ProviderTurnID, turn.ProviderDeliveryState)
+		}
+		return rows
+	}
+	if got, want := refused(true), refused(false); got != want {
+		t.Fatalf("returned:\n%s\nany other:\n%s", got, want)
+	}
 }
