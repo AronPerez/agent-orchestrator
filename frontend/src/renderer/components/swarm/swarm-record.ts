@@ -185,16 +185,16 @@ function attempts(page: TurnHistory, turnId: string | undefined) {
 }
 
 /**
- * Whether `turnId` is the goal's own turn, one that took a report, or a retry of
+ * Whether `turnId` carried the goal's message, took a report, or was a retry of
  * either. A report can go along with a person's message: that turn is theirs, and
  * so is a retry of it.
  */
 const fromGoal = (page: TurnHistory, turnId: string | undefined, goalTurnId: string, reportTurnIds: readonly string[]) =>
-	attempts(page, turnId).some(({ id, sent, personal }) => id === goalTurnId || (!personal && sent.some((one) => reportTurnIds.includes(one))));
+	attempts(page, turnId).some(({ sent, personal }) => sent.includes(goalTurnId) || (!personal && sent.some((one) => reportTurnIds.includes(one))));
 
-/** The first of `turnId`'s attempts whose own message is not in `page`, unless the turn is a person's anyway. */
-export const unreadAttempt = (page: TurnHistory, turnId: string | undefined): string | undefined =>
-	attempts(page, turnId).find(({ personal, read }) => !personal && !read)?.id;
+/** A personal turn can carry the goal itself even when it cannot match through a report. */
+export const unreadAttempt = (page: TurnHistory, turnId: string | undefined, personalOnly = false): string | undefined =>
+	attempts(page, turnId).find(({ personal, read }) => !read && (!personalOnly || personal))?.id;
 
 /** What `page` says about `turnId` and the turns it is a retry of, without the rest. */
 export function historyOf(page: TurnHistory, turnId: string): TurnHistory {
@@ -241,13 +241,13 @@ const waits = (activity: ConversationActivityRow) =>
 
 /**
  * The turns to look up on older pages of the goal's chat: one where something
- * waits may have taken a report, but the message that would tell is not on `page`.
+ * waits may have carried the goal or a report, but its prompt is not on `page`.
  */
 export function unreadTurns(swarm: Swarm, page: ConversationPage, reportTurnIds: readonly string[]): string[] {
-	if (!page.hasMoreBefore || reportTurnIds.length === 0) return [];
+	if (!page.hasMoreBefore) return [];
 	return page.activities.filter(waits).flatMap((activity) => {
 		const turnId = askedInTurn(page, activity);
-		return fromGoal(page, turnId, swarm.turnId, reportTurnIds) ? [] : (unreadAttempt(page, turnId) ?? []);
+		return fromGoal(page, turnId, swarm.turnId, reportTurnIds) ? [] : (unreadAttempt(page, turnId, reportTurnIds.length === 0) ?? []);
 	});
 }
 

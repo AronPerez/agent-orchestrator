@@ -2948,7 +2948,7 @@ describe("CommandPalette double-click", () => {
 		press(row, 2);
 		expect(navigateMock).not.toHaveBeenCalled();
 
-		const later = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 600);
+		const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600);
 		press(row, 1);
 		later.mockRestore();
 		expect(navigateMock).toHaveBeenCalledTimes(1);

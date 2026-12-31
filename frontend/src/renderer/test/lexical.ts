@@ -1,4 +1,4 @@
-import { act } from "@testing-library/react";
+import { act, fireEvent } from "@testing-library/react";
 import {
 	$getRoot,
 	$isElementNode,
@@ -69,6 +69,15 @@ export async function deleteBackwardInLexicalEditor(field: HTMLElement): Promise
 			$getRoot().selectEnd();
 		}, { discrete: true });
 	});
+	await flushPostPaint();
+}
+
+export async function removeFirstImageChip(field: HTMLElement): Promise<void> {
+	const chip = field.querySelector('[data-composer-token="image"]');
+	const text = chip?.closest("[data-lexical-decorator]")?.nextSibling?.firstChild;
+	if (!text) throw new Error("Expected text after the picture");
+	window.getSelection()?.collapse(text, 0);
+	fireEvent.keyDown(field, { key: "Backspace", keyCode: 8 });
 	await flushPostPaint();
 }
 

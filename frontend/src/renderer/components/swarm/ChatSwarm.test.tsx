@@ -323,6 +323,23 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(rows.findIndex((text) => text?.startsWith("Start swarm"))).toBe(rows.findIndex((text) => text?.startsWith("Mention")) + 1);
 	});
 
+	it.each([worker, orchestrator])("warns about skipping a question only when the message goes to $id", async (of) => {
+		h.snapshot = {
+			items: [{
+				kind: "activity", id: "question", activityKind: "user_input", status: "pending", requestId: "ao-ask-1",
+				sequence: 1, revision: 0, createdAt: "2026-01-01T00:00:00Z", summary: "Which order?",
+			}],
+		};
+		const { user } = renderChat(of);
+		const warning = () => screen.queryByText("Sending a message skips this question.");
+		expect(warning()).toBeVisible();
+		await turnOn(user);
+		if (of === worker) expect(warning()).toBeNull();
+		else expect(warning()).toBeVisible();
+		await user.click(marker()!);
+		expect(warning()).toBeVisible();
+	});
+
 	it("turns Swarm on and off, opening nothing", async () => {
 		const { user } = renderChat();
 

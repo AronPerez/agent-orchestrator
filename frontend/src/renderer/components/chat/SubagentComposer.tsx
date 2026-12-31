@@ -13,7 +13,7 @@ export function SubagentComposer({ sessionId, hostId, snapshot }: {
 	snapshot: ConversationSnapshot;
 }) {
 	const { t } = useTranslation();
-	const turn = activeTurn(snapshot);
+	const turn = activeTurn(snapshot, { controllerStopped: snapshot.controller.state === "stopped" });
 	const commands = useContext(SubagentSourceContext).useCommands(sessionId, hostId, turn?.id);
 	const { acknowledgeAcceptedTurn, pendingAcceptedTurnId } = commands;
 	// The next message can go out once this one's turn is on screen.

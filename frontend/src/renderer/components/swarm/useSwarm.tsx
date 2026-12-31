@@ -78,6 +78,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const remote = useRemoteWorkspaces().data;
 	const workspaces = (hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local) ?? [];
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
+	const sendsHere = sourceSessionId !== undefined && sourceSessionId === orchestrator?.id;
 	const draftId = draftScope.sessionId;
 	const workers = useSwarmStore((state) => state.workers[draftId]) ?? NO_WORKERS;
 	const saved = useSwarmStore((state) => Boolean(state.on[draftId]));
@@ -340,8 +341,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		endSuggestions(draftId);
 	} : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
+		() => ({ draftSessionId: draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };
