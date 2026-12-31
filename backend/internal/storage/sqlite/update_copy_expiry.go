@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -15,7 +17,10 @@ import (
 
 const updateCopyWindow = 7 * 24 * time.Hour
 
-var errUpdateCopyIdentity = errors.New("update database copy file identity unavailable")
+var (
+	errUpdateCopyIdentity = errors.New("update database copy file identity unavailable")
+	errUpdateCopyMismatch = errors.New("the file is not the one recorded for this update")
+)
 
 type updateCopyFile struct {
 	Device   string `json:"device"`
@@ -74,7 +79,7 @@ func BeginUpdateCopyStartup(dataDir, build, handoff string) (*UpdateCopyStartup,
 		return startup, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, keptUpdateCopyError(startup.dir, err)
 	}
 	if handoff != "" && handoff == previous.Handoff {
 		startup.before, _ = quietUpdateCopyFile(startup.dbPath)
@@ -105,22 +110,31 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		return 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, keptUpdateCopyError(s.dir, err)
 	}
 	if receipt.Attempt != "" && !resolvedUpdateCopy(filepath.Dir(s.dbPath), receipt) {
 		return 0, nil
 	}
-	db, err := statUpdateCopyFile(s.dbPath)
-	if err != nil || !receipt.SourceDB.sameFile(db) {
-		return 0, err
-	}
 	copyPath := filepath.Join(s.dir, receipt.Name)
-	copyFile, err := quietUpdateCopyFile(copyPath)
-	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+	db, err := statUpdateCopyFile(s.dbPath)
+	if err != nil {
+		return 0, keptUpdateCopyError(copyPath, err)
+	}
+	if !receipt.SourceDB.sameFile(db) {
+		reportKeptUpdateCopy(copyPath, errors.New("the database is not the one it was copied from"))
 		return 0, nil
 	}
-	if err != nil || copyFile != receipt.Copy {
-		return 0, err
+	copyFile, err := quietUpdateCopyFile(copyPath)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+		reportKeptUpdateCopy(copyPath, err)
+		return 0, nil
+	}
+	if err != nil {
+		return 0, keptUpdateCopyError(copyPath, err)
+	}
+	if copyFile != receipt.Copy {
+		reportKeptUpdateCopy(copyPath, errUpdateCopyMismatch)
+		return 0, nil
 	}
 	previous := s.previous
 	first := now
@@ -142,8 +156,8 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		}
 	}
 	if now.Sub(first) >= updateCopyWindow {
-		if err := os.Remove(copyPath); err != nil {
-			return 0, err
+		if err := removeUpdateCopyFile(copyPath, copyFile); err != nil {
+			return 0, keptUpdateCopyError(copyPath, err)
 		}
 		return copyFile.Size, removeUpdateCopyReceipt(s.dir)
 	}
@@ -306,15 +320,36 @@ func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older upd
 	path := filepath.Join(dir, older.Name)
 	stamp, err := quietUpdateCopyFile(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+		reportKeptUpdateCopy(path, err)
 		return nil
 	}
-	if err != nil || stamp != older.Copy {
-		return err
+	if err != nil {
+		return keptUpdateCopyError(path, err)
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
+	if stamp != older.Copy {
+		reportKeptUpdateCopy(path, errUpdateCopyMismatch)
+		return nil
+	}
+	if err := removeUpdateCopyFile(path, stamp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return keptUpdateCopyError(path, err)
 	}
 	return syncUpdateCopyDirectory(dir)
+}
+
+// keptUpdateCopyError names the kept copy on Windows. macOS and Linux keep the messages they had.
+func keptUpdateCopyError(path string, reason error) error {
+	if runtime.GOOS != "windows" {
+		return reason
+	}
+	return errors.Errorf("kept %s: %w", path, reason)
+}
+
+// reportKeptUpdateCopy logs a refusal that macOS and Linux make silently.
+func reportKeptUpdateCopy(path string, reason error) {
+	if runtime.GOOS != "windows" || errors.Is(reason, os.ErrNotExist) {
+		return
+	}
+	slog.Warn("kept an update database copy that could not be verified", "path", path, "reason", reason)
 }
 
 func validUpdateCopyName(name string) bool {
@@ -383,7 +418,8 @@ func removeUpdateCopyReceipt(dir string) error {
 }
 
 func syncUpdateCopyDirectory(path string) error {
-	if !updateCopyIdentitySupported {
+	// Windows cannot flush a directory opened for reading.
+	if !updateCopyIdentitySupported || runtime.GOOS == "windows" {
 		return nil
 	}
 	dir, err := os.Open(path)

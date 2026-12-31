@@ -43,7 +43,7 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 				return err
 			}
 			if previous == "" {
-				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "No prior ready host release was verified. A database copy will be saved if migration is required. Automatic recovery is unavailable.")
+				_, _ = fmt.Fprintln(cmd.ErrOrStderr(), unverifiedHostNotice(candidate))
 			}
 			return nil
 		},
@@ -84,6 +84,14 @@ func newHostUpdateCommand(c *commandContext) *cobra.Command {
 	restore.Flags().StringVar(&preparedRelease, "prepared-release", "", "Restore release selection before the candidate opened SQLite")
 	parent.AddCommand(prepare, markJSON(restore))
 	return parent
+}
+
+func unverifiedHostNotice(candidate string) string {
+	notice := "No prior ready host release was verified. A database copy will be saved if migration is required. "
+	if selected, err := sqlite.SelectedHostExecutable(candidate); err != nil || selected == "" {
+		return notice + "Automatic recovery is unavailable."
+	}
+	return notice + "The database cannot be restored automatically, but the previous release can still be restarted if the update fails before it opens the database."
 }
 
 func (c *commandContext) previousHostRelease(ctx context.Context, dataDir, candidate string) (string, int) {

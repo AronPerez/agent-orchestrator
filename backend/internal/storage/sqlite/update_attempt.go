@@ -102,6 +102,19 @@ func PreviousHostExecutable(executable, previousExecutable string) (string, erro
 	return releaseExecutable(previous), nil
 }
 
+// SelectedHostExecutable finds the recognized previous release that the host still selects.
+func SelectedHostExecutable(executable string) (string, error) {
+	release, err := hostRelease(executable)
+	if err != nil || release == "" {
+		return "", err
+	}
+	selected, err := PreviousHostExecutable(executable, releaseExecutable(filepath.Join(filepath.Dir(filepath.Dir(release)), "current")))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return selected, err
+}
+
 // PreviouslyServingHostExecutable finds the verified predecessor recorded by a staged release.
 func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid int) (string, error) {
 	selected, err := hostRelease(selectedExecutable)
@@ -128,7 +141,7 @@ func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid 
 
 // RecordHostUpdate prepares a release and reports whether the filesystem lacks file locking.
 func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) (bool, error) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		return false, errUpdateCopyIdentity
 	}
 	release, err := hostRelease(executable)
@@ -182,9 +195,8 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 		if current, err := statUpdateCopyFile(releaseExecutable(release)); err != nil || current != candidate {
 			return false, errors.Join(errors.New("host update candidate changed during preparation"), err)
 		}
-		selected := releaseExecutable(filepath.Join(filepath.Dir(filepath.Dir(release)), "current"))
-		previous, err := PreviousHostExecutable(executable, selected)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		previous, err := SelectedHostExecutable(executable)
+		if err != nil {
 			return false, err
 		}
 		if previous != "" {
@@ -203,7 +215,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 }
 
 func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStartup, error) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		return nil, nil
 	}
 	release, err := hostRelease(executable)

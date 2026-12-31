@@ -413,7 +413,7 @@ func (s *Store) HasCanonical(id domain.SessionID) (bool, error) {
 	if err := validateSessionID(id); err != nil {
 		return false, err
 	}
-	_, err := os.Stat(filepath.Join(s.dataDir, durableDir, string(id)))
+	_, err := os.Lstat(filepath.Join(s.dataDir, durableDir, string(id)))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
@@ -609,6 +609,54 @@ func (s *Store) Exists(ctx context.Context, id domain.SessionID, name string) (b
 	}
 	_ = file.Close()
 	return true, nil
+}
+
+// RemovePreparation deletes the attachment copies staged for an abandoned
+// preparation, except those that owned names.
+func (s *Store) RemovePreparation(ctx context.Context, id domain.SessionID, owned map[string]bool) error {
+	if s == nil || s.dataDir == "" {
+		return nil
+	}
+	if err := validateSessionID(id); err != nil {
+		return err
+	}
+	root, err := s.openCanonicalRoot(ctx, false)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	dir, err := openChildDir(ctx, root, string(id), false, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	empty := true
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !owned[entry.Name()] || validateName(entry.Name()) != nil || !entry.Type().IsRegular() {
+			empty = false
+			continue
+		}
+		if err := dir.Remove(entry.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if empty {
+		return root.Remove(string(id))
+	}
+	return nil
 }
 
 // RemoveSession removes canonical files only when the owning session row was
