@@ -5274,7 +5274,7 @@ describe("ChatWorkspace timeline", () => {
 		expect(onResolveInput).toHaveBeenCalledExactlyOnceWith("input-1", "accept", { first_value: "Native" });
 	});
 
-	it.each(["running", "completed"] as const)("keeps answered questions and feedback readable during a %s turn", async (state) => {
+	it.each(["running", "completed"] as const)("keeps an answered question and feedback below the preceding reply in a %s turn", async (state) => {
 		const snapshot = withUserInput("resolved");
 		snapshot.turns[0] = { ...snapshot.turns[0], state };
 		render(<ChatWorkspace snapshot={snapshot} onResolveInput={vi.fn()} />);
@@ -5283,6 +5283,7 @@ describe("ChatWorkspace timeline", () => {
 		expect(screen.queryByRole("group", { name: "Agent question" })).not.toBeInTheDocument();
 		const history = within(screen.getByRole("region", { name: "Agent question history" }));
 		await waitFor(() => expect(history.getByText("Choose a direction")).toBeVisible());
+		expect(showsAbove(/Two files are modified against the base commit/, "Choose a direction")).toBe(true);
 		expect(history.getByText("ACP")).toBeVisible();
 		expect(history.getByText("Please tell me the worktree names first.")).toBeVisible();
 		expect(history.queryByRole("button")).not.toBeInTheDocument();
@@ -5337,7 +5338,7 @@ describe("ChatWorkspace timeline", () => {
 	}
 
 	/** Whether the first text shows above the second in the conversation. */
-	const showsAbove = (first: string, second: string) => {
+	const showsAbove = (first: string | RegExp, second: string) => {
 		const log = within(screen.getByRole("log", { name: "Conversation" }));
 		return Boolean(log.getAllByText(first)[0]!.compareDocumentPosition(log.getAllByText(second)[0]!) & Node.DOCUMENT_POSITION_FOLLOWING);
 	};
