@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CollapsibleHumanBody } from "./CollapsibleHumanBody";
 import { HumanMessageEditor } from "./HumanMessageEditor";
 import { TooltipProvider } from "../ui/tooltip";
+import { rememberAttachmentName } from "../../lib/chat-attachment-names";
+import { lexicalEditorText, removeFirstImageChip, typeBeforePaintInLexicalEditor, typeInLexicalEditor } from "../../test/lexical";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -370,5 +372,174 @@ describe("HumanMessageEditor", () => {
 		// On its own line in the box, under the field, not squeezed into the button row.
 		expect(screen.getByRole("alert").parentElement).toContainElement(screen.getByRole("textbox", { name: "Edit message" }));
 		expect(screen.getByRole("alert").parentElement).not.toContainElement(screen.getByRole("button", { name: "Send edited message" }));
+	});
+});
+
+describe("HumanMessageEditor with a picture inside the words", () => {
+	const first = ".ao/attachments/attachment-ab12.png";
+	const second = ".ao/attachments/attachment-cd34.png";
+	const file = ".ao/attachments/attachment-ef56.pdf";
+	const block = (...paths: string[]) =>
+		`Attached files (read these files in the workspace):\n${paths.map((path) => `- ${path}`).join("\n")}`;
+	const message = (body: string, ...paths: string[]) => `${body}\n\n${block(...paths)}`;
+	const sent = message(`make ${first} look like ${second} please`, first, second);
+
+	function editorProps(text: string): Parameters<typeof HumanMessageEditor>[0] {
+		return {
+			text,
+			originalText: text,
+			content: [],
+			sessionId: "session-1",
+			apiBaseUrl: "http://127.0.0.1:3002",
+			pending: false,
+			busy: false,
+			onCancel: vi.fn(),
+			onSend: vi.fn(),
+			onDraftChange: vi.fn(),
+		};
+	}
+	function open(text = sent, more: Partial<Parameters<typeof HumanMessageEditor>[0]> = {}) {
+		const props = { ...editorProps(text), ...more };
+		const element = (next = props) => <TooltipProvider><HumanMessageEditor {...next} /></TooltipProvider>;
+		const view = render(element());
+		return {
+			props,
+			update: (next: Partial<typeof props>) => view.rerender(element({ ...props, ...next })),
+			field: () => screen.getByRole("textbox", { name: "Edit message" }),
+			chips: () => [...view.container.querySelectorAll<HTMLElement>('[data-composer-token="image"]')],
+			send: () => screen.getByRole("button", { name: "Send edited message" }),
+		};
+	}
+
+	it("draws each picture where it sits in the words, not its path", () => {
+		const { field, chips } = open();
+		expect(field()).toHaveFocus();
+		expect(field()).toHaveTextContent("make Image 1 look like Image 2 please");
+		expect(field()).not.toHaveTextContent(".ao/attachments");
+		expect(chips().map((chip) => chip.querySelector("img")?.getAttribute("src"))).toEqual([
+			`http://127.0.0.1:3002/api/v1/sessions/session-1/preview/files/${first}`,
+			`http://127.0.0.1:3002/api/v1/sessions/session-1/preview/files/${second}`,
+		]);
+	});
+
+	it("uses the picture name remembered for the edited session", () => {
+		const path = ".ao/attachments/attachment-1.png";
+		rememberAttachmentName(path, "diagram.png", "session-1");
+		try {
+			expect(open(message(`see ${path}`, path)).chips()[0]).toHaveAttribute("title", "diagram.png");
+		} finally {
+			rememberAttachmentName(path, undefined, "session-1");
+		}
+	});
+
+	it("numbers a picture as the attached files above it do", () => {
+		const { chips } = open(message(`${second} is the new one`, first, second));
+		expect(chips()).toHaveLength(1);
+		expect(chips()[0]).toHaveTextContent("Image 2");
+	});
+
+	it("sends the typed text with each picture still in its place", async () => {
+		const { field, props, send } = open();
+		expect(send()).toBeDisabled();
+		await typeInLexicalEditor(field(), " now");
+		const edited = message(`make ${first} look like ${second} please now`, first, second);
+		expect(props.onDraftChange).toHaveBeenLastCalledWith(edited);
+		expect(send()).toBeEnabled();
+		fireEvent.click(send());
+		expect(props.onSend).toHaveBeenCalledWith(edited);
+	});
+
+	it("sends the newest text even before the editor has reported it", async () => {
+		const { field, props } = open();
+		typeBeforePaintInLexicalEditor(field(), "!");
+		fireEvent.keyDown(field(), { key: "Enter", metaKey: true });
+		expect(props.onSend).toHaveBeenCalledWith(message(`make ${first} look like ${second} please!`, first, second));
+	});
+
+	it("does not send an unchanged message, and Escape cancels", () => {
+		const { field, props } = open();
+		fireEvent.keyDown(field(), { key: "Enter", metaKey: true });
+		expect(props.onSend).not.toHaveBeenCalled();
+		fireEvent.keyDown(field(), { key: "Escape" });
+		expect(props.onCancel).toHaveBeenCalledTimes(1);
+	});
+
+	it("takes a picture out of the words as one piece and still sends the file", async () => {
+		const { field, props, chips } = open();
+		await removeFirstImageChip(field());
+		expect(chips()).toHaveLength(1);
+		expect(lexicalEditorText(field())).not.toContain(first);
+		expect(screen.getByRole("list", { name: "Attached files" }).querySelectorAll("img")).toHaveLength(2);
+		expect(props.onDraftChange).toHaveBeenLastCalledWith(expect.stringContaining(block(first, second)));
+	});
+
+	it("keeps the same field when its last picture is deleted", async () => {
+		const { field, chips } = open(message(`${first} here`, first));
+		const before = field();
+		await removeFirstImageChip(before);
+		expect(chips()).toHaveLength(0);
+		expect(field()).toBe(before);
+	});
+
+	it.each([
+		["blank lines and indentation", `one\n\n  two ${first}\n\tthree`],
+		["links and code", `see https://example.com/a?b=1 and www.example.com \`${first}\` \`x\`\n- item`],
+		["a path that is not attached", `${first} beside .ao/attachments/attachment-99.png`],
+		["names and commands", `@someone /review ${first} @src/app.ts`],
+		["Windows line ends", `one\r\ntwo ${first}`],
+	])("opens %s without changing the message", async (_name, body) => {
+		const { field, props, send } = open(message(body, first));
+		await typeInLexicalEditor(field(), "");
+		expect(props.onDraftChange).not.toHaveBeenCalled();
+		expect(send()).toBeDisabled();
+		await typeInLexicalEditor(field(), "+");
+		expect(props.onDraftChange).toHaveBeenLastCalledWith(message(`${body}+`, first));
+	});
+
+	it("names a picture that cannot be loaded", () => {
+		const { chips, update } = open();
+		fireEvent.error(chips()[0]!.querySelector("img")!);
+		expect(chips()[0]!.querySelector("img")).toBeNull();
+		expect(chips()[0]).toHaveTextContent("Image 1");
+		expect(chips()[1]!.querySelector("img")).not.toBeNull();
+		update({ apiBaseUrl: null });
+		expect(chips()[1]!.querySelector("img")).toBeNull();
+		expect(chips()[1]).toHaveTextContent("Image 2");
+	});
+
+	it("takes over a text that comes from outside", () => {
+		const { field, chips, update } = open();
+		update({ text: message(`only ${second} now`, first, second) });
+		expect(chips()).toHaveLength(1);
+		expect(field()).toHaveTextContent("only Image 2 now");
+		update({ text: "no picture at all" });
+		expect(field()).toHaveValue("no picture at all");
+	});
+
+	it("returns to the words after a file is taken off", async () => {
+		const { field, props } = open(message(`look at ${first}`, first, file));
+		screen.getByRole("button", { name: "Remove attachment-ef56.pdf" }).focus();
+		fireEvent.click(screen.getByRole("button", { name: "Remove attachment-ef56.pdf" }));
+		expect(field()).toHaveFocus();
+		expect(props.onDraftChange).toHaveBeenLastCalledWith(message(`look at ${first}`, first));
+	});
+
+	it("cannot be typed in while it is being sent", () => {
+		const { field, update } = open();
+		update({ pending: true });
+		expect(field()).toHaveAttribute("contenteditable", "false");
+	});
+
+	it("offers no menu and explains the branch", () => {
+		const { field } = open();
+		expect(field()).not.toHaveAttribute("aria-expanded");
+		expect(field()).not.toHaveAttribute("aria-autocomplete");
+		expect(field()).toHaveAccessibleDescription("Starts a new conversation branch. Files stay as they are.");
+	});
+
+	it("keeps the plain field for a picture that is only attached", () => {
+		const { field, chips } = open(message("look at this", first));
+		expect(field()).toHaveValue("look at this");
+		expect(chips()).toHaveLength(0);
 	});
 });

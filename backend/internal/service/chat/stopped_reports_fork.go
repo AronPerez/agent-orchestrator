@@ -90,7 +90,7 @@ func (c *Controller) releaseToStopFollowers(ctx context.Context) {
 // sendStoppedReports lets the reports an earlier Stop put back follow turn, the
 // message id was just sent.
 func (s *Service) sendStoppedReports(ctx context.Context, id domain.SessionID, turn domain.ConversationTurn) {
-	release := func() error { return s.reports.SendStopped(context.WithoutCancel(ctx), id) }
+	release := func() error { return s.reports.SendStopped(context.WithoutCancel(ctx), id, turn.ID) }
 	var err error
 	if controller, missing := s.Controller(id); missing == nil {
 		err = controller.unlessPersonStopped(turn, release)

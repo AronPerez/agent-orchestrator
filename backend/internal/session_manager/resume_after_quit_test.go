@@ -2,7 +2,9 @@ package sessionmanager
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -655,6 +657,83 @@ func TestRestartMarkersWaitForAPendingChatReattach(t *testing.T) {
 			}
 			if got := st.sessions["mer-1"].Activity.State; got != domain.ActivityIdle {
 				t.Fatalf("agent is %q, want it resumed once the reattach found it gone", got)
+			}
+		})
+	}
+}
+
+type restartNoticeStore struct {
+	*fakeStore
+	notices []domain.ConversationActivity
+}
+
+func (s *restartNoticeStore) UpsertActivity(_ context.Context, _, _ string, a domain.ConversationActivity, _ time.Time) error {
+	s.notices = append(s.notices, a)
+	return nil
+}
+
+func TestRestartStopsOnHistoryMismatch(t *testing.T) {
+	mismatch := &ports.ChatHistoryUnsettledError{Dimensions: []ports.ChatHistoryMismatchDimension{ports.ChatHistoryMismatchUntrustedUserText}}
+	for _, tc := range []struct {
+		name  string
+		kind  domain.SessionKind
+		state domain.ActivityState
+		cause error
+		retry bool
+	}{
+		{"worker", domain.KindWorker, domain.ActivityActive, errors.Join(mismatch, context.DeadlineExceeded), false},
+		{"both markers", domain.KindOrchestrator, domain.ActivityActive, mismatch, false},
+		{"idle orchestrator", domain.KindOrchestrator, domain.ActivityIdle, mismatch, false},
+		{"marker removal failed", domain.KindWorker, domain.ActivityActive, mismatch, true},
+		{"load timeout", domain.KindWorker, domain.ActivityActive, context.DeadlineExceeded, true},
+		{"failed refresh", domain.KindWorker, domain.ActivityActive, errors.Join(mismatch, ports.ErrChatHistoryLoadFailed), true},
+		{"uncertain shutdown", domain.KindWorker, domain.ActivityActive, errors.Join(mismatch, ports.ErrChatRecoveryInconclusive), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			launcher := &recordingLauncher{startErr: tc.cause}
+			m, st, _ := newChatManager(t, launcher)
+			seedChatResumeSession(st, tc.state)
+			rec := st.sessions["mer-1"]
+			rec.Kind = tc.kind
+			rec.Activity.LastActivityAt = time.Now()
+			st.sessions[rec.ID] = rec
+			st.conversations = map[domain.SessionID]domain.ConversationRecord{rec.ID: {ID: "chat"}}
+			store := &restartNoticeStore{fakeStore: st}
+			m.store = store
+			if err := m.NoteInterruptedWork(ctx); err != nil {
+				t.Fatal(err)
+			}
+			agentsFoundGone(st)
+			if tc.name == "marker removal failed" {
+				path := m.startAfterRestartPath(rec.ID)
+				if err := os.MkdirAll(filepath.Join(path, "child"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := m.noteResumeAfterQuit(rec.ID); err != nil {
+						t.Fatal(err)
+					}
+					var pathErr *os.PathError
+					if err := m.ResumeAfterQuit(ctx); !errors.Is(err, tc.cause) || !errors.As(err, &pathErr) || pathErr.Path != path || len(store.notices) != 0 {
+						t.Fatalf("marker removal failure: notices=%v err=%v", store.notices, err)
+					}
+				}
+				return
+			}
+			if err := m.ResumeAfterQuit(ctx); !errors.Is(err, tc.cause) {
+				t.Fatalf("lost resume error: %v", err)
+			}
+			if err := m.ResumeAfterQuit(ctx); (err != nil) != tc.retry {
+				t.Fatalf("second sweep: %v", err)
+			}
+			if tc.retry {
+				if len(launcher.started) != 2 || len(store.notices) != 0 || !resumeMarked(t, m, rec.ID) {
+					t.Fatal("transient failure stopped retries")
+				}
+				return
+			}
+			if len(launcher.started) != 1 || resumeMarked(t, m, rec.ID) || startMarked(t, m, rec.ID) || len(store.notices) != 1 || store.notices[0].Kind != domain.ActivityKindError || !strings.Contains(store.notices[0].Summary, "history") {
+				t.Fatalf("launches=%d notices=%+v", len(launcher.started), store.notices)
 			}
 		})
 	}

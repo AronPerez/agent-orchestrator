@@ -19,8 +19,7 @@ const usersPrompt = "Deploy on Fridays only, and keep your project's board tidy.
 func TestV2OrchestratorRaisesCallsAndQueuesTheWorkItStarts(t *testing.T) {
 	v2 := orchestratorV2SystemPrompt(promptProject{ID: "mer", Name: "Mercury"})
 	for _, want := range []string{
-		"A choice for them is a decision call (`ao decision raise`), never a chat question",
-		"For other blockers, ask with your ask-the-user question tool",
+		"Every question for the human", "ao decision raise",
 		"Only unasked work adds `--queue-if-full`.",
 		"Queued: `ao task ls --orchestrator mer`; keep no other list.",
 		"While you are paused, only messages wake you;",
@@ -29,9 +28,31 @@ func TestV2OrchestratorRaisesCallsAndQueuesTheWorkItStarts(t *testing.T) {
 			t.Errorf("V2 prompt is missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{"Merge it?", "Build the color picker?"} {
+	for _, unwanted := range []string{"Merge it?", "Build the color picker?", "Other questions go in plain text", "ask with your ask-the-user question tool", "Only the question card"} {
 		if strings.Contains(v2, unwanted) {
 			t.Errorf("V2 prompt still shows the choice %q asked in chat", unwanted)
+		}
+	}
+}
+
+func TestLocalHumanQuestionRouting(t *testing.T) {
+	for name, cfg := range map[string]systemPromptConfig{
+		"manager":     {Role: sessionPromptRoleOrchestrator, V2: true},
+		"chat worker": {Role: sessionPromptRoleWorker, V2: true, Chat: true, OrchestratorSessionID: "mer-1"},
+		"user task":   {Role: sessionPromptRoleWorker, V2: true, Chat: true, StartedByUser: true},
+		"child":       {Role: sessionPromptRoleWorker, V2: true, ParentSessionID: "mer-2"},
+		"terminal":    {Role: sessionPromptRoleWorker, OrchestratorSessionID: "mer-1"},
+	} {
+		prompt := buildSystemPromptText(cfg)
+		for _, want := range []string{"clarification and diagnostics", "Something else", "ao decision search", "ao decision raise", "decision_search", "decision_raise", "Never answer for the human", "Never duplicate an open card the human can see or will receive automatically"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s missing %q", name, want)
+			}
+		}
+		for _, stale := range []string{"ask-the-user question tool", "give results and questions to them in your reply", "ask_user's context field"} {
+			if strings.Contains(prompt, stale) {
+				t.Errorf("%s still directs questions to %q", name, stale)
+			}
 		}
 	}
 }

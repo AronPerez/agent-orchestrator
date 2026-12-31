@@ -58,7 +58,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { labelForHost } from "../lib/host-clients";
 import { isLocal, LOCAL_HOST, refKey, type HostId } from "../lib/hosts";
 import { useShellMaybe } from "../lib/shell-context";
-import { AutomationChangedError } from "../lib/automation-host-error";
+import { AutomationChangedError, automationErrorCode } from "../lib/automation-host-error";
 import { CLOUD_PROJECT_KIND, STANDALONE_PROJECT_KIND, STANDALONE_WORKSPACE_ID } from "../types/workspace";
 import { agentLabel } from "../lib/agent-options";
 import {
@@ -106,6 +106,7 @@ import {
 	type WeekdayCode,
 } from "../lib/automation-schedule";
 import {
+	automationsQueryKeyForHost,
 	useAutomationRuns,
 	useSchedulePreview,
 	useAutomationRunSupported,
@@ -320,6 +321,7 @@ export function AutomationsView() {
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	// The last action that failed from the details, and the row it was for.
 	const [actionError, setActionError] = useState<{ key: string | null; message: string } | null>(null);
+	const [refusedRuns, setRefusedRuns] = useState<Record<string, { updatedAt: number; reason: string }>>({});
 	const cloudItems = cloud.available ? cloud.data : undefined;
 	const automations = [
 		...all.hosts.flatMap((host) => host.automations.map((item) => listHosted(item, host.hostId))),
@@ -403,7 +405,13 @@ export function AutomationsView() {
 		try {
 			await runNow.mutateAsync(item.id);
 		} catch (error) {
-			setActionError({ key: selectedId, message: failureMessage(error, selectedHost, String(error)) });
+			const message = failureMessage(error, selectedHost, String(error));
+			setActionError({ key: selectedId, message });
+			const code = automationErrorCode(error) ?? automationErrorCode(error instanceof Error ? error.cause : undefined);
+			if (selectedId && (code === "AGENT_STOP_UNCONFIRMED" || code === "AUTOMATION_RUN_IN_PROGRESS")) {
+				const updatedAt = queryClient.getQueryState(automationsQueryKeyForHost(selectedHost))?.dataUpdatedAt ?? 0;
+				setRefusedRuns((previous) => ({ ...previous, [selectedId]: { updatedAt, reason: message } }));
+			}
 		}
 	}
 	const clearFilters = () => {
@@ -419,6 +427,8 @@ export function AutomationsView() {
 	const hostOption = hostOptions.find((option) => option.id === hostFilter);
 
 	const emptyShown = !all.isLoading && !localError && !hasAutomations;
+	const refusal = selected && refusedRuns[selected.key];
+	const runRefusal = refusal && all.hosts.some((host) => host.hostId === selectedHost && host.updatedAt === refusal.updatedAt) ? refusal.reason : undefined;
 	const selectedError = actionError && actionError.key === selected?.key ? actionError.message : undefined;
 
 	return (
@@ -557,7 +567,7 @@ export function AutomationsView() {
 			) : selected?.local ? (
 				<AutomationDetails key={selected.key} item={selected.local} hostId={selected.hostId ?? LOCAL_HOST} hostLabel={entryHostLabel(selected)} unavailable={staleHosts.has(selected.hostId ?? LOCAL_HOST)} projectName={entryProjectName(selected)} busy={update.isPending}
 					onClose={closeDetails} onEdit={() => openEdit(selected)} onDelete={() => setDeleteTarget(selected)} onToggle={(enabled) => toggle(selected.local!, enabled)}
-					error={selectedError} runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
+					error={selectedError} runRefusal={runRefusal} runNowPending={runNow.isPending} onRunNow={() => void runAutomationNow(selected.local!)} />
 			) : null}
 			</main>
 			<AutomationFormDialog initialTemplateId={createDraft?.template} open={Boolean(createDraft)} workspaces={workspaces} harnesses={harnesses} hosts={formHosts} hostWorkspaces={remoteWorkspaces} initialHostId={hostFilter || undefined} onHostChange={setCreateHost} cloudOrgId={cloud.available ? cloud.orgId : undefined} cloudCalls={cloud.calls} cloudAccountId={cloud.accountId} cloudHarnesses={chatHarnesses} connectedCloudHarnesses={connectedCloudHarnesses} busy={create.isPending || createCloud.isPending} error={create.error ? failureMessage(create.error, createHost, "") : cloudAutomationErrorMessage(createCloud.error, t, { harness: createCloud.variables?.harness, saving: true })} onOpenChange={(open) => { if (!open) { setCreateDraft(null); createCloud.reset(); } }} onSubmit={async (input) => {
@@ -907,7 +917,7 @@ function RunNowButton({ name, running, pending, disabled = false, offReason, onR
 }
 
 /** The selected automation beside the list: its actions, schedule, runs and prompt. */
-function AutomationDetails({ item, hostId, hostLabel, unavailable = false, projectName, busy, error, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; hostId: HostId; hostLabel?: string; unavailable?: boolean; projectName: string; busy: boolean; error?: string; runNowPending: boolean; onClose: () => void; onEdit?: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
+function AutomationDetails({ item, hostId, hostLabel, unavailable = false, projectName, busy, error, runRefusal, runNowPending, onClose, onEdit, onDelete, onToggle, onRunNow }: { item: Automation; hostId: HostId; hostLabel?: string; unavailable?: boolean; projectName: string; busy: boolean; error?: string; runRefusal?: string; runNowPending: boolean; onClose: () => void; onEdit?: () => void; onDelete: () => void; onToggle: (enabled: boolean) => Promise<void>; onRunNow: () => void }) {
 	const runs = useAutomationRuns(item.id, hostId);
 	const runSupported = useAutomationRunSupported(hostId);
 	const navigate = useNavigate();
@@ -940,7 +950,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 						<CloseButton ref={closeRef} aria-label={t("common.close")} onClick={onClose} />
 					</div>
 					<div className="flex items-center gap-1">
-						{offersRunNow ? <RunNowButton name={item.displayName} running={runOpen} pending={runNowPending} disabled={unavailable} offReason={runNotClosed ? t("automations.runNow.notClosed") : undefined} onRun={onRunNow} /> : null}
+						{offersRunNow ? <RunNowButton name={item.displayName} running={runOpen || Boolean(runRefusal)} pending={runNowPending} disabled={unavailable} offReason={runNotClosed ? t("automations.runNow.notClosed") : runRefusal} onRun={onRunNow} /> : null}
 						{onEdit ? (
 							<Button type="button" size="sm" variant="secondary" aria-label={t("automations.edit.aria", { name: item.displayName })} disabled={unavailable} onClick={onEdit}>
 								<Pencil aria-hidden="true" className="size-icon-sm" />

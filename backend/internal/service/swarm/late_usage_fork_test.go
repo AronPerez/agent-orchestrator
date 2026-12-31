@@ -338,12 +338,16 @@ func (d databaseUsage) SwarmUsageBefore(ctx context.Context, id domain.SessionID
 func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 	begins := time.Date(2026, 1, 2, 4, 0, 0, 200_000_000, time.UTC)
 	for name, test := range map[string]struct {
-		harness domain.AgentHarness
-		kind    domain.UsageSourceKind
-		shown   time.Time
+		harness    domain.AgentHarness
+		kind       domain.UsageSourceKind
+		shown      time.Time
+		lateOutput *int64
+		wantOutput int64
 	}{
-		"Goose, in the second later work began": {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second)},
-		"a reply with no time":                  {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}},
+		"Goose, in the second later work began": {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second), new(int64(10)), 500},
+		"a reply with no time":                  {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}, new(int64(10)), 500},
+		"Goose, both counts rise":               {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second), new(int64(600)), 600},
+		"no time, output missing":               {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}, nil, 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _, builder, finished := endedSwarm(t)
@@ -353,12 +357,12 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 			source, err := w.store.InsertUsageSource(w.ctx, domain.UsageSourceRecord{BindingID: binding.ID, Kind: test.kind, NativeSessionID: "native", ArtifactPath: "/tmp/usage", FileIdentity: "one", State: domain.UsageSourcePending, UpdatedAt: finished})
 			w.must(err)
 			offset := int64(0)
-			replied := func(model string, at time.Time, input, output, nanos int64) {
+			replied := func(model string, at time.Time, input int64, output *int64, nanos int64) {
 				t.Helper()
 				none := int64(0)
 				w.must(w.store.ApplyUsageChunk(w.ctx, source.ID, offset, finished, domain.SourceCursorState{ByteOffset: offset + 1, State: domain.UsageSourceActive, UpdatedAt: finished}, []domain.ModelUsageEvent{{
 					ProviderID: domain.UsageProviderAnthropic, ModelID: model, MeasurementKind: domain.UsageMeasurementNativeReported, SourceEventKey: model, CreatedAt: at,
-					Tokens: domain.UsageTokenMetrics{InputTokens: &input, CachedInputTokens: &none, UncachedInputTokens: &input, OutputTokens: &output},
+					Tokens: domain.UsageTokenMetrics{InputTokens: &input, CachedInputTokens: &none, UncachedInputTokens: &input, OutputTokens: output},
 					Costs:  domain.UsageEventCosts{EstimatedCostNanos: &nanos, PricingVersion: "test"},
 				}}))
 				offset++
@@ -371,7 +375,7 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 					t.Fatalf("%s: usage = %+v, want %d input tokens", why, got, input)
 				}
 			}
-			replied("model-a", test.shown, 10, 500, 2e9)
+			replied("model-a", test.shown, 10, new(int64(500)), 2e9)
 			shows("before later work", 10, 500, 2, "model-a")
 
 			w.clock = begins.Add(-time.Minute - 2*time.Second)
@@ -379,10 +383,10 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 				t.Fatalf("later work began at %s, want %s", next, begins)
 			}
 			shows("once later work began", 10, 500, 2, "model-a", domain.SwarmInexactMissingCounts)
-			replied("model-b", finished.Add(-time.Second), 5000, 10, 1e9)
-			shows("with a late reply", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+			replied("model-b", finished.Add(-time.Second), 5000, test.lateOutput, 1e9)
+			shows("with a late reply", 5000, test.wantOutput, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
 			w.remove(builder)
-			shows("after the session's delete", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+			shows("after the session's delete", 5000, test.wantOutput, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
 		})
 	}
 }
