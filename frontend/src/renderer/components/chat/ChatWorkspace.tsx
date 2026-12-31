@@ -346,7 +346,11 @@ import {
 	activeTurn,
 	activityPlan,
 	answeredQuestionRequestId,
+	askingTurns,
 	can,
+	isChildTurnStep,
+	isHumanRun,
+	isTurnlessQuestion,
 	isCompaction,
 	orchestratorModeMarker,
 	pendingV2MarkerId,
@@ -10827,7 +10831,7 @@ function groupByTurn(
 	const byTurn = new Map(snapshot.turns.map((turn) => [turn.id, turn]));
 	const groups: TimelineGroup[] = [];
 	const groupForTurn = new Map<string, TimelineGroup>();
-	const askedIn = askingTurns(snapshot, notDrawn);
+	const askedIn = askingTurns(snapshot, notDrawn, carriedInto);
 
 	for (const item of snapshot.items) {
 		const turnId = carriedInto.get(item) ?? item.turnId ?? askedIn.get(item);
@@ -11095,53 +11099,6 @@ function reportsWhereTheyArrived(groups: readonly TimelineGroup[], byTurn: Reado
 	return { placed, hosts, waiting };
 }
 
-/** An ask_user question, which the daemon files under no turn. */
-const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
-	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
-
-/**
- * The turn each ask_user question with no turn of its own was asked in: one that ran at
- * that time and began before the question in the chat's order. The daemon files these
- * questions under no turn, since they stay open after it.
- *
- * Times are whole seconds, so the turn that ended and the next one can both match. The
- * later one whose agent had already written asked it; with neither, the one that ended.
- * A subagent's own turn runs beside the one that asked, and may have no step yet.
- */
-function askingTurns({ items, turns }: ConversationSnapshot, notDrawn?: ReadonlySet<string>): ReadonlyMap<ConversationItem, string> {
-	const questions = items.filter(isTurnlessQuestion);
-	const askedIn = new Map<ConversationItem, string>();
-	if (questions.length === 0) return askedIn;
-	const childTurns = new Set<string>();
-	const firstRow = new Map<string, number>();
-	const firstWritten = new Map<string, number>();
-	for (const item of items) {
-		const turnId = carriedInto.get(item) ?? item.turnId;
-		if (turnId === undefined) continue;
-		if (isChildTurnStep(item)) childTurns.add(turnId);
-		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
-		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
-	}
-	const ran = turns
-		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id))
-		.map((turn) => ({
-			id: turn.id,
-			startedAt: Date.parse(turn.startedAt ?? ""),
-			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
-			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
-			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
-		}))
-		.filter(({ startedAt }) => Number.isFinite(startedAt))
-		.sort((a, b) => a.startedAt - b.startedAt);
-	for (const question of questions) {
-		const at = Date.parse(question.createdAt);
-		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
-		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
-		if (turn) askedIn.set(question, turn.id);
-	}
-	return askedIn;
-}
-
 /** A plan row showing only its own steps; the same object while those do not change, so the row keeps its identity. */
 const ownPlanRows = new WeakMap<ConversationActivity, ConversationActivity>();
 function ownPlanRow(item: ConversationActivity, own: ConversationPlan): ConversationActivity {
@@ -11151,10 +11108,6 @@ function ownPlanRow(item: ConversationActivity, own: ConversationPlan): Conversa
 	const row = { ...item, detail: { ...item.detail, steps: own.steps } };
 	ownPlanRows.set(item, row);
 	return row;
-}
-
-function isChildTurnStep(item: ConversationItem): boolean {
-	return item.kind === "activity" && item.detail?.childTurn === true;
 }
 
 type TurnChanges = Pick<TimelineGroup, "diff" | "artifacts">;
@@ -11473,10 +11426,6 @@ function splitTurn(
 			},
 		};
 	});
-}
-
-function isHumanRun(item: ConversationItem | undefined): boolean {
-	return (item?.kind === "message" && item.role === "user") || (item?.kind === "activity" && isSteer(item));
 }
 
 /** Conversation records that stay readable outside a settled turn's folded work. */
