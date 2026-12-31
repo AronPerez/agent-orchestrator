@@ -218,3 +218,13 @@ export function startupProgressMessage(progress: DaemonStartupProgress): string;
 - Where cloning is refused (other volume, non-APFS, Linux, Windows), the backup still succeeds, the log shows a start line and progress lines, and `starting.json` carries a percentage.
 - The app banner names the backup, with a percentage when known, and returns to the generic message when no fresh `starting.json` exists.
 - Both touched Go packages pass whole without `-race`; new tests pass with `-race`; frontend vitest, typecheck and design lint are clean.
+
+## Changes during execution
+
+The code differs from the plan above in these places. Each was decided while the plan ran; the pull request carries the reasons.
+
+- **Clone conditions (Tasks 1 and 2).** A clone is tried only on macOS (`cloneSupported`), and only when a full copy would also have fit (free space and the file size limit), so the existing disk-space refusal still applies. A checkpoint is issued only when `ao.db-wal` is not empty, and never through the read-only connection of a managed host update, whose rollback needs the database files untouched.
+- **Retry tracking (Task 2).** The checkpoint runs before the source is stamped, so a retry still recognises the copy after a clone.
+- **Status file (Task 3).** `openStore` keeps its four parameters and calls `openStoreReporting`. A finished copy removes `starting.json`. The percent stops at 99. The file is written without a sync (`hookutil.AtomicWriteFileNoSync`), and a failed write is logged once.
+- **App (Task 4).** The app ignores the file's `pid`, because the daemon that copies is often not the app's own child, and relies on the 15 s freshness window. `DaemonStatus` carries two flat fields, `startupPhase` and `startupPercent`. The poll runs on its own one-second timer in `frontend/src/main/startup-progress-poller.ts`, not inside `startDaemonInner`.
+- **Verification (Task 5).** No daemon or desktop app was started. The large-database check ran the daemon's own store open with the status writer from a throwaway test against a 3 GB database. The banner in the real app was not exercised.
