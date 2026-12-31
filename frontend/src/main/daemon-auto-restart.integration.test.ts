@@ -23,6 +23,7 @@ const functions = new Set([
 	"startDaemon", "startDaemonInner", "killDaemon", "readRunFileState", "cancelDaemonAutoRestart",
 	"scheduleDaemonAutoRestart", "daemonAutoRestartMarkerMatches", "stopDaemon", "reportDaemonRestartFailure", "startDaemonForRestart", "restartDaemon",
 	"refreshDaemonStatus", "handleBrowserRuntimeRejection", "flushDaemonUsage", "retireSideChatsOnQuit", "shouldPreserveAgentsOnQuit",
+	"stagedHostExecutable", "recoverStagedHost", "confirmHostRestore", "recordDesktopInstallChildFailure", "completeInstallerHostRecovery",
 ]);
 const controllerSource = source.statements.filter((node) => {
 	if (ts.isFunctionDeclaration(node)) return functions.has(node.name?.text ?? "");
@@ -59,10 +60,13 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon } = {}) {
+function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon; staged?: string; lockUnsupported?: boolean; missingStagedExecutable?: boolean } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
-	const read = vi.fn(async () => {
+	let selected = options.staged;
+	const restore = vi.fn(async (_executable: string, _args: string[]): Promise<{ stdout: string }> => ({ stdout: "" }));
+	const read = vi.fn(async (filename?: string) => {
+		if (filename?.endsWith(".ao-update.json")) return JSON.stringify({ desktop: selected === options.staged, lock_unsupported: options.lockUnsupported });
 		if (marker instanceof Error) throw marker;
 		return marker;
 	});
@@ -115,6 +119,15 @@ function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shel
 		shouldReplaceDaemonForStartup, keepAliveForReplacement, gracefullyReplaceDaemonForBrowser: replace,
 		shouldLinkOnAttach: () => false, establishSupervisorLink, resolveDaemonFromPort: direct,
 		waitForDesktopInstallDaemon: options.handoff ?? waitForDesktopInstallDaemon,
+		realpath: async (filename: string) => {
+			if (selected && filename.endsWith("/host/current")) return path.dirname(path.dirname(path.dirname(selected)));
+			if (options.missingStagedExecutable && filename === options.staged) {
+				throw Object.assign(new Error("missing executable"), { code: "ENOENT" });
+			}
+			return filename.includes("/current/") ? selected : filename;
+		},
+		execFileAsync: restore, sameCanonicalPath: (first: string, second: string) =>
+			(first.includes("/current/") ? selected : first) === second,
 		resolvedDaemonPort: () => 3001, readDaemonProbe: probe, daemonIdentityError: () => null, APP_BUILD_IDENTITY: "",
 		runFilePath: () => "/owned/running.json", parseRunFile, readFile: read, rm: unlink,
 		portHolderPidToReplace, readProcessStartMs, processAlive: () => false,
@@ -146,6 +159,8 @@ function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shel
 		},
 		setShellEnvReady(promise: Promise<void>) { shellEnvReady = promise; },
 		setMarker(value: string | Error) { marker = value; },
+		selectHost(value: string) { selected = value; },
+		restore,
 		quitTelemetry, shutdownDaemonForDesktopQuit,
 		setUpdateRestart(value: boolean) { updateRestart = value; },
 		markPreserveAgentsOnQuit: () => vm.runInContext("preserveAgentsOnQuit = true", context),
@@ -834,6 +849,102 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		await vi.advanceTimersByTimeAsync(1000);
 		expect(h.scopeLaunchFailed()).toBe(false);
 		expect(h.lifecycleLog).toHaveBeenCalledWith("daemon_restart_decision", expect.objectContaining({ cause: "ungraceful_exit", decision: "restart" }));
+	});
+
+	it.each(["installer", "login item"])("reports %s staged update recovery only once the prior host child is ready", async (source) => {
+		const host = "/owned/home/.ao/host";
+		const candidate = `${host}/releases/20260102000000-2/resources/daemon/ao`;
+		const previous = `${host}/releases/20260101000000-1/resources/daemon/ao`;
+		const converted = "/owned/data/backups/converted/ao.db";
+		const selected = `${host}/current/resources/daemon/ao`;
+		const h = setup("darwin", {
+			shell: true, command: source === "installer" ? `exec ${selected} daemon` : `exec '${selected}' daemon`, staged: candidate,
+			env: { AO_KEEP_DAEMON: "1" },
+		});
+		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
+		h.restore.mockImplementation(async () => {
+			h.selectHost(previous);
+			return { stdout: JSON.stringify({ previous_executable: previous, converted_database: converted }) };
+		});
+		await h.start();
+		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
+		h.crash(1);
+		await vi.advanceTimersByTimeAsync(250);
+		expect(h.restore).toHaveBeenCalledExactlyOnceWith(candidate, ["host-update", "restore", "--pid", "42"], expect.anything());
+		expect(h.children).toHaveLength(2);
+		expect(h.spawn).toHaveBeenLastCalledWith(previous, ["daemon"], expect.objectContaining({
+			shell: false, env: { AO_OWNER: "persistent" },
+		}));
+		expect(h.status().hostUpdateRecovery).toBeUndefined();
+		h.probe.mockImplementation(async (_port, endpoint) => endpoint === "readyz"
+			? { service: "agent-orchestrator-daemon", status: "ready", pid: 43, executablePath: previous }
+			: null);
+		h.setMarker(JSON.stringify({ pid: 43, port: 3001, startedAt: new Date().toISOString() }));
+		await vi.advanceTimersByTimeAsync(100);
+		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted });
+	});
+
+	it("uses the packaged helper to recover a staged candidate that cannot spawn", async () => {
+		const host = "/owned/home/.ao/host";
+		const release = `${host}/releases/20260102000000-2`;
+		const candidate = `${release}/resources/daemon/ao`;
+		const previous = `${host}/releases/20260101000000-1/resources/daemon/ao`;
+		const h = setup("darwin", {
+			shell: true, command: `exec '${host}/current/resources/daemon/ao' daemon`, staged: candidate,
+			missingStagedExecutable: true, env: { AO_KEEP_DAEMON: "1" },
+		});
+		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
+		h.restore.mockImplementation(async () => {
+			h.selectHost(previous);
+			return { stdout: JSON.stringify({ previous_executable: previous, converted_database: "" }) };
+		});
+		await h.start();
+		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
+		const child = h.children.at(-1)!;
+		Object.defineProperty(child, "pid", { value: undefined });
+		child.emit("error", Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" }));
+		await vi.advanceTimersByTimeAsync(250);
+		expect(h.restore).toHaveBeenCalledExactlyOnceWith(
+			"/owned/lab/daemon/ao", ["host-update", "restore", "--pid", "0", "--prepared-release", release], expect.anything(),
+		);
+		expect(h.spawn).toHaveBeenLastCalledWith(previous, ["daemon"], expect.objectContaining({ shell: false }));
+		expect(h.status().hostUpdateRecovery).toBeUndefined();
+		h.probe.mockImplementation(async (_port, endpoint) => endpoint === "readyz"
+			? { service: "agent-orchestrator-daemon", status: "ready", pid: 43, executablePath: previous }
+			: null);
+		h.setMarker(JSON.stringify({ pid: 43, port: 3001, startedAt: new Date().toISOString() }));
+		await vi.advanceTimersByTimeAsync(100);
+		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted: "" });
+	});
+
+	it.each(["exit code", "signal", "spawn error"])("preserves the staged upgrade %s alongside the recovery notice", async (failure) => {
+		const host = "/owned/home/.ao/host";
+		const candidate = `${host}/releases/20260102000000-2/resources/daemon/ao`;
+		const h = setup("darwin", {
+			shell: true, command: `exec '${host}/current/resources/daemon/ao' daemon`, staged: candidate,
+			lockUnsupported: true, env: { AO_KEEP_DAEMON: "1" },
+		});
+		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
+		await h.start();
+		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
+		let cause: string;
+		switch (failure) {
+			case "signal":
+				h.crash(null, "SIGTERM");
+				cause = "Daemon exited with SIGTERM";
+				break;
+			case "spawn error":
+				h.children.at(-1)!.emit("error", new Error("spawn EACCES"));
+				cause = "spawn EACCES";
+				break;
+			default:
+				h.crash(1);
+				cause = "Daemon exited with code 1";
+		}
+		await vi.advanceTimersByTimeAsync(250);
+		expect(h.restore).not.toHaveBeenCalled();
+		expect(h.status().message).toContain(cause);
+		expect(h.status().message).toContain("Automatic recovery is unavailable");
 	});
 
 	it("labels a nonzero exit without a run file distinctly from a graceful one", async () => {

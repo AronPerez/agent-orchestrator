@@ -405,7 +405,7 @@ func TestServerRunWithReadyPublishesBeforeCallback(t *testing.T) {
 	ready := make(chan struct{})
 	runErr := make(chan error, 1)
 	go func() {
-		runErr <- srv.RunWithReady(ctx, func() { close(ready) })
+		runErr <- srv.RunWithReady(ctx, nil, func() { close(ready) })
 	}()
 
 	select {

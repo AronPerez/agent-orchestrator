@@ -1615,7 +1615,7 @@ function NewChatFolderPicker({ folders, choice, disabled, onChange }: { folders:
 				menuClassName="max-h-72 w-48"
 				triggerVariant="ghost"
 				// oxlint-disable-next-line shadcn/require-static-classes -- the tray's shared pill (TRIGGER_CLASS), as on the project picker beside it
-				triggerClassName={cn(TRIGGER_CLASS, "w-fit shrink-0")}
+				triggerClassName={cn(TRIGGER_CLASS, "max-w-fit grow basis-3/4")}
 				showCaret={false}
 				action={{
 					label: t("shell.newFolder"),

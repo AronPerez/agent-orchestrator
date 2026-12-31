@@ -660,6 +660,8 @@ let daemonAutoRestartExits: number[] = [];
 let daemonAutoRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let daemonAutoRestartGeneration = 0;
 let daemonAutoRestartStandDown = false;
+let daemonHostRestoreRunning = false;
+let daemonHostRestored: { previous: string; converted: string } | undefined;
 let daemonStartPromise: Promise<DaemonStatus> | null = null;
 let daemonStartAutoRestartIntent: DaemonAutoRestartIntent | undefined;
 let daemonStartEpoch = 0;
@@ -2389,6 +2391,7 @@ function retryFailedEarlyShellEnvProbe(): Promise<void> {
 const daemonInstallHandoff = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_HANDOFF;
 const daemonInstallRelease = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_RELEASE;
 let daemonInstallHandoffSettled = false;
+let daemonInstallStartupFailed = false;
 if (daemonInstallHandoff && daemonInstallRelease) {
 	delete process.env.AO_DESKTOP_INSTALL_HANDOFF;
 	delete process.env.AO_DESKTOP_INSTALL_RELEASE;
@@ -2837,6 +2840,7 @@ async function refreshDaemonStatus(): Promise<DaemonStatus> {
 	if (!launch) return daemonStatus;
 	const existing = await inspectExistingDaemon(launch);
 	if (existing) {
+		if (daemonInstallStartupFailed) await completeInstallerHostRecovery(existing.status);
 		if (!daemonAutoRestartStandDown && browserDaemonOwnershipDecision(appRunId, existing).action === "replace") {
 			return startDaemon({ trigger: "renderer_status" });
 		}
@@ -2853,6 +2857,23 @@ async function refreshDaemonStatus(): Promise<DaemonStatus> {
 		});
 	}
 	return daemonStatus;
+}
+
+async function completeInstallerHostRecovery(status: DaemonStatus): Promise<void> {
+	if (!daemonInstallRelease || status.state !== "ready" || !status.executablePath) return;
+	try {
+		const state = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update-state.json"), "utf8"));
+		const intent = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update.json"), "utf8"));
+		if (state?.restored !== true || typeof intent?.previous_path !== "string") return;
+		const previous = path.join(intent.previous_path, "resources", "daemon", "ao");
+		const selected = path.join(path.dirname(path.dirname(daemonInstallRelease)), "current", "resources", "daemon", "ao");
+		if (!sameCanonicalPath(status.executablePath, previous) || !sameCanonicalPath(selected, previous)) return;
+		process.env.AO_DAEMON_COMMAND = `exec '${selected.replaceAll("'", "'\\''")}' daemon`;
+		daemonInstallStartupFailed = false;
+		status.hostUpdateRecovery = { previous, converted: typeof state.converted === "string" ? state.converted : "" };
+	} catch {
+		return;
+	}
 }
 
 // keepAlive carries a failed launch's captured keep-alive choice into its retry.
@@ -2957,7 +2978,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// Once quit is past its point of no return, no start of any kind may spawn.
 	const startCancelled = () => startEpoch !== daemonStartEpoch || browserQuitRequested ||
 		(autoRestartIntent !== undefined && autoRestartIntent.generation !== daemonAutoRestartGeneration);
-	if (daemonProcess) {
+	if (daemonProcess || daemonHostRestoreRunning || daemonInstallStartupFailed) {
 		return daemonStatus;
 	}
 
@@ -3277,7 +3298,17 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	}
 	const isolation = await planDaemonSpawnIsolation(launch);
 	if (startCancelled()) return daemonStatus;
-	const spawnLaunch = isolation.kind === "scope" ? isolation.launch : launch;
+	const stagedUpdate = await stagedHostExecutable(launch);
+	const stagedExecutable = stagedUpdate?.lockUnsupported ? undefined : stagedUpdate?.executable;
+	const lockUnsupportedMessage = stagedUpdate?.lockUnsupported
+		? "Automatic recovery is unavailable because the data folder does not support file locking."
+		: undefined;
+	if (startCancelled()) return daemonStatus;
+	const restoredExecutable = daemonHostRestored?.previous;
+	const hostExecutable = restoredExecutable ?? stagedUpdate?.executable;
+	const spawnLaunch = hostExecutable
+		? { ...launch, command: hostExecutable, args: ["daemon"], shell: false }
+		: isolation.kind === "scope" ? isolation.launch : launch;
 
 	// Capture the spawned handle locally so the async lifecycle listeners act only
 	// on THIS process. Without this, a stale exit from an already-stopped daemon
@@ -3310,6 +3341,13 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
 		}
 		if (startCancelled()) return daemonStatus;
+		const hostDir = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
+		const selectedHostExecutable = path.join(hostDir, "current", "resources", "daemon", "ao");
+		if (restoredExecutable && !sameCanonicalPath(selectedHostExecutable, restoredExecutable)) {
+			daemonHostRestored = undefined;
+			setDaemonStatus({ state: "error", code: "not_ready", exitReason: "update_recovery_failed", message: "The selected host release changed before the previous service could start." });
+			return daemonStatus;
+		}
 		forceReplaceAdoptedRequested = false;
 		const daemonOutputStream = logDrain?.output ?? "ignore";
 		lifecycleLog("daemon_spawn", {
@@ -3324,7 +3362,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		child = spawn(spawnLaunch.command, spawnLaunch.args, {
 			cwd: launch.cwd,
 			env: daemonEnv(keep),
-			shell: launch.shell,
+			shell: spawnLaunch.shell,
 			detached: true,
 			// Hide the daemon's console on a Windows GUI launch (no flashing terminal).
 			windowsHide: true,
@@ -3382,6 +3420,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		const pid = reportedPid ?? child.pid;
 		lifecycleLog("daemon_ready", { daemonPid: pid ?? null, supervisorPid: child.pid ?? null, port, startupMs: Date.now() - spawnedAtMs });
 		setDaemonStatus({ state: "ready", port, pid });
+		if (daemonHostRestored && pid !== undefined) void confirmHostRestore(port, pid, daemonHostRestored);
 		// The renderer opens event streams on a *.localhost name only while the
 		// daemon also serves [::1] at this port; its probe says whether it does.
 		void readDaemonProbe(port, "healthz").then((probe) => {
@@ -3471,10 +3510,15 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "child_error", daemonPid: child.pid ?? null, current: daemonProcess === child }, error);
 		if (daemonProcess !== child) return;
 		daemonProcess = null;
-		if (daemonStoppingProcess === child) daemonStoppingProcess = null;
+		const requestedStop = daemonStoppingProcess === child;
+		if (requestedStop) daemonStoppingProcess = null;
+		if (!requestedStop && stagedUpdate && !stagedUpdate.lockUnsupported && child.pid === undefined) {
+			void recoverStagedHost(stagedUpdate.executable, 0, keep, stagedUpdate.release);
+			return;
+		}
 		setDaemonStatus({
 			state: "error",
-			message: error.message,
+			message: lockUnsupportedMessage ? `${error.message}. ${lockUnsupportedMessage}` : error.message,
 			details: daemonOutput.trim() || undefined,
 			code: "spawn_failed",
 		});
@@ -3542,9 +3586,10 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		supervisorLink?.dispose();
 		supervisorLink = null;
 		daemonAutoRestartStandDown = true;
+		const exitMessage = signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`;
 		setDaemonStatus({
 			state: "stopped",
-			message: signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`,
+			message: !portConfirmed && lockUnsupportedMessage ? `${exitMessage}. ${lockUnsupportedMessage}` : exitMessage,
 			details: daemonOutput.trim() || undefined,
 			code: "exited",
 			exitCode: code,
@@ -3572,8 +3617,15 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 					signal,
 				})
 			) {
-				scheduleDaemonAutoRestart(exitedPid, runFile.present, keep, observed);
+				scheduleDaemonAutoRestart(exitedPid, runFile.present, keep, observed, !portConfirmed ? stagedExecutable : undefined, !portConfirmed);
 			} else {
+				if (!portConfirmed && stagedExecutable && exitedPid !== null && code !== null && code !== 0 && !runFile.present) {
+					void recoverStagedHost(stagedExecutable, exitedPid, keep);
+					return;
+				}
+				if (!portConfirmed && exitedPid !== null && code !== null && code !== 0 && !runFile.present) {
+					void recordDesktopInstallChildFailure(exitedPid);
+				}
 				lifecycleLog("daemon_restart_decision", {
 					...observed,
 					decision: "no_restart",
@@ -3588,6 +3640,89 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	}
 
 	return daemonStatus;
+}
+
+async function recordDesktopInstallChildFailure(pid: number): Promise<void> {
+	if (!daemonInstallHandoff || !daemonInstallRelease || daemonInstallStartupFailed) return;
+	try {
+		const state = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update-state.json"), "utf8"));
+		if (state?.ready || state?.pid !== pid || daemonProcess || browserQuitRequested) return;
+		daemonInstallStartupFailed = true;
+		await writeFile(path.join(daemonInstallHandoff, "daemon-failed"), `${pid}\n`, { flag: "wx", mode: 0o600 });
+	} catch (error) {
+		console.warn("Could not report the failed desktop update daemon to the installer", error);
+	}
+}
+
+async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<{ executable: string; release: string; lockUnsupported: boolean } | undefined> {
+	if (process.platform !== "darwin" || launch.source !== "configured" || daemonInstallHandoff) return;
+	const host = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
+	const selected = path.join(host, "current", "resources", "daemon", "ao");
+	const installerCommand = `exec ${selected.replace(/[\s"'\\`$&;|<>()*?\[\]{}!#~^,]/g, "\\$&")} daemon`;
+	if (launch.command !== installerCommand && launch.command !== `exec '${selected.replaceAll("'", "'\\''")}' daemon`) return;
+	try {
+		const release = await realpath(path.join(host, "current"));
+		const expectedDir = await realpath(path.join(host, "releases"));
+		if (path.dirname(release) !== expectedDir || !/^\d{14}-\d+$/.test(path.basename(release))) return;
+		const executable = path.join(release, "resources", "daemon", "ao");
+		try {
+			if (await realpath(executable) !== executable) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
+		const record = JSON.parse(await readFile(path.join(release, ".ao-update.json"), "utf8"));
+		if (record?.desktop !== true) return;
+		if (record.lock_unsupported === true) return { executable, release, lockUnsupported: true };
+		try {
+			const state = JSON.parse(await readFile(path.join(release, ".ao-update-state.json"), "utf8"));
+			if (state?.ready || state?.restored) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
+		return { executable, release, lockUnsupported: false };
+	} catch {
+		return;
+	}
+}
+
+async function recoverStagedHost(executable: string, pid: number, keep: boolean, preparedRelease?: string): Promise<void> {
+	if (daemonHostRestoreRunning || daemonProcess || browserQuitRequested) return;
+	daemonHostRestoreRunning = true;
+	try {
+		setDaemonStatus({ state: "starting", message: "Recovering the previous Orchestrator service after an update failed." });
+		const helper = preparedRelease
+			? ((!app.isPackaged && process.env.AO_DEV_DAEMON_BINARY?.trim()) ||
+				path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)))
+			: executable;
+		const args = ["host-update", "restore", "--pid", String(pid)];
+		if (preparedRelease) args.push("--prepared-release", preparedRelease);
+		const { stdout } = await execFileAsync(helper, args, { env: daemonEnv(keep) });
+		const restored = JSON.parse(stdout);
+		if (typeof restored?.previous_executable !== "string" || typeof restored?.converted_database !== "string") {
+			throw new AoError("HOST_UPDATE_RESTORE_RESPONSE_INVALID", "The recovery command did not report the restored release and converted database.");
+		}
+		daemonHostRestored = { previous: restored.previous_executable, converted: restored.converted_database };
+	} catch (error) {
+		setDaemonStatus({ state: "error", code: "not_ready", exitReason: "update_recovery_failed", message: "The update failed and the previous service could not be restored automatically.", details: error instanceof Error ? error.message : String(error) });
+		return;
+	} finally {
+		daemonHostRestoreRunning = false;
+	}
+	if (!browserQuitRequested) await startDaemonForRestart(undefined, "auto_restart", keep);
+}
+
+async function confirmHostRestore(port: number, pid: number, result: { previous: string; converted: string }): Promise<void> {
+	for (let attempt = 0; attempt < 20 && daemonStatus.state === "ready" && daemonStatus.pid === pid && daemonHostRestored === result; attempt++) {
+		const probe = await readDaemonProbe(port, "readyz");
+		if (probe?.pid === pid && probe.executablePath && sameCanonicalPath(probe.executablePath, result.previous)) {
+			if (daemonStatus.state === "ready" && daemonStatus.pid === pid && daemonHostRestored === result) {
+				daemonHostRestored = undefined;
+				setDaemonStatus({ ...daemonStatus, hostUpdateRecovery: result });
+			}
+			return;
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 250));
+	}
 }
 
 // Opt-in Linux isolation (AO_DAEMON_SCOPE=systemd): see linux-daemon-scope.ts.
@@ -3666,6 +3801,8 @@ function scheduleDaemonAutoRestart(
 	runFilePresent: boolean,
 	keepAlive: boolean,
 	observed: Record<string, string | number | boolean | null> = {},
+	stagedExecutable?: string,
+	preReadiness = false,
 ): void {
 	if (browserQuitRequested || crashedPid === null) {
 		lifecycleLog("daemon_restart_decision", { ...observed, decision: "no_restart", cause: browserQuitRequested ? "app_quitting" : "pid_unknown" });
@@ -3684,7 +3821,11 @@ function scheduleDaemonAutoRestart(
 		recentExits: recentExits.length,
 		...(plan.action === "restart" ? { attempt: plan.attempt, delayMs: plan.delayMs } : {}),
 	});
-	if (plan.action === "give_up") return;
+	if (plan.action === "give_up") {
+		if (stagedExecutable) void recoverStagedHost(stagedExecutable, crashedPid, keepAlive);
+		else if (preReadiness) void recordDesktopInstallChildFailure(crashedPid);
+		return;
+	}
 	const intent = { generation: daemonAutoRestartGeneration, crashedPid, runFilePresent, keepAlive };
 	const cancelCause = () => daemonProcess ? "newer_daemon_running" : browserQuitRequested ? "app_quitting" : "superseded_by_user_action";
 	daemonAutoRestartTimer = setTimeout(() => {

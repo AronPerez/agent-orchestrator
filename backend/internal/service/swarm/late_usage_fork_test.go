@@ -474,6 +474,28 @@ func TestSubagentsOfLaterWorkDoNotMakeTheCountPartial(t *testing.T) {
 	}
 }
 
+func TestSubagentDeletedBeforeFirstUsageRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		offset  time.Duration
+		reasons []domain.SwarmInexactReason
+	}{
+		"before later work": {-time.Millisecond, []domain.SwarmInexactReason{domain.SwarmInexactSubagents}},
+		"at later work":     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.serve(databaseSubagents{w.store})
+			w.clock = w.again(builder).Add(test.offset - time.Second)
+			helper := w.spawn("shop", domain.KindSubagent, "helper", builder)
+			w.remove(helper)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			wantUsage(t, "first read after deletion", w.opened(builder).Usage, 5, 2, "model-a", test.reasons...)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 7, 1e9))
+			wantUsage(t, "late usage", w.opened(builder).Usage, 12, 3, "model-a", test.reasons...)
+		})
+	}
+}
+
 // A terminal session's status names no turn, so its record has no finish to count from.
 func TestAWorkerThatFinishedInATerminalKeepsItsCount(t *testing.T) {
 	w, boss, builder := openGoal(t)

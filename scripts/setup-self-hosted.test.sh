@@ -2,7 +2,7 @@
 set -euo pipefail
 
 script="$(cd "$(dirname "$0")" && pwd)/setup-self-hosted.sh"
-tmp="$(mktemp -d)"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/ao-installer-test.XXXXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/bin" "$tmp/pkg/resources/daemon" "$tmp/pkg/resources/acp-runtime/node/bin" \
 	"$tmp/pkg/resources/acp-runtime/node_modules/@agentclientprotocol/claude-agent-acp/dist"
@@ -18,6 +18,35 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 printf '%s\n' '#!/bin/sh' '[ "${TEST_GLIBC:-2.35}" = none ] && exit 1' 'echo "glibc ${TEST_GLIBC:-2.35}"' > "$tmp/bin/getconf"
 chmod +x "$tmp/bin/getconf"
 printf '%s\n' '#!/bin/sh' 'case "$1" in' \
+	'  host-update)' \
+	'    if [ "${TEST_AO_UNVERIFIED_CAPABILITY:-}" = 1 ]; then exit 126; fi' \
+	'    if [ "${TEST_AO_LEGACY_CANDIDATE:-}" = 1 ]; then' \
+	'      if [ "${3:-}" = --help ]; then printf "%s\n" "Usage:" "  ao [command]"; exit 0; fi' \
+	'      printf "%s\n" '\''unknown command "host-update"'\'' >&2' \
+	'      exit 1' \
+	'    fi' \
+	'    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf "%s\n" "  --staged"; exit 0; fi' \
+	'    if [ "$2" = prepare ] && [ "${TEST_AO_PREPARE_REFUSE:-}" = 1 ]; then' \
+	'      echo "cannot prepare host update before verifying data directory lock support" >&2; exit 1' \
+	'    fi' \
+	'    if [ "$2" = prepare ] && [ "${TEST_AO_LOCK_UNSUPPORTED:-}" = 1 ]; then' \
+	'      echo "Automatic recovery is unavailable because the data folder does not support file locking." >&2' \
+	'      echo lock-unsupported; exit 0' \
+	'    fi' \
+	'    if [ "$2" = restore ]; then' \
+	'      [ "${TEST_AO_RESTORE_REFUSE:-}" != 1 ] || exit 1' \
+	'      [ "$3" = --installer ] && [ -n "${TEST_AO_RESTORE_TARGET:-}" ] || exit 1' \
+	'      release="$(readlink "$TEST_AO_HOST_ROOT/current")" || exit 1' \
+	'      [ "$release" != "$TEST_AO_RESTORE_TARGET" ] || exit 1' \
+	'      if [ "${TEST_AO_REMOVE_CANDIDATE:-0}" = 1 ]; then' \
+	'        [ "${4:-}" = --prepared-release ] && [ "${5:-}" = "$release" ] && [ "$0" != "$release/resources/daemon/ao" ] && [ ! -e "$release/resources/daemon/ao" ] || exit 1' \
+	'        echo packaged-recovery >> "$TEST_LAUNCHCTL_LOG"' \
+	'      else' \
+	'        [ "$0" = "$release/resources/daemon/ao" ] || exit 1' \
+	'      fi' \
+	'      ln -sfn "$TEST_AO_RESTORE_TARGET" "$TEST_AO_HOST_ROOT/current" || exit 1' \
+	'      printf '\''{"converted_database":""}\n'\''' \
+	'    fi ;;' \
 	'  status)' \
 	'    if [ -n "${TEST_AO_BLOCK_FILE:-}" ]; then' \
 	'      : > "${TEST_AO_BLOCK_FILE}.ready"' \
@@ -35,7 +64,7 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'        TEST_AO_STATE=ready TEST_AO_EXE="$TEST_AO_HOST_ROOT/current/resources/daemon/ao"' \
 	'      fi' \
 	'    fi' \
-	'    printf '\''{"state":"%s","executablePath":"%s"}\n'\'' "${TEST_AO_STATE:-stopped}" "${TEST_AO_EXE:-}" ;;' \
+	'    printf '\''{"state":"%s","executablePath":"%s","pid":4321}\n'\'' "${TEST_AO_STATE:-stopped}" "${TEST_AO_EXE:-}" ;;' \
 	'  remote|remote-host)' \
 	'    [ "$1" = remote ] && [ -n "${TEST_AO_LEGACY:-}" ] && exit 1' \
 	'    [ "$1" = remote ] && [ -z "${2:-}" ] && set -- remote status' \
@@ -458,6 +487,13 @@ SH
 		cat > "$tmp/pkg/resources/daemon/ao" <<'SH'
 #!/bin/sh
 case "$1" in
+  host-update)
+    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf '%s\n' '  --staged'; fi
+    if [ "$2" = restore ]; then
+      [ "$3" = --installer ] && [ ! -f "$TEST_DAEMON_ALIVE" ] && [ -n "$TEST_PRIOR_RELEASE" ] || exit 1
+      ln -sfn "$TEST_PRIOR_RELEASE" "$AO_HOST_INSTALL_DIR/current" || exit 1
+      printf '{"converted_database":"%s/converted.db"}\n' "$AO_DATA_DIR"
+    fi ;;
   status)
     if [ -f "$TEST_STALE_PUBLISHED" ]; then
       if [ -f "$TEST_STALE_OBSERVED" ]; then
@@ -864,13 +900,24 @@ PY
 		[[ -x "$prior/resources/daemon/ao" ]]
 		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
 		;;
-	failed-mac-bootstrap|failed-mac-readiness)
+	failed-mac-bootstrap|failed-mac-readiness|failed-mac-candidate-exec|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability|unsupported-mac-lock|unsupported-mac-lock-success|unavailable-mac-lock)
 		rm "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' \
 			'echo "$1" >> "$TEST_LAUNCHCTL_LOG"' \
 			'if [ "$1" = bootstrap ] && [ -n "${TEST_LAUNCHCTL_FAIL_ONCE:-}" ] && [ ! -e "$TEST_LAUNCHCTL_FAIL_ONCE" ]; then' \
+			'  if [ "${TEST_AO_REMOVE_CANDIDATE:-0}" = 1 ]; then' \
+			'    release="$(readlink "$TEST_AO_HOST_ROOT/current")" || exit 1' \
+			'    [ "$release" != "$TEST_AO_RESTORE_TARGET" ] || exit 1' \
+			'    rm -- "$release/resources/daemon/ao" || exit 1' \
+			'  fi' \
 			'  : > "$TEST_LAUNCHCTL_FAIL_ONCE"; exit 1' \
+			'fi' \
+			'if [ "$1" = print ]; then' \
+			'  if [ "${TEST_AO_REMOVE_CANDIDATE:-0}" = 1 ] && [ -f "$TEST_LAUNCHCTL_FAIL_ONCE" ] && [ "$(readlink "$TEST_AO_HOST_ROOT/current")" = "$TEST_AO_RESTORE_TARGET" ]; then' \
+			'    printf "%s\n" "state = running" "pid = 4321"; exit 0' \
+			'  fi' \
+			'  exit 1' \
 			'fi' > "$tmp/bin/launchctl"
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl"
 		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
@@ -878,29 +925,109 @@ PY
 			TEST_AO_READY_AFTER_INSTALL=1 TEST_LAUNCHCTL_LOG="$tmp/initial-launch.log" \
 			/bin/bash "$script" --bundle "$bundle" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
 		good="$(readlink "$tmp/host/current")"
-		failure=()
+		fail_once=""
+		restore_target=""
+		legacy_candidate=0
+		refuse_restore=0
+		unverified_capability=0
+		prepare_refuse=0
+		lock_unsupported=0
+		upgrade_ready=0
+		remove_candidate=0
 		args=(--bundle "$bundle")
 		plist="$tmp/home/Library/LaunchAgents/dev.aoagents.self-hosted.plist"
 		if [[ "$1" == failed-mac-bootstrap ]]; then
-			failure=(TEST_LAUNCHCTL_FAIL_ONCE="$tmp/fail-once")
+			fail_once="$tmp/fail-once"
 		else
 			rm "$tmp/bin/sleep"
 			printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/sleep"
 			chmod +x "$tmp/bin/sleep"
 			args+=(--upgrade)
+			restore_target="$good"
+			if [[ "$1" == failed-mac-candidate-exec ]]; then
+				fail_once="$tmp/fail-once"
+				remove_candidate=1
+			fi
+			if [[ "$1" == legacy-mac-readiness ]]; then legacy_candidate=1; fi
+			if [[ "$1" == refused-mac-restore ]]; then refuse_restore=1; fi
+			if [[ "$1" == unverified-mac-capability ]]; then unverified_capability=1; fi
+			if [[ "$1" == unsupported-mac-lock* ]]; then lock_unsupported=1; fi
+			if [[ "$1" == unsupported-mac-lock-success ]]; then upgrade_ready=1; fi
+			if [[ "$1" == unavailable-mac-lock ]]; then prepare_refuse=1; fi
 			python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"] = {"CUSTOM": "1"}; plistlib.dump(d, open(sys.argv[1], "wb"))' "$plist"
 		fi
+		mkdir -p "$tmp/home/.ao/data"
+		printf '%s\n' 'original database fixture' > "$tmp/home/.ao/data/ao.db"
 		result=0
 		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
-			TEST_AO_READY_FOR_TARGET="$good" TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" "${failure[@]}" \
+			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_RESTORE_TARGET="$restore_target" \
+			TEST_AO_LEGACY_CANDIDATE="$legacy_candidate" TEST_AO_RESTORE_REFUSE="$refuse_restore" \
+			TEST_AO_UNVERIFIED_CAPABILITY="$unverified_capability" TEST_AO_PREPARE_REFUSE="$prepare_refuse" \
+			TEST_AO_LOCK_UNSUPPORTED="$lock_unsupported" \
+			TEST_AO_READY_AFTER_INSTALL="$upgrade_ready" \
+			TEST_AO_REMOVE_CANDIDATE="$remove_candidate" \
+			TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" TEST_LAUNCHCTL_FAIL_ONCE="$fail_once" \
 			/bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
-		if [[ "$1" == failed-mac-readiness ]]; then
+		if [[ "$1" != failed-mac-bootstrap ]]; then
 			grep -q CUSTOM "$plist" || { printf '%s\n' 'Mac upgrade replaced the installed LaunchAgent' >&2; exit 1; }
 		fi
-		[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
-		[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'failed Mac upgrade left the new release active' >&2; exit 1; }
-		[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not restart the previous agent' >&2; exit 1; }
-		[[ "$(grep -c '^bootout$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not unload the failed agent' >&2; exit 1; }
+		if [[ "$upgrade_ready" == 1 ]]; then
+			[[ "$result" == 0 ]] || { cat "$tmp/out" >&2; exit 1; }
+		else
+			[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
+		fi
+		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
+		if [[ "$1" == unverified-mac-capability || "$1" == unavailable-mac-lock ]]; then
+			[[ "$(readlink "$tmp/host/current")" == "$good" && ! -e "$tmp/upgrade-launch.log" ]]
+			if [[ "$1" == unavailable-mac-lock ]]; then grep -q 'before verifying data directory lock support' "$tmp/out"; fi
+		elif [[ "$1" == unsupported-mac-lock* ]]; then
+			[[ "$(readlink "$tmp/host/current")" != "$good" && -x "$good/resources/daemon/ao" ]] ||
+				{ printf '%s\n' 'Unsupported-lock upgrade changed back to the prior release.' >&2; exit 1; }
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]
+			grep -Fq 'Automatic recovery is unavailable' "$tmp/out"
+			if [[ "$upgrade_ready" == 0 ]]; then grep -Fq 'The upgraded release remains selected' "$tmp/out"; fi
+		elif [[ "$1" == refused-mac-restore ]]; then
+			[[ "$(readlink "$tmp/host/current")" != "$good" ]]
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]
+		else
+			[[ "$(readlink "$tmp/host/current")" == "$good" ]] || { printf '%s\n' 'failed Mac upgrade left the new release active' >&2; exit 1; }
+			[[ -f "$tmp/upgrade-launch.log" ]] || { cat "$tmp/out" >&2; exit 1; }
+			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not restart the previous agent' >&2; exit 1; }
+			[[ "$(grep -c '^bootout$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not unload the failed agent' >&2; exit 1; }
+			if [[ "$1" == failed-mac-candidate-exec ]]; then
+				[[ "$(grep -c '^packaged-recovery$' "$tmp/upgrade-launch.log")" == 1 ]]
+				grep -Fq 'The previous Orchestrator service is ready.' "$tmp/out" || { cat "$tmp/out" >&2; exit 1; }
+			fi
+		fi
+		;;
+	unsupported-mac-stop|unsupported-linux-stop)
+		if [[ "$1" == unsupported-mac-stop ]]; then
+			rm "$tmp/bin/uname"
+			printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
+			printf '%s\n' '#!/bin/sh' 'echo "$1" >> "$TEST_SERVICE_LOG"' 'if [ "$1" = print ]; then exit 1; fi' > "$tmp/bin/launchctl"
+			chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl"
+			expected=bootstrap
+		else
+			printf '%s\n' '#!/bin/sh' 'echo "$2" >> "$TEST_SERVICE_LOG"' > "$tmp/bin/systemctl"
+			chmod +x "$tmp/bin/systemctl"
+			expected=restart
+		fi
+		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
+			TEST_AO_READY_AFTER_INSTALL=1 TEST_SERVICE_LOG="$tmp/initial-service.log" \
+			/bin/bash "$script" --bundle "$bundle" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
+		good="$(readlink "$tmp/host/current")"
+		mkdir -p "$tmp/home/.ao/data"
+		printf '%s\n' 'original database fixture' > "$tmp/home/.ao/data/ao.db"
+		result=0
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
+			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_LOCK_UNSUPPORTED=1 TEST_AO_STOP_FAIL=1 TEST_SERVICE_LOG="$tmp/service.log" \
+			/bin/bash "$script" --bundle "$bundle" --upgrade > "$tmp/out" 2>&1 || result=$?
+		[[ "$result" != 0 && "$(readlink "$tmp/host/current")" == "$good" ]]
+		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
+		grep -Fq 'Could not stop the running AO daemon' "$tmp/out"
+		[[ "$(grep -c "^$expected\$" "$tmp/service.log")" == 1 ]] ||
+			{ printf '%s\n' 'Pre-switch failure left the prior service stopped.' >&2; exit 1; }
 		;;
 	slow-mac-readiness)
 		rm "$tmp/bin/uname" "$tmp/bin/sleep"

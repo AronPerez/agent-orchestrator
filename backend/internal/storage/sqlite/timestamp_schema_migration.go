@@ -13,48 +13,48 @@ func prepareTimestampSchemaMigration(ctx context.Context, db *sql.DB, versions [
 	if err != nil || len(triggers) == 0 {
 		return nil, err
 	}
+	pending, err := hasPendingSchemaMigration(ctx, db, versions)
+	if err != nil || !pending {
+		return nil, err
+	}
+	if err := suspendTimestampProgressTriggers(ctx, db, triggers); err != nil {
+		return nil, err
+	}
+	return triggers, nil
+}
+
+func hasPendingSchemaMigration(ctx context.Context, db *sql.DB, versions []int64) (bool, error) {
 	var hasHistory bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='goose_db_version')`).Scan(&hasHistory); err != nil {
-		return nil, err
+		return false, err
 	}
 	applied := map[int64]bool{}
 	if hasHistory {
 		rows, err := db.QueryContext(ctx, `SELECT version_id,is_applied FROM goose_db_version ORDER BY id DESC`)
 		if err != nil {
-			return nil, err
+			return false, err
 		}
 		defer func() { _ = rows.Close() }()
 		for rows.Next() {
 			var version int64
 			var done bool
 			if err := rows.Scan(&version, &done); err != nil {
-				return nil, err
+				return false, err
 			}
 			if _, exists := applied[version]; !exists {
 				applied[version] = done
 			}
 		}
 		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-		if err := rows.Close(); err != nil {
-			return nil, err
+			return false, err
 		}
 	}
-	pending := false
 	for _, version := range versions {
 		if !applied[version] {
-			pending = true
-			break
+			return true, nil
 		}
 	}
-	if !pending {
-		return nil, nil
-	}
-	if err := suspendTimestampProgressTriggers(ctx, db, triggers); err != nil {
-		return nil, err
-	}
-	return triggers, nil
+	return false, nil
 }
 
 func timestampProgressTriggerDefinitions(ctx context.Context, db *sql.DB) (map[string]string, error) {

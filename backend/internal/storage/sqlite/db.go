@@ -138,6 +138,7 @@ type timestampOpenOptions struct {
 	repairDone       chan<- struct{}
 	allowNewerSchema bool
 	dataDirLock      *datadirlock.Lock
+	hostUpdate       *HostUpdateStartup
 }
 
 // Open opens (creating if absent) the SQLite database under dataDir and returns
@@ -170,7 +171,12 @@ func OpenWithSchemaPolicy(dataDir string, allowNewerSchema bool) (*Store, error)
 
 // OpenWithDataDirLock can recover reserved legacy staging files while the caller holds the daemon lock.
 func OpenWithDataDirLock(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock) (*Store, error) {
-	return openWithTimestampOptions(dataDir, timestampOpenOptions{driver: "ao-sqlite", fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock})
+	return (*HostUpdateStartup)(nil).OpenStore(dataDir, allowNewerSchema, lock)
+}
+
+// OpenStore opens the database with the snapshot guard for this startup attempt.
+func (s *HostUpdateStartup) OpenStore(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock) (*Store, error) {
+	return openWithTimestampOptions(dataDir, timestampOpenOptions{fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock, hostUpdate: s})
 }
 
 func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store, error) {
@@ -182,6 +188,18 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 	}
 	if err := checkLegacyDatabasePath(dataDir); err != nil {
 		return nil, err
+	}
+	managedSnapshot := opts.hostUpdate != nil && opts.hostUpdate.record.PreviousPath != ""
+	if managedSnapshot {
+		if opts.dataDirLock == nil {
+			return nil, errors.New("host update snapshot requires the data directory lock")
+		}
+		if err := opts.hostUpdate.snapshotBeforeOpeningWriter(context.Background(), dataDir, opts.allowNewerSchema); err != nil {
+			return nil, err
+		}
+	}
+	if err := opts.hostUpdate.beforeOpeningWriter(); err != nil {
+		return nil, errors.Errorf("mark the host update database writer: %w", err)
 	}
 	dsn := databaseURI(dataDir) + pragmas
 
@@ -197,11 +215,11 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 			return nil, err
 		}
 	}
-	if err := copyBeforeArtifactVersionsMove(context.Background(), writeDB, dataDir, opts.dataDirLock != nil); err != nil {
-		_ = writeDB.Close()
-		return nil, err
+	migrationCopyDir := dataDir
+	if managedSnapshot {
+		migrationCopyDir = ""
 	}
-	if err := migrate(writeDB); err != nil {
+	if err := migrateWithUpdateCopy(writeDB, migrationCopyDir, opts.dataDirLock, opts.hostUpdate); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}
@@ -480,7 +498,7 @@ WHERE is_applied = 1
 	)
 }
 
-func migrate(db *sql.DB) (err error) {
+func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) (err error) {
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
 	goose.SetBaseFS(migrationsFS)
@@ -497,6 +515,42 @@ func migrate(db *sql.DB) (err error) {
 		versions[i] = migration.Version
 	}
 	ctx := context.Background()
+	if dataDir != "" {
+		pending, err := hasPendingSchemaMigration(ctx, db, versions)
+		if err != nil {
+			return errors.Errorf("inspect pending migrations: %w", err)
+		}
+		if pending {
+			var existing bool
+			if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM sqlite_schema)`).Scan(&existing); err != nil {
+				return errors.Errorf("inspect database before migration: %w", err)
+			}
+			if existing {
+				shouldCopy := true
+				locked := lock != nil
+				if lock == nil {
+					migrationLock, err := datadirlock.Acquire(ctx, dataDir, 0)
+					switch {
+					case err == nil:
+						locked = true
+						defer func() { _ = migrationLock.Release() }()
+					case update == nil && errors.Is(err, datadirlock.ErrUnsupported):
+						shouldCopy, err = legacyArtifactCopyNeeded(ctx, db)
+						if err != nil {
+							return err
+						}
+					default:
+						return errors.Errorf("cannot save a pre-migration database copy without the data directory lock: %w", err)
+					}
+				}
+				if shouldCopy {
+					if err := copyBeforeMigration(ctx, db, dataDir, lock != nil, locked, update); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
 	triggers, err := prepareTimestampSchemaMigration(ctx, db, versions)
 	if err != nil {
 		return errors.Errorf("prepare timestamp tracking for schema migrations: %w", err)
