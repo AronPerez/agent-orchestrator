@@ -26,6 +26,7 @@ func (m *Manager) recordAgentLost(ctx context.Context, rec domain.SessionRecord)
 	}
 	if m.needsComputerRestart(rec.ID) {
 		m.keepTurnTimeOnMark(rec)
+		m.keepStartMark(rec.ID)
 	}
 	return m.recordAgentExited(ctx, rec)
 }
@@ -51,5 +52,17 @@ func (m *Manager) keepTurnTimeOnMark(rec domain.SessionRecord) {
 	}
 	if err := os.Chtimes(m.resumeAfterQuitPath(rec.ID), at, at); err != nil && !errors.Is(err, os.ErrNotExist) {
 		m.logger.Warn("reconcile: the mark to resume a killed agent keeps its time", "sessionID", rec.ID, "error", err)
+	}
+}
+
+// keepStartMark notes in the mark to start an orchestrator that it waits for a
+// computer restart, which may take any time. An older version reads only its age.
+func (m *Manager) keepStartMark(id domain.SessionID) {
+	path := m.startAfterRestartPath(id)
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	if err := os.WriteFile(path, []byte("waits for a computer restart"), 0o600); err != nil {
+		m.logger.Warn("reconcile: the mark to start a killed orchestrator keeps its time", "sessionID", id, "error", err)
 	}
 }

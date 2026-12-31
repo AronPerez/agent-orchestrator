@@ -393,18 +393,38 @@ func (s *startingTask) launch(later time.Duration) {
 	s.svc.StopAll(s.t.Context())
 	s.later = later
 	s.serve()
-	_, noMark := os.Stat(s.mark(resumeMarks))
+	written := func(folder string) time.Time {
+		info, err := os.Stat(s.mark(folder))
+		if err != nil {
+			return time.Time{}
+		}
+		return info.ModTime()
+	}
+	resumeBefore, startBefore := written(resumeMarks), written(startMarks)
 	if err := s.manager.NoteInterruptedWork(s.t.Context()); err != nil {
 		s.t.Fatal(err)
 	}
-	if noMark != nil {
+	for folder, before := range map[string]time.Time{resumeMarks: resumeBefore, startMarks: startBefore} {
+		if written(folder).Equal(before) {
+			continue
+		}
 		// A mark written now has the time of this start, not of the test.
 		now := time.Now().Add(later)
-		if err := os.Chtimes(s.mark(resumeMarks), now, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Chtimes(s.mark(folder), now, now); err != nil {
 			s.t.Fatal(err)
 		}
 	}
 	if err := s.manager.Reconcile(s.t.Context()); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+// quit is the end of the app, which a restart of the computer brings too: it stops
+// every agent. The stop of a killed one fails, as before.
+func (s *startingTask) quit() {
+	s.t.Helper()
+	_ = s.manager.StopAgentsForQuit(s.t.Context())
+	if err := s.svc.TerminateAll(s.t.Context()); err != nil {
 		s.t.Fatal(err)
 	}
 }
@@ -469,21 +489,29 @@ func (s *startingTask) nextAgentHasHistory() {
 	}
 }
 
+func (s *startingTask) requireAskedToGoOn(want int) {
+	s.t.Helper()
+	inbox, err := os.ReadFile(filepath.Join(s.agent, "inbox"))
+	if got := strings.Count(string(inbox), "Pick up where you left off"); err != nil || got != want {
+		s.t.Fatalf("the agent was asked %d times to go on, want %d (%v): %s", got, want, err, inbox)
+	}
+}
+
 func TestAKilledAgentComesBackOnceTheComputerRestarted(t *testing.T) {
 	s := newTaskWithARunningCommand(t, true)
 	s.svc.StopAll(t.Context())
 	s.killHostAndAgent()
-	// Hours pass, and the service starts again in between.
+	// Hours pass, and the app quits and starts again in between.
 	for _, later := range []time.Duration{0, 3 * time.Hour} {
 		s.launch(later)
 		s.sweep()
 		s.later += 2 * time.Hour
 		s.sweep()
 		s.expectLost("before the computer restarts", domain.ActivityStatusFailed, domain.ActivityExited)
+		s.quit()
 		s.requireMark(resumeMarks, true)
 	}
 
-	s.svc.StopAll(t.Context())
 	s.restartComputer()
 	s.nextAgentHasHistory()
 	s.launch(6 * time.Hour)
@@ -493,9 +521,7 @@ func TestAKilledAgentComesBackOnceTheComputerRestarted(t *testing.T) {
 		s.sweep()
 	}
 	s.waitForArrival(1)
-	if inbox, err := os.ReadFile(filepath.Join(s.agent, "inbox")); err != nil || strings.Count(string(inbox), "Pick up where you left off") != 1 {
-		t.Fatalf("the agent was not asked once to go on (%v): %s", err, inbox)
-	}
+	s.requireAskedToGoOn(1)
 	s.requireMark(resumeMarks, false)
 }
 
@@ -522,7 +548,7 @@ func TestAKilledAgentStaysStopped(t *testing.T) {
 				s.sweep()
 				s.requireMark(resumeMarks, false)
 			}
-			s.svc.StopAll(t.Context())
+			s.quit()
 			s.restartComputer()
 			s.nextAgentHasHistory()
 			s.launch(tc.restarted)
@@ -535,35 +561,97 @@ func TestAKilledAgentStaysStopped(t *testing.T) {
 	}
 }
 
-// An orchestrator that was idle is started again without a day's limit, as before.
-func TestAKilledOrchestratorStartsOnceTheComputerRestarted(t *testing.T) {
-	s := newStartingTask(t, domain.HarnessQwen)
+func (s *startingTask) runOrchestrator(inTurn bool) {
+	s.t.Helper()
 	s.spawn(ports.SpawnConfig{ProjectID: "project", Kind: domain.KindOrchestrator, Prompt: "first"})
 	s.waitUntilStarted()
 	s.waitForArrival(1)
-	s.answerPrompt(1)
-	s.waitForTurns(domain.TurnStateCompleted)
-	eventually(t, "the orchestrator never got idle", func() bool { return s.record().Activity.State == domain.ActivityIdle })
-	s.svc.StopAll(t.Context())
-	s.killHostAndAgent()
-	s.launch(0)
-	old := time.Now().Add(-23 * time.Hour)
-	if err := os.Chtimes(s.mark(startMarks), old, old); err != nil {
+	want := domain.ActivityActive
+	if !inTurn {
+		s.answerPrompt(1)
+		s.waitForTurns(domain.TurnStateCompleted)
+		want = domain.ActivityIdle
+	}
+	eventually(s.t, "the orchestrator never got "+string(want), func() bool { return s.record().Activity.State == want })
+}
+
+// An orchestrator is started again however long the computer was off. Only a turn
+// of the last day goes on.
+func TestAKilledOrchestratorStartsOnceTheComputerRestarted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		inTurn, ended bool
+		off, tried    time.Duration
+		asked         int
+		stopped       bool
+	}{
+		"idle, off for hours":                    {off: 6 * time.Hour},
+		"idle, off for three days":               {off: 72 * time.Hour},
+		"in a turn, off for hours":               {inTurn: true, off: 6 * time.Hour, asked: 1},
+		"in a turn, off for three days":          {inTurn: true, off: 72 * time.Hour},
+		"in a turn, a person ended it meanwhile": {inTurn: true, ended: true, off: 6 * time.Hour, stopped: true},
+		"idle, not up an hour after the restart": {off: 72 * time.Hour, tried: 61 * time.Minute, stopped: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStartingTask(t, domain.HarnessQwen)
+			s.runOrchestrator(tc.inTurn)
+			s.svc.StopAll(t.Context())
+			s.killHostAndAgent()
+			for _, later := range []time.Duration{0, 3 * time.Hour} {
+				s.launch(later)
+				s.later += 2 * time.Hour
+				s.sweep()
+				if got := s.record().Activity.State; got != domain.ActivityExited || s.arrived() != 0 {
+					t.Fatalf("before the computer restarts the orchestrator reads %s, %d messages", got, s.arrived())
+				}
+				s.quit()
+				s.requireMark(startMarks, true)
+				s.requireMark(resumeMarks, tc.inTurn)
+			}
+			if tc.ended {
+				if err := lifecycle.New(s.st, nil).MarkTerminated(t.Context(), s.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			s.restartComputer()
+			s.nextAgentHasHistory()
+			s.launch(5*time.Hour + tc.off)
+			s.later += tc.tried
+			s.sweep()
+			if !tc.stopped {
+				eventually(t, "the orchestrator never came back", func() bool { return s.record().Activity.State == domain.ActivityIdle })
+			}
+			s.sweep()
+			s.requireMark(startMarks, false)
+			s.requireMark(resumeMarks, false)
+			if tc.stopped {
+				if record := s.record(); record.Activity.State != domain.ActivityExited || record.IsTerminated != tc.ended || s.arrived() != 0 {
+					t.Fatalf("the orchestrator changed: %s, terminated %v, %d messages", record.Activity.State, record.IsTerminated, s.arrived())
+				}
+				return
+			}
+			s.waitForArrival(tc.asked)
+			s.requireAskedToGoOn(tc.asked)
+		})
+	}
+}
+
+// A quit still drops the marks of an agent that was not killed.
+func TestAQuitDropsTheMarksOfAnAgentAPersonStopped(t *testing.T) {
+	s := newStartingTask(t, domain.HarnessQwen)
+	s.runOrchestrator(false)
+	if _, err := s.manager.ExitAgent(t.Context(), s.session); err != nil {
 		t.Fatal(err)
 	}
-	s.later = 30 * time.Minute
-	s.sweep()
-	s.requireMark(startMarks, true)
-
-	s.svc.StopAll(t.Context())
-	s.restartComputer()
-	s.nextAgentHasHistory()
-	s.launch(2 * time.Hour)
-	s.sweep()
-	eventually(t, "the orchestrator never came back", func() bool { return s.record().Activity.State == domain.ActivityIdle })
-	s.sweep()
-	s.requireMark(startMarks, false)
-	if got := s.arrived(); got != 0 {
-		t.Fatalf("the orchestrator got %d messages, want none", got)
+	for _, folder := range []string{resumeMarks, startMarks} {
+		if err := os.MkdirAll(filepath.Dir(s.mark(folder)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(s.mark(folder), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
+	s.quit()
+	s.requireMark(resumeMarks, false)
+	s.requireMark(startMarks, false)
 }

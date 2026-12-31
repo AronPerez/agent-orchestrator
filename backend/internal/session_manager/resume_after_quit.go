@@ -131,10 +131,11 @@ const interruptedFor = 24 * time.Hour
 // sweep gives up on: one over interruptedFor old, or one tried for
 // resumeAfterQuitFor since the later of its writing and this launch. A marker
 // keeps the quit's time, so relaunching again and again does not keep it alive.
-// The hour does not count while only a computer restart can bring it back.
-func (m *Manager) markerExpired(id domain.SessionID, written time.Time) bool {
+// The hour does not count while only a computer restart can bring it back, nor
+// does the day for one written to wait for that.
+func (m *Manager) markerExpired(id domain.SessionID, written time.Time, waits bool) bool {
 	now := m.clock()
-	if now.Sub(written) > interruptedFor {
+	if !waits && now.Sub(written) > interruptedFor {
 		return true
 	}
 	if m.needsComputerRestart(id) {
@@ -246,7 +247,7 @@ func (m *Manager) ResumeAfterQuit(ctx context.Context) error {
 		if entry.IsDir() || m.resumeAfterQuitPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime(), false) {
 			m.logResume("skipped: session not resumed within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearResumeAfterQuit(id)
 			continue
@@ -385,7 +386,7 @@ func (m *Manager) startOrchestratorsAfterRestart(ctx context.Context) error {
 		if entry.IsDir() || m.startAfterRestartPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime(), info.Size() > 0) {
 			m.logResume("skipped: orchestrator not started within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearStartAfterRestart(id)
 			continue
@@ -430,8 +431,7 @@ func (m *Manager) startOrchestratorAfterRestart(ctx context.Context, id domain.S
 		m.clearStartAfterRestart(id)
 		return nil
 	case m.needsComputerRestart(id):
-		// Noted again, as at each start while it still read as running.
-		return m.noteStartAfterRestart(id)
+		return nil
 	}
 	if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
 		if restartHistoryMismatch(ctx, err) {
