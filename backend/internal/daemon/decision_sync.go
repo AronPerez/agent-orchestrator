@@ -89,7 +89,10 @@ func startDecisionSync(ctx context.Context, dataDir string, localOnly bool, stor
 	}
 	var httpClient *http.Client
 	if localOnly {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport := &http.Transport{}
+		if defaultTransport, ok := http.DefaultTransport.(*http.Transport); ok {
+			transport = defaultTransport.Clone()
+		}
 		transport.Proxy = nil
 		httpClient = &http.Client{Transport: transport}
 	}

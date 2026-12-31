@@ -339,6 +339,7 @@ type PeerService struct {
 	*Scheduler
 }
 
+// SyncNow runs an on-demand exchange unless Local only disabled the scheduler.
 func (s PeerService) SyncNow(ctx context.Context, hostID string) ([]SyncResult, error) {
 	if s.Scheduler == nil {
 		return nil, ErrLocalOnly
