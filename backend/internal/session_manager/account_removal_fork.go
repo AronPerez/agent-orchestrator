@@ -13,14 +13,18 @@ import (
 var errStoppedAgentMayRun = errors.New("the agent of a stopped session may still run")
 
 // endAgentForRemoval ends rec's agent, also one that outlived its chat's host:
-// its session reads exited already, yet it may work in the account's folder.
+// its session reads exited already, yet it may work in the account's folder. Such
+// an agent leaves its chat's work open, which is closed once it is proven gone.
 func (m *Manager) endAgentForRemoval(ctx context.Context, rec domain.SessionRecord) error {
 	if rec.Activity.State != domain.ActivityExited {
 		_, err := m.ExitAgent(ctx, rec.ID)
-		if _, gone := persistenthost.OnlyHostExited(err); gone && !m.agentMayStillRun(rec) {
+		switch _, hostExited := persistenthost.OnlyHostExited(err); {
+		case hostExited && !m.agentMayStillRun(rec):
+			m.settleLostAgent(ctx, rec.ID)
 			return errors.Join(m.recordAgentExited(ctx, rec), m.cancelRestart(rec.ID))
-		}
-		if !errors.Is(err, ErrAgentExited) {
+		case err == nil && m.needsComputerRestart(rec.ID):
+			m.settleLostAgent(ctx, rec.ID) // Its shared host was killed, which is no error.
+		case !errors.Is(err, ErrAgentExited):
 			return err
 		}
 	}
@@ -35,6 +39,7 @@ func (m *Manager) endAgentForRemoval(ctx context.Context, rec domain.SessionReco
 	if m.agentMayStillRun(rec) {
 		return errors.Join(errors.Errorf("session %s: %w", rec.ID, errStoppedAgentMayRun), err)
 	}
+	m.settleLostAgent(ctx, rec.ID)
 	return nil
 }
 

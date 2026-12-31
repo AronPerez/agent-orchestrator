@@ -2,6 +2,7 @@ package sessionmanager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -80,6 +81,69 @@ func TestAnAccountStaysForAStoppedChatWhoseAgentMayRun(t *testing.T) {
 			}
 			if got := st.sessions["chat"].Activity.State; got != "" && got != domain.ActivityExited {
 				t.Fatalf("the stopped chat reads %s", got)
+			}
+		})
+	}
+}
+
+// endingLauncher ends the agent of a chat, or leaves it.
+type endingLauncher struct {
+	settlingHealthCheckLauncher
+	end func() error
+}
+
+func (l *endingLauncher) StopChat(context.Context, domain.SessionID) error { return l.end() }
+
+// The open work of a chat is closed once its lost agent is gone, not before. A
+// close that fails keeps no account, and an ordinary stop closes its own work.
+func TestTheWorkOfALostAgentIsClosedOnceItIsGone(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state                     domain.ActivityState
+		stays, closed, closeFails bool
+	}{
+		"its agent ended":                 {state: domain.ActivityExited, closed: true},
+		"its work cannot be closed":       {state: domain.ActivityExited, closed: true, closeFails: true},
+		"its agent may still run":         {state: domain.ActivityExited, stays: true},
+		"a running agent stopped as ever": {state: domain.ActivityActive},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, st, _, _ := newManager()
+			m.dataDir = t.TempDir()
+			var warned bytes.Buffer
+			m.logger = slog.New(slog.NewTextHandler(&warned, nil))
+			// A host that runs, as this test does.
+			dir := filepath.Join(m.dataDir, "chat-hosts", "chat")
+			b, err := json.Marshal(persistenthost.Descriptor{
+				Version: persistenthost.ProtocolVersion, SessionID: "chat", Address: "127.0.0.1:1", Token: "t", PID: os.Getpid(),
+			})
+			if err := errors.Join(err, os.MkdirAll(dir, 0o700), os.WriteFile(filepath.Join(dir, "host.json"), b, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			launcher := &endingLauncher{end: func() error { return os.RemoveAll(dir) }}
+			if tc.stays {
+				launcher.end = func() error { return errors.New("not proven gone") }
+			}
+			if tc.closeFails {
+				launcher.settleErr = errors.New("busy")
+			}
+			m.chat = launcher
+			st.sessions["chat"] = domain.SessionRecord{
+				ID: "chat", ProjectID: "mer", Kind: domain.KindWorker, Harness: domain.HarnessClaudeCode, Mode: domain.SessionModeChat,
+				Activity: domain.Activity{State: tc.state},
+			}
+			var log []string
+			accounts := newTransitionAccounts(&log)
+			accounts.bound = map[domain.SessionID]string{"chat": "acct-b"}
+			m.SetAgentAccounts(accounts)
+
+			if err := m.ExitAgentsOnAccount(ctx, "acct-b"); (err != nil) != tc.stays {
+				t.Fatalf("ExitAgentsOnAccount = %v, want refused %v", err, tc.stays)
+			}
+			if got := len(launcher.settled) == 1; got != tc.closed || len(launcher.settled) > 1 {
+				t.Fatalf("closed the work of %v, want closed %v", launcher.settled, tc.closed)
+			}
+			if got := strings.Contains(warned.String(), "could not be closed"); got != tc.closeFails {
+				t.Fatalf("logged %q, want a warning %v", warned.String(), tc.closeFails)
 			}
 		})
 	}
