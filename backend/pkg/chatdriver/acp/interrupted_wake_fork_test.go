@@ -70,6 +70,7 @@ func TestAMessageSurvivesAServiceStoppedDuringAWake(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStartingTask(t, domain.HarnessQwen)
+			s.sleeps = true
 			connect := s.connect
 			s.connect = func(ctx context.Context, cfg persistenthost.Config) (*persistenthost.Transport, error) {
 				transport, err := connect(ctx, cfg)
