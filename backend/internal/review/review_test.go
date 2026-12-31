@@ -46,6 +46,7 @@ type fakeStore struct {
 	recoverableReviewsErr  error
 	recoveryErrors         map[string]string
 	releasedReviewIDs      []string
+	settledChats           map[string]bool // by review, whether all turns ended
 }
 
 func (f *fakeStore) UpsertReview(_ context.Context, r domain.Review) error {

@@ -86,6 +86,10 @@ type Store interface {
 	ListLiveReviewerHandles(ctx stdctx.Context) ([]domain.ReviewerHandle, error)
 	ListRecoverableChatReviews(ctx stdctx.Context) ([]domain.Review, error)
 	ReviewPassProgress(ctx stdctx.Context, reviewID, clientMessageID string) (lastActivity time.Time, waiting bool, err error)
+	ConversationForReview(ctx stdctx.Context, reviewID string) (domain.ConversationRecord, error)
+	// ReviewerTurnSettlement reports when the reviewer's newest turn ended, and
+	// whether all of its turns have.
+	ReviewerTurnSettlement(ctx stdctx.Context, reviewID, conversationID string) (time.Time, bool, error)
 	RecordReviewChatControllerError(ctx stdctx.Context, id, message string, now time.Time) (bool, error)
 }
 
@@ -2238,7 +2242,8 @@ func legacyReviewerHandle(review domain.Review) string {
 // reached a reviewer are cancelled at once; the rest move to cancelling and
 // become cancelled once the stop is confirmed, inline when it already is,
 // otherwise by the next reaper pass (which force-kills a reviewer that ignores
-// the interrupt for longer than its cancel timeout).
+// the interrupt for longer than its cancel timeout). A lost reviewer whose run
+// has already ended is stopped too, and that run stays as it is.
 func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelResult, error) {
 	if workerID == "" {
 		return CancelResult{}, errors.Errorf("%w: worker session id is required", ErrInvalid)
@@ -2273,6 +2278,9 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 		}
 	}
 	if len(running) == 0 {
+		if err := e.stopLostReviewers(ctx, workerID, nil); err != nil {
+			return CancelResult{}, err
+		}
 		review, ok, err := e.currentReviewForSession(ctx, workerID, harness)
 		if err != nil {
 			return CancelResult{}, err
@@ -2344,6 +2352,9 @@ func (e *Engine) Cancel(ctx stdctx.Context, workerID domain.SessionID) (CancelRe
 				return CancelResult{}, err
 			}
 		}
+	}
+	if err := e.stopLostReviewers(ctx, workerID, running); err != nil {
+		return CancelResult{}, err
 	}
 	cancelled := make([]domain.ReviewRun, 0, len(running))
 	for _, run := range running {
