@@ -129,8 +129,12 @@ import { createListenPortScanner, defaultRunFilePath, parseRunFile } from "./sha
 import type { DaemonStatus } from "./shared/daemon-status";
 import { canonicalPathInside, sameCanonicalPath } from "./shared/path-identity";
 import {
+	isSlowDaemonStartupStatus,
+	parseStartupProgress,
 	refreshSlowDaemonStartupDetails,
 	slowDaemonStartupStatus,
+	STARTUP_PROGRESS_FILE,
+	withStartupProgress,
 } from "./shared/daemon-startup-status";
 import { reloadAppView, toggleAppDevTools } from "./main/app-devtools";
 import { acceptLanguages, applyBrowserIdentity, applyUserAgentFallback } from "./main/browser-identity";
@@ -1351,6 +1355,21 @@ function appendDaemonOutput(text: string): void {
 	daemonOutput = (daemonOutput + text).slice(-MAX_DAEMON_OUTPUT_CHARS);
 	const nextStatus = refreshSlowDaemonStartupDetails(daemonStatus, daemonOutput);
 	if (nextStatus !== daemonStatus) setDaemonStatus(nextStatus);
+}
+
+const STARTUP_PROGRESS_POLL_MS = 1_000;
+
+// Says on a slow-start status what the daemon reports it is waiting on.
+function refreshStartupProgress(handshakePath: string): void {
+	void readFile(path.join(path.dirname(handshakePath), STARTUP_PROGRESS_FILE), "utf8")
+		.then((contents) => parseStartupProgress(contents, Date.now()))
+		.catch(() => null) // no file: nothing to report
+		.then((progress) => {
+			// Applied to the status as it is now: withStartupProgress leaves it
+			// alone if it stopped being a slow start while the file was read.
+			const nextStatus = withStartupProgress(daemonStatus, progress);
+			if (nextStatus !== daemonStatus) setDaemonStatus(nextStatus);
+		});
 }
 
 // Native menu actions share the same release guards as keyboard and titlebar actions.
@@ -6138,6 +6157,13 @@ void app.whenReady().then(async () => {
 	};
 	sampleResources();
 	setInterval(sampleResources, 10 * 60_000).unref();
+	// Its own timer, not part of port discovery: starting.json is often written by
+	// a daemon this app did not start.
+	setInterval(() => {
+		if (!isSlowDaemonStartupStatus(daemonStatus)) return;
+		const handshakePath = runFilePath();
+		if (handshakePath) refreshStartupProgress(handshakePath);
+	}, STARTUP_PROGRESS_POLL_MS).unref();
 	if (process.platform === "darwin") {
 		const poolSize = Math.min(Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10) || 4, 1024);
 		const wakePoolThreads = () => {
