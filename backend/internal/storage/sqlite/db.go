@@ -527,10 +527,12 @@ func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, u
 			}
 			if existing {
 				shouldCopy := true
+				locked := lock != nil
 				if lock == nil {
 					migrationLock, err := datadirlock.Acquire(ctx, dataDir, 0)
 					switch {
 					case err == nil:
+						locked = true
 						defer func() { _ = migrationLock.Release() }()
 					case update == nil && errors.Is(err, datadirlock.ErrUnsupported):
 						shouldCopy, err = legacyArtifactCopyNeeded(ctx, db)
@@ -542,7 +544,7 @@ func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, u
 					}
 				}
 				if shouldCopy {
-					if err := copyBeforeMigration(ctx, db, dataDir, lock != nil, update); err != nil {
+					if err := copyBeforeMigration(ctx, db, dataDir, lock != nil, locked, update); err != nil {
 						return err
 					}
 				}

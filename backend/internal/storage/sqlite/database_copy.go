@@ -53,10 +53,10 @@ func (s *HostUpdateStartup) snapshotBeforeOpeningWriter(ctx context.Context, dat
 			return err
 		}
 	}
-	return copyBeforeMigration(ctx, db, dataDir, true, s)
+	return copyBeforeMigration(ctx, db, dataDir, true, true, s)
 }
 
-func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool, update *HostUpdateStartup) error {
+func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage, locked bool, update *HostUpdateStartup) error {
 	if update != nil {
 		if update.state.PID != os.Getpid() || update.state.Ready {
 			return errors.New("host update snapshot requires an owned startup attempt")
@@ -87,7 +87,14 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 	var retry updateCopyReceipt
 	if update == nil && updateCopyIdentitySupported {
 		retry = pendingCopySource(ctx, db, dataDir)
-		if reusablePendingCopy(ctx, dataDir, retry) {
+		snapshot, exact := verifiedPendingCopy(ctx, dataDir, retry)
+		if exact {
+			return nil
+		}
+		if locked && snapshot.Name != "" {
+			slog.Warn("retaining the original database recovery copy for this retry; later writes are absent",
+				"path", filepath.Join(filepath.Dir(databaseCopyPath(dataDir)), snapshot.Name),
+				"copy_modified_at", time.Unix(0, snapshot.Copy.Modified))
 			return nil
 		}
 	}
@@ -134,15 +141,25 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 
 func pendingCopySource(ctx context.Context, db *sql.DB, dataDir string) updateCopyReceipt {
 	build := daemonmeta.BuildIdentity()
-	ledger, err := migrationLedgerDigest(ctx, db)
-	if err != nil || build == "" {
+	if build == "" {
 		return updateCopyReceipt{}
+	}
+	dbFile, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+	if err != nil {
+		return updateCopyReceipt{}
+	}
+	source := updateCopyReceipt{SourceDB: dbFile, RetryBuild: build}
+	ledger, err := migrationLedgerDigest(ctx, db)
+	if err != nil {
+		return source
 	}
 	files, err := updateDatabaseFiles(dataDir)
-	if err != nil || files["-journal"].Inode != 0 {
-		return updateCopyReceipt{}
+	if err != nil || files["-journal"].Inode != 0 || files[""] != dbFile {
+		return source
 	}
-	return updateCopyReceipt{SourceDB: files[""], RetryBuild: build, RetryLedger: ledger, RetryWAL: committedCopyWAL(files["-wal"])}
+	source.RetryLedger = ledger
+	source.RetryWAL = committedCopyWAL(files["-wal"])
+	return source
 }
 
 func committedCopyWAL(wal updateCopyFile) updateCopyFile {
@@ -152,23 +169,31 @@ func committedCopyWAL(wal updateCopyFile) updateCopyFile {
 	return wal
 }
 
-func reusablePendingCopy(ctx context.Context, dataDir string, source updateCopyReceipt) bool {
-	if source.RetryBuild == "" || source.RetryLedger == "" {
-		return false
+func verifiedPendingCopy(ctx context.Context, dataDir string, source updateCopyReceipt) (updateCopyReceipt, bool) {
+	if source.RetryBuild == "" {
+		return updateCopyReceipt{}, false
 	}
 	dir := filepath.Dir(databaseCopyPath(dataDir))
 	receipt, err := readUpdateCopyReceipt(dir)
-	if err != nil || receipt.Attempt != "" || receipt.RetryBuild != source.RetryBuild || receipt.RetryLedger != source.RetryLedger ||
-		receipt.SourceDB != source.SourceDB || receipt.RetryWAL != source.RetryWAL {
-		return false
+	if err != nil || receipt.Attempt != "" || receipt.CaptureReady || !receipt.FirstHealthy.IsZero() ||
+		receipt.RetryBuild != source.RetryBuild || receipt.RetryLedger == "" || !receipt.SourceDB.sameFile(source.SourceDB) {
+		return updateCopyReceipt{}, false
 	}
 	path := filepath.Join(dir, receipt.Name)
 	stamp, err := quietUpdateCopyFile(path)
 	if err != nil || stamp != receipt.Copy {
-		return false
+		return updateCopyReceipt{}, false
 	}
 	ledger, err := snapshotLedger(ctx, path)
-	return err == nil && ledger == source.RetryLedger
+	if err != nil || ledger != receipt.RetryLedger {
+		return updateCopyReceipt{}, false
+	}
+	current, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+	if err != nil || !source.SourceDB.sameFile(current) {
+		return updateCopyReceipt{}, false
+	}
+	return receipt, current == source.SourceDB && receipt.SourceDB == source.SourceDB &&
+		receipt.RetryLedger == source.RetryLedger && receipt.RetryWAL == source.RetryWAL
 }
 
 func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCopyReceipt) error {
@@ -177,7 +202,7 @@ func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCo
 		return err
 	}
 	files, err := updateDatabaseFiles(dataDir)
-	if err == nil && files["-journal"].Inode == 0 && receipt.SourceDB == source.SourceDB &&
+	if err == nil && source.RetryLedger != "" && files["-journal"].Inode == 0 && receipt.SourceDB == source.SourceDB &&
 		files[""] == source.SourceDB && committedCopyWAL(files["-wal"]) == source.RetryWAL {
 		receipt.RetryBuild = source.RetryBuild
 		receipt.RetryLedger = source.RetryLedger

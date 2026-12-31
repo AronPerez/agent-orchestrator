@@ -17,6 +17,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -1003,7 +1004,7 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 	if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
 		t.Fatal(err)
 	}
-	if !reusablePendingCopy(t.Context(), dir, source) {
+	if _, exact := verifiedPendingCopy(t.Context(), dir, source); !exact {
 		t.Fatal("matching retry could not reuse its snapshot")
 	}
 	mustExec(t, db, `UPDATE fixture SET value = 'changed'`)
@@ -1012,8 +1013,101 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	source.SourceDB, source.RetryWAL = files[""], committedCopyWAL(files["-wal"])
-	if reusablePendingCopy(t.Context(), dir, source) {
-		t.Fatal("changed database generation reused a stale snapshot")
+	receipt, exact := verifiedPendingCopy(t.Context(), dir, source)
+	if receipt.Name != filepath.Base(path) || exact {
+		t.Fatalf("changed database generation must keep only the original recovery point: %q, exact %t", receipt.Name, exact)
+	}
+	for _, control := range []struct {
+		name   string
+		change func(*updateCopyReceipt)
+	}{
+		{"ready", func(r *updateCopyReceipt) { r.CaptureReady = true }},
+		{"different build", func(r *updateCopyReceipt) { r.RetryBuild = "another build" }},
+		{"different database", func(r *updateCopyReceipt) { r.SourceDB.Inode++ }},
+		{"mismatched ledger", func(r *updateCopyReceipt) { r.RetryLedger = "different ledger" }},
+		{"mismatched copy", func(r *updateCopyReceipt) { r.Copy.Inode++ }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			changed := receipt
+			control.change(&changed)
+			if err := writeUpdateCopyReceipt(filepath.Dir(path), changed); err != nil {
+				t.Fatal(err)
+			}
+			if verified, exact := verifiedPendingCopy(t.Context(), dir, source); verified.Name != "" || exact {
+				t.Fatalf("unverified retry was accepted: %q, exact %t", verified.Name, exact)
+			}
+		})
+	}
+}
+
+func TestUnmanagedFailedMigrationRetryKeepsOneSnapshot(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	if daemonmeta.BuildIdentity() == "" {
+		t.Skip("requires a stamped test binary for exact build identity")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := openMigratedDatabaseCopyAt(t, dir, 20261224224125409, pragmas)
+	seedArtifactVersionsByPath(t, db)
+	mustExec(t, db, `CREATE TABLE idx_session_artifact_versions_sha_block (sha256 TEXT);
+DROP INDEX idx_session_artifact_versions_sha;
+CREATE INDEX idx_session_artifact_versions_sha ON idx_session_artifact_versions_sha_block (sha256)`)
+	columns, err := timestampColumns(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareTimestampProgress(ctx, db, columns); err != nil {
+		t.Fatal(err)
+	}
+	triggers, err := timestampProgressTriggerDefinitions(ctx, db)
+	if err != nil || len(triggers) == 0 {
+		t.Fatalf("fixture must have timestamp progress triggers: %d, %v", len(triggers), err)
+	}
+	originalLedger, err := migrationLedgerDigest(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runFailedMigration := func() {
+		t.Helper()
+		if store, err := Open(dir); err == nil {
+			_ = store.Close()
+			t.Fatal("the migration succeeded despite the index collision")
+		} else if !strings.Contains(err.Error(), "index idx_session_artifact_versions_sha already exists") {
+			t.Fatalf("the open failed outside the migration fixture: %v", err)
+		}
+	}
+	runFailedMigration()
+	copyDir := filepath.Dir(databaseCopyPath(dir))
+	first, err := readUpdateCopyReceipt(copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RetryBuild != daemonmeta.BuildIdentity() || first.RetryLedger != originalLedger {
+		t.Fatalf("first snapshot was not bound to the original migration ledger: %+v", first)
+	}
+	currentLedger, err := snapshotLedger(ctx, filepath.Join(dir, "ao.db"))
+	if err != nil || currentLedger == originalLedger {
+		t.Fatalf("the first open must commit an earlier migration: ledger %q, %v", currentLedger, err)
+	}
+	for attempt := range 2 {
+		runFailedMigration()
+		copies, err := filepath.Glob(filepath.Join(copyDir, "ao-before-update*.db"))
+		if err != nil || len(copies) != 1 || filepath.Base(copies[0]) != first.Name {
+			t.Fatalf("retry %d did not retain exactly the original snapshot: %v, %v", attempt+1, copies, err)
+		}
+		current, err := readUpdateCopyReceipt(copyDir)
+		if err != nil || current != first {
+			t.Fatalf("retry %d changed the original snapshot receipt: %+v, %v", attempt+1, current, err)
+		}
+		stamp, err := quietUpdateCopyFile(copies[0])
+		if err != nil || stamp != first.Copy {
+			t.Fatalf("retry %d changed the original snapshot file: %+v, %v", attempt+1, stamp, err)
+		}
 	}
 }
 
