@@ -141,6 +141,7 @@ func TestAReportDueWhileStopEndsTheTurnGoesWithATypedMessage(t *testing.T) {
 			typed(tc.last)
 			w.endsTurn("provider-turn-1", domain.TurnStateInterrupted)
 			if tc.before != "" {
+				w.awaitBack("cannot-build")
 				w.wakes.forDays()
 				w.sentCount(1)
 				w.owes("cannot-build", "")
@@ -187,6 +188,9 @@ func TestAReportDueDuringAStopThatDoesNotHoldItIsSent(t *testing.T) {
 					w.comesDue("cannot-build")
 				}
 				w.endsTurn("provider-turn-1", domain.TurnStateCompleted)
+				if before && tc.err == nil {
+					w.awaitBack("cannot-build") // The Stop is applied after the turn's end is saved.
+				}
 				w.wakes.now = w.wakes.now.Add(time.Hour)
 				w.wakes.retry()
 				w.awaitSnapshot(t, func(store.ConversationSnapshot) bool { return len(w.conv.sentMessages()) == 2 })
