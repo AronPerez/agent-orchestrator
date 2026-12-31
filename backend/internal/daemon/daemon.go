@@ -2304,9 +2304,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			go func() {
 				defer sentryobs.RecoverBackground()
 				defer close(reviewerChatsRecovered)
-				if reconcileErr := reviewSvc.RecoverChatReviewers(ctx); reconcileErr != nil {
-					log.Warn("reviewer chat recovery deferred", "err", reconcileErr)
-				}
+				recoverReviewerChats(ctx, reviewSvc, chatSvc, log)
 			}()
 			if reconcileErr := sessMgr.ReconcileBackground(ctx); reconcileErr != nil {
 				log.Error("background session reconciliation on boot failed", "err", reconcileErr)

@@ -57,7 +57,7 @@ type Store interface {
 	ArchiveReviewsBySession(ctx stdctx.Context, workerID domain.SessionID, now time.Time) error
 	SetReviewInterfaceMode(ctx stdctx.Context, id string, mode domain.ReviewerInterfaceMode, updatedAt time.Time) (bool, error)
 	RestoreReviewLaunchState(ctx stdctx.Context, review domain.Review, now time.Time) (bool, error)
-	SettleReviewChatWork(ctx stdctx.Context, reviewID string, now time.Time) error
+	ReleaseReviewChat(ctx stdctx.Context, reviewID string, now time.Time) error
 	SetSessionReviewerConfig(ctx stdctx.Context, id domain.SessionID, harness domain.ReviewerHarness, config domain.AgentConfig, updatedAt time.Time) (bool, error)
 	GetReviewBySession(ctx stdctx.Context, id domain.SessionID) (domain.Review, bool, error)
 	ClearReviewerHandle(ctx stdctx.Context, id domain.SessionID) error
@@ -2801,8 +2801,9 @@ func (e *Engine) setReviewerInterfaceMode(ctx stdctx.Context, reviewID string, m
 	return nil
 }
 
-// stopReviewChatWork settles durable work even when no controller survived a
-// daemon restart. It runs before replacing the review controller fence.
+// stopReviewChatWork stops a chat reviewer, also one that no controller survived
+// a daemon restart for, before the review's controller fence is replaced. The
+// stop closes the reviewer's turn once its agent is proven gone.
 func (e *Engine) stopReviewChatWork(ctx stdctx.Context, review domain.Review) error {
 	if review.InterfaceMode != domain.ReviewerInterfaceChat {
 		return nil
@@ -2810,7 +2811,7 @@ func (e *Engine) stopReviewChatWork(ctx stdctx.Context, review domain.Review) er
 	if err := e.launcher.Destroy(ctx, reviewerChatHandlePrefix+review.ID); err != nil {
 		return errors.Errorf("stop previous reviewer Chat: %w", err)
 	}
-	return e.store.SettleReviewChatWork(ctx, review.ID, e.clock())
+	return e.store.ReleaseReviewChat(ctx, review.ID, e.clock())
 }
 
 // beginHarnessUse holds the harness against updates until the caller records
