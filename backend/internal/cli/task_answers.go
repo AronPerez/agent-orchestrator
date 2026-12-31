@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -236,6 +237,9 @@ func (conv *taskConversation) standIn(sessionID string, latest int) (int, bool) 
 }
 
 func (act taskActivity) pendingRequest() bool {
+	if act.TurnID == "" && act.ActivityKind == "user_input" && domain.IsDecisionCardRequest(act.RequestID) {
+		return false
+	}
 	return (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending"
 }
 

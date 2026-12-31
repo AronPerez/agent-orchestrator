@@ -3593,12 +3593,14 @@ func TestTaskQuestionAboutAWorkersOwnWorker(t *testing.T) {
 	const turns = `{"id":"t1","state":"completed"},{"id":"tD","state":"running","startedAt":"2026-12-01T10:00:00Z"}`
 	const asking = spawnedW1 + `,{"turnId":"tD","activityKind":"user_input","status":"pending"}`
 	const turnless = spawnedW1 + `,{"activityKind":"user_input","status":"pending","createdAt":"2026-12-01T10:00:02Z"}`
+	const card = spawnedW1 + `,{"activityKind":"user_input","status":"pending","requestId":"ao-decision:dec_1","createdAt":"2026-12-01T10:00:02Z"}`
 	for _, tc := range []struct {
 		name, parent, state, turn, activities, want string
 	}{
 		{"archived parent", "archived", "acknowledged", "tD", asking, taskStatusNeedsInput},
 		{"deleted parent", "deleted", "acknowledged", "tD", asking, taskStatusNeedsInput},
 		{"question without a turn", "deleted", "acknowledged", "tD", turnless, taskStatusNeedsInput},
+		{"pending decision card", "archived", "acknowledged", "tD", card, taskStatusDone},
 		{"delivered to live parent", "live", "acknowledged", "w1t", asking, taskStatusDone},
 		{"another goal's worker", "other", "acknowledged", "tD", asking, taskStatusDone},
 		{"still in delivery", "live", "claimed", "tD", asking, taskStatusDone},
