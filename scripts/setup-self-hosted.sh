@@ -296,6 +296,52 @@ prune_old_releases() {
 }
 printf 'Installed Orchestrator host at %s\n' "$release"
 
+supports_host_update=false
+update_lock_unsupported=false
+if "$upgrade"; then
+	update_help_status=0
+	update_help="$("$release/resources/daemon/ao" host-update prepare --help 2>&1)" || update_help_status=$?
+	if [[ "$update_help_status" == 0 && "$update_help" == *"--staged"* ]]; then
+		supports_host_update=true
+		prepare_update=(host-update prepare)
+		if [[ -n "$replace_running_app" ]]; then prepare_update+=(--staged); fi
+		prepared="$("$release/resources/daemon/ao" "${prepare_update[@]}")"
+		case "$prepared" in
+			"") ;;
+			lock-unsupported) update_lock_unsupported=true ;;
+			*) printf '%s\n' 'Could not verify the prepared update. The current release remains selected.' >&2; exit 1 ;;
+		esac
+	elif [[ "$update_help_status" == 0 && "$update_help" == *"Usage:"* && "$update_help" == *"ao [command]"* ]] ||
+		[[ "$update_help_status" == 1 && "$update_help" == *'unknown command "host-update"'* ]]; then
+		printf '%s\n' 'This release does not support automatic database recovery.' >&2
+	else
+		printf '%s\n' 'Could not verify update recovery support. The current release remains selected.' >&2
+		exit 1
+	fi
+fi
+
+restore_failed_database() {
+	local restored recovery_error="$stage/prepared-recovery-error"
+	local args=(host-update restore --installer)
+	if [[ -n "${1:-}" ]]; then args+=(--pid "$1"); fi
+	if ! restored="$("$resources/daemon/ao" "${args[@]}" --prepared-release "$release" 2>"$recovery_error")" &&
+		! restored="$("$release/resources/daemon/ao" "${args[@]}")"; then
+		if [[ -s "$recovery_error" ]]; then printf '%s\n' "$(< "$recovery_error")" >&2; fi
+		printf 'Recovery could not be verified. Inspect the selected release at %s/current and the database and backups in %s.\n' \
+			"$host_root" "${AO_DATA_DIR:-$HOME/.ao/data}" >&2
+		return 1
+	fi
+	printf '%s' "$restored" | python3 -c 'import json, sys; print(json.load(sys.stdin)["converted_database"])'
+}
+
+report_restored_database() {
+	if [[ -n "$1" ]]; then
+		printf 'Converted database retained at %s. Changes saved during the failed update are absent from the restored data.\n' "$1" >&2
+	else
+		printf '%s\n' 'The previous release was selected without replacing the database.' >&2
+	fi
+}
+
 publish_staged_desktop() {
 	python3 - "$app" "$replace_running_app" "$host_root/current" "$release" "$stage" <<'PY'
 import ctypes, os, signal, sys
@@ -482,6 +528,15 @@ launch_agent_owns_daemon() {
 	pid="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])')" || return 1
 	launch_agent_owns_pid "$pid"
 }
+service_owns_daemon() {
+	if [[ "$platform" == Linux ]]; then
+		local pid
+		pid="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])')" || return 1
+		[[ "$pid" == "$(systemctl --user show -p MainPID --value ao-self-hosted.service)" ]]
+	else
+		launch_agent_owns_daemon
+	fi
+}
 launch_agent_owns_pid() {
 	local pid service field equals service_pid rest
 	pid="$1"
@@ -494,9 +549,9 @@ launch_agent_owns_pid() {
 	done <<< "$service"
 	return 1
 }
-desktop_background_owns_startup_lock() {
+candidate_owns_startup_lock() {
 	local binary="$release/resources/daemon/ao" status pid pattern pids
-	status="$(desktop_status 5 "$binary")" || return 1
+	status="$(desktop_status 5 "$resources/daemon/ao")" || return 1
 	pid="$(python3 -c '
 import fcntl, json, os, stat, sys
 
@@ -517,9 +572,14 @@ except (OSError, ValueError, KeyError, TypeError):
     pass
 sys.exit(1)
 ' <<< "$status")" || return 1
-	launch_agent_owns_pid "$pid" || return 1
 	pattern="$(desktop_process_pattern "$binary")" || return 1
-	pids="$(pgrep -f "$pattern" 2>/dev/null)" && [[ $'\n'"$pids"$'\n' == *$'\n'"$pid"$'\n'* ]]
+	pids="$(pgrep -f "$pattern" 2>/dev/null)" && [[ $'\n'"$pids"$'\n' == *$'\n'"$pid"$'\n'* ]] || return 1
+	printf '%s\n' "$pid"
+}
+desktop_background_owns_startup_lock() {
+	local pid
+	pid="$(candidate_owns_startup_lock)" || return 1
+	launch_agent_owns_pid "$pid"
 }
 wait_for_desktop_host() {
 	local budget="$1" binary="$2" status started deadline remaining progress
@@ -528,7 +588,7 @@ wait_for_desktop_host() {
 	progress=$((SECONDS + 10))
 	while (( (remaining = deadline - SECONDS) > 0 )); do
 		if status="$(desktop_status "$remaining" "$binary")" && status_matches_release "$binary" <<< "$status" &&
-			launch_agent_owns_daemon <<< "$status"; then
+			service_owns_daemon <<< "$status"; then
 			return 0
 		fi
 		((SECONDS < deadline)) || break
@@ -545,7 +605,7 @@ desktop_host_stopped() {
 	local gui="$1" budget="${2:-5}" status
 	! launchctl print "$gui/dev.aoagents.self-hosted" >/dev/null 2>&1 &&
 		desktop_processes_gone &&
-		status="$(desktop_status "$budget" "$release/resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
+		status="$(desktop_status "$budget" "$resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
 }
 desktop_upgrade_ready() {
 	local binary="$release/resources/daemon/ao" status
@@ -603,9 +663,11 @@ if [[ "$platform" == Linux ]]; then
 	fi
 	ln -sfn "$release" "$host_root/current"
 	if ! systemctl --user restart ao-self-hosted.service; then
-		restore_previous_service
-		printf '%s\n' 'Orchestrator service restart failed; inspect the service logs.' >&2
-		exit 1
+		if ! "$upgrade"; then
+			restore_previous_service
+			exit 1
+		fi
+		printf '%s\n' 'Orchestrator service restart failed; checking the exact candidate before recovery.' >&2
 	fi
 	if command -v loginctl >/dev/null && [[ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || true)" != yes ]]; then
 		printf 'To keep Orchestrator running after logout: sudo loginctl enable-linger %s\n' "$(id -un)" >&2
@@ -649,7 +711,7 @@ PY
 		fi
 	}
 	recover_desktop_upgrade() {
-		local gui stopped=false deadline remaining
+		local gui stopped=false deadline remaining failed_pid=""
 		gui="gui/$(id -u)"
 		if ! "$desktop_fallback" && ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
 			desktop_fallback=true
@@ -663,6 +725,14 @@ PY
 			fi
 			remaining=$((deadline - SECONDS))
 			((remaining > 0)) || break
+			if ! "$desktop_fallback_started" && [[ -f "$stage/daemon-failed" ]]; then
+				failed_pid="$(< "$stage/daemon-failed")"
+				if [[ "$failed_pid" =~ ^[1-9][0-9]+$ ]]; then
+					stopped=true
+					break
+				fi
+				failed_pid=""
+			fi
 			if { "$desktop_fallback" || [[ -z "$app_waiter" ]] || ! kill -0 "$app_waiter" 2>/dev/null; } &&
 				desktop_host_stopped "$gui" "$remaining"; then
 				stopped=true
@@ -698,12 +768,23 @@ PY
 			done
 		fi
 		if ! "$stopped"; then
+			if candidate_owns_startup_lock >/dev/null; then
+				printf '%s\n' 'The upgraded service is still starting and owns the data directory. Leaving it in place.' >&2
+				return 1
+			fi
 			printf '%s\n' 'Could not confirm service exit. Leaving the selected release in place to avoid starting a second service.' >&2
 			printf '%s\n' 'If Orchestrator remains unavailable, quit the app completely and inspect the service logs before retrying.' >&2
 			return 1
 		fi
 		desktop_fallback_started=false
-		select_desktop_release "$previous_target" || return 1
+		local converted
+		if "$supports_host_update"; then
+			converted="$(restore_failed_database "$failed_pid")" || return 1
+			report_restored_database "$converted"
+		else
+			select_desktop_release "$previous_target" || return 1
+			report_restored_database ""
+		fi
 		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
 		if launchctl enable "$gui/dev.aoagents.self-hosted" &&
 			launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
@@ -721,7 +802,7 @@ PY
 		printf '%s\n' 'Could not unload the previous Orchestrator LaunchAgent.' >&2
 		exit 1
 	fi
-	if "$launch_app"; then
+	if "$launch_app" && ! "$update_lock_unsupported"; then
 		desktop_rollback_pending=true
 		trap 'exit 130' INT
 		trap 'exit 143' TERM
@@ -755,9 +836,11 @@ PY
 		desktop_deadline=$((SECONDS + 120))
 		desktop_progress=$((SECONDS + 10))
 	elif ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
-		restore_previous_launch_agent
-		printf '%s\n' 'Orchestrator LaunchAgent start failed; inspect its logs.' >&2
-		exit 1
+		if ! "$upgrade"; then
+			restore_previous_launch_agent
+			exit 1
+		fi
+		printf '%s\n' 'Orchestrator LaunchAgent start failed; checking the exact candidate before recovery.' >&2
 	fi
 fi
 
@@ -769,6 +852,7 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 			ready=true
 			break
 		fi
+		[[ ! -f "$stage/daemon-failed" ]] || break
 		if ! "$desktop_fallback_checked" && { ((SECONDS >= desktop_fallback_at)) || ! kill -0 "$app_waiter" 2>/dev/null; }; then
 			desktop_fallback_checked=true
 			if ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
@@ -789,9 +873,11 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 			desktop_progress=$((SECONDS + 10))
 		fi
 	else
-		status="$("$host_root/current/resources/daemon/ao" status --json)"
-		state="$(status_state <<< "$status")"
-		if [[ "$state" == ready ]]; then ready=true; break; fi
+		if status="$("$resources/daemon/ao" status --json)" && state="$(status_state <<< "$status")" &&
+			[[ "$state" == ready ]] && { ! "$upgrade" || status_matches_release "$release/resources/daemon/ao" <<< "$status"; }; then
+			ready=true
+			break
+		fi
 		# Give the service manager a few seconds to spawn the process before trusting "not running".
 		if ((attempt > 5)) && ! service_running; then
 			break
@@ -803,6 +889,10 @@ for ((attempt = 1; attempt <= 900; attempt++)); do
 	sleep 1
 done
 if ! "$ready"; then
+	if "$update_lock_unsupported"; then
+		printf '%s\n' 'The upgraded Orchestrator service did not become ready. Automatic recovery is unavailable because the data folder does not support file locking. The upgraded release remains selected. Inspect the service logs.' >&2
+		exit 1
+	fi
 	if "$launch_app"; then
 		printf '%s\n' 'The upgraded Orchestrator service did not become ready within the startup wait.' >&2
 		if ! recover_desktop_upgrade wait; then
@@ -810,10 +900,43 @@ if ! "$ready"; then
 			exit 1
 		fi
 	else
-		if [[ "$platform" == Linux ]]; then
-			restore_previous_service
-		else
-			restore_previous_launch_agent
+		if ! "$upgrade"; then
+			if [[ "$platform" == Linux ]]; then
+				restore_previous_service
+			else
+				restore_previous_launch_agent
+			fi
+		elif ! service_running && ! candidate_owns_startup_lock >/dev/null; then
+			if ! "$supports_host_update"; then
+				if [[ "$platform" == Linux ]]; then
+					restore_previous_service
+				else
+					restore_previous_launch_agent
+				fi
+				report_restored_database ""
+				printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
+				exit 1
+			fi
+			if [[ "$platform" == Linux ]]; then
+				systemctl --user stop ao-self-hosted.service || exit 1
+			else
+				launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+				if launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" >/dev/null 2>&1; then
+					printf '%s\n' 'Could not unload the upgraded Orchestrator LaunchAgent.' >&2
+					exit 1
+				fi
+			fi
+			if converted="$(restore_failed_database)"; then
+				report_restored_database "$converted"
+				if [[ "$platform" == Linux ]]; then
+					systemctl --user restart ao-self-hosted.service || exit 1
+				else
+					launchctl bootstrap "gui/$(id -u)" "$plist" || exit 1
+				fi
+				if wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
+					printf '%s\n' 'The previous Orchestrator service is ready.' >&2
+				fi
+			fi
 		fi
 		printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
 		exit 1
