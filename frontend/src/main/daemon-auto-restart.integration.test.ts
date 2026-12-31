@@ -878,7 +878,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.status().hostUpdateRecovery).toEqual({ previous, converted });
 	});
 
-	it("reports why a staged upgrade cannot recover on a filesystem without locking", async () => {
+	it.each(["exit code", "signal", "spawn error"])("preserves the staged upgrade %s alongside the recovery notice", async (failure) => {
 		const host = "/owned/home/.ao/host";
 		const candidate = `${host}/releases/20260102000000-2/resources/daemon/ao`;
 		const h = setup("darwin", {
@@ -888,9 +888,23 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.setMarker(Object.assign(new Error("missing"), { code: "ENOENT" }));
 		await h.start();
 		expect(h.spawn).toHaveBeenCalledWith(candidate, ["daemon"], expect.objectContaining({ shell: false }));
-		h.crash(1);
+		let cause: string;
+		switch (failure) {
+			case "signal":
+				h.crash(null, "SIGTERM");
+				cause = "Daemon exited with SIGTERM";
+				break;
+			case "spawn error":
+				h.children.at(-1)!.emit("error", new Error("spawn EACCES"));
+				cause = "spawn EACCES";
+				break;
+			default:
+				h.crash(1);
+				cause = "Daemon exited with code 1";
+		}
 		await vi.advanceTimersByTimeAsync(250);
 		expect(h.restore).not.toHaveBeenCalled();
+		expect(h.status().message).toContain(cause);
 		expect(h.status().message).toContain("Automatic recovery is unavailable");
 	});
 

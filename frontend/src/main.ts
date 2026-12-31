@@ -3301,7 +3301,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	const stagedUpdate = await stagedHostExecutable(launch);
 	const stagedExecutable = stagedUpdate?.lockUnsupported ? undefined : stagedUpdate?.executable;
 	const lockUnsupportedMessage = stagedUpdate?.lockUnsupported
-		? "Orchestrator could not start. Automatic recovery is unavailable because the data folder does not support file locking."
+		? "Automatic recovery is unavailable because the data folder does not support file locking."
 		: undefined;
 	if (startCancelled()) return daemonStatus;
 	const restoredExecutable = daemonHostRestored?.previous;
@@ -3513,7 +3513,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		if (daemonStoppingProcess === child) daemonStoppingProcess = null;
 		setDaemonStatus({
 			state: "error",
-			message: lockUnsupportedMessage ?? error.message,
+			message: lockUnsupportedMessage ? `${error.message}. ${lockUnsupportedMessage}` : error.message,
 			details: daemonOutput.trim() || undefined,
 			code: "spawn_failed",
 		});
@@ -3581,10 +3581,10 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		supervisorLink?.dispose();
 		supervisorLink = null;
 		daemonAutoRestartStandDown = true;
+		const exitMessage = signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`;
 		setDaemonStatus({
 			state: "stopped",
-			message: (!portConfirmed ? lockUnsupportedMessage : undefined)
-				?? (signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`),
+			message: !portConfirmed && lockUnsupportedMessage ? `${exitMessage}. ${lockUnsupportedMessage}` : exitMessage,
 			details: daemonOutput.trim() || undefined,
 			code: "exited",
 			exitCode: code,

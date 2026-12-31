@@ -656,7 +656,7 @@ if [[ "$platform" == Linux ]]; then
 	}
 	systemctl --user stop ao-self-hosted.service || true
 	if ! stop_running_daemon; then
-		if ! "$update_lock_unsupported"; then restore_previous_service; fi
+		restore_previous_service
 		exit 1
 	fi
 	ln -sfn "$release" "$host_root/current"
@@ -806,7 +806,7 @@ PY
 		trap 'exit 143' TERM
 	fi
 	if ! stop_running_daemon; then
-		if ! "$launch_app" && ! "$update_lock_unsupported"; then restore_previous_launch_agent; fi
+		if ! "$launch_app"; then restore_previous_launch_agent; fi
 		exit 1
 	fi
 	if "$launch_app" && ! desktop_processes_gone; then

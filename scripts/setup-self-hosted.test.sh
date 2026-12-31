@@ -974,6 +974,35 @@ PY
 			[[ "$(grep -c '^bootout$' "$tmp/upgrade-launch.log")" == 2 ]] || { printf '%s\n' 'failed Mac upgrade did not unload the failed agent' >&2; exit 1; }
 		fi
 		;;
+	unsupported-mac-stop|unsupported-linux-stop)
+		if [[ "$1" == unsupported-mac-stop ]]; then
+			rm "$tmp/bin/uname"
+			printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
+			printf '%s\n' '#!/bin/sh' 'echo "$1" >> "$TEST_SERVICE_LOG"' 'if [ "$1" = print ]; then exit 1; fi' > "$tmp/bin/launchctl"
+			chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl"
+			expected=bootstrap
+		else
+			printf '%s\n' '#!/bin/sh' 'echo "$2" >> "$TEST_SERVICE_LOG"' > "$tmp/bin/systemctl"
+			chmod +x "$tmp/bin/systemctl"
+			expected=restart
+		fi
+		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
+			TEST_AO_READY_AFTER_INSTALL=1 TEST_SERVICE_LOG="$tmp/initial-service.log" \
+			/bin/bash "$script" --bundle "$bundle" > "$tmp/out" 2>&1 || { cat "$tmp/out" >&2; exit 1; }
+		good="$(readlink "$tmp/host/current")"
+		mkdir -p "$tmp/home/.ao/data"
+		printf '%s\n' 'original database fixture' > "$tmp/home/.ao/data/ao.db"
+		result=0
+		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
+			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_LOCK_UNSUPPORTED=1 TEST_AO_STOP_FAIL=1 TEST_SERVICE_LOG="$tmp/service.log" \
+			/bin/bash "$script" --bundle "$bundle" --upgrade > "$tmp/out" 2>&1 || result=$?
+		[[ "$result" != 0 && "$(readlink "$tmp/host/current")" == "$good" ]]
+		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
+		grep -Fq 'Could not stop the running AO daemon' "$tmp/out"
+		[[ "$(grep -c "^$expected\$" "$tmp/service.log")" == 1 ]] ||
+			{ printf '%s\n' 'Pre-switch failure left the prior service stopped.' >&2; exit 1; }
+		;;
 	slow-mac-readiness)
 		rm "$tmp/bin/uname" "$tmp/bin/sleep"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
