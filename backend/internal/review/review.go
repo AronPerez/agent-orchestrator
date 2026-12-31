@@ -1052,53 +1052,58 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		defer cancel()
 		return failRunsWithContext(settleCtx, domain.ReviewFailureLaunchFailed, err)
 	}
-	for _, stale := range pendingSupersedes {
-		if err := e.supersedeOlderRuns(ctx, workerID, stale.prURL, stale.targetSHA); err != nil {
-			return TriggerResult{}, failPostSpawn(err, true)
+	if deferInitialMessage && handleID == "" {
+		if err := rollbackReplacement(nil); err != nil {
+			return TriggerResult{}, err
 		}
-	}
-	supersededAt := e.clock()
-	for _, run := range supersededOnReplacement {
-		if _, err := e.transitionRun(ctx, run, inFlightRunStatuses, domain.ReviewRunSuperseded, domain.ReviewRunPatch{EndedAt: &supersededAt}); err != nil {
-			return TriggerResult{}, failPostSpawn(err, true)
-		}
-	}
-	if freshReviewer && persistedAgentSessionID == "" && reviewRow.ID != "" {
-		if _, err := e.store.UpdateReviewAgentSessionID(ctx, reviewRow.ID, ""); err != nil {
-			return TriggerResult{}, failPostSpawn(err, true)
-		}
-	}
-	reviewRow, err = e.upsertReview(ctx, worker, harness, handleID, persistedAgentSessionID, reviewRow.ReviewerLaunchID, "", "", now)
-	if err != nil {
-		return TriggerResult{}, failPostSpawn(err, checkout == "" || spawned)
-	}
-	if replaceSurface && !previousStopped && previousHandleID != "" && previousHandleID != handleID {
-		if err := e.launcher.Destroy(ctx, previousHandleID); err != nil {
-			if modeChanging || replaceWorkspaceSurface {
-				return TriggerResult{}, rollbackReplacement(errors.Errorf("destroy previous reviewer: %w", err))
+		reviewRow = previousReview
+	} else {
+		for _, stale := range pendingSupersedes {
+			if err := e.supersedeOlderRuns(ctx, workerID, stale.prURL, stale.targetSHA); err != nil {
+				return TriggerResult{}, failPostSpawn(err, true)
 			}
-			if _, rollbackErr := e.upsertReview(ctx, worker, harness, previousHandleID, previousAgentSessionID, "", "", "", now); rollbackErr != nil {
-				return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w; rollback review row: %w", err, rollbackErr))
+		}
+		supersededAt := e.clock()
+		for _, run := range supersededOnReplacement {
+			if _, err := e.transitionRun(ctx, run, inFlightRunStatuses, domain.ReviewRunSuperseded, domain.ReviewRunPatch{EndedAt: &supersededAt}); err != nil {
+				return TriggerResult{}, failPostSpawn(err, true)
 			}
-			if handleID != "" {
-				if destroyNewErr := e.launcher.Destroy(ctx, handleID); destroyNewErr != nil {
-					return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w; cleanup replacement reviewer: %w", err, destroyNewErr))
+		}
+		if freshReviewer && persistedAgentSessionID == "" && reviewRow.ID != "" {
+			if _, err := e.store.UpdateReviewAgentSessionID(ctx, reviewRow.ID, ""); err != nil {
+				return TriggerResult{}, failPostSpawn(err, true)
+			}
+		}
+		reviewRow, err = e.upsertReview(ctx, worker, harness, handleID, persistedAgentSessionID, reviewRow.ReviewerLaunchID, "", "", now)
+		if err != nil {
+			return TriggerResult{}, failPostSpawn(err, checkout == "" || spawned)
+		}
+		if replaceSurface && !previousStopped && previousHandleID != "" && previousHandleID != handleID {
+			if err := e.launcher.Destroy(ctx, previousHandleID); err != nil {
+				if modeChanging || replaceWorkspaceSurface {
+					return TriggerResult{}, rollbackReplacement(errors.Errorf("destroy previous reviewer: %w", err))
+				}
+				if _, rollbackErr := e.upsertReview(ctx, worker, harness, previousHandleID, previousAgentSessionID, "", "", "", now); rollbackErr != nil {
+					return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w; rollback review row: %w", err, rollbackErr))
+				}
+				if handleID != "" {
+					if destroyNewErr := e.launcher.Destroy(ctx, handleID); destroyNewErr != nil {
+						return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w; cleanup replacement reviewer: %w", err, destroyNewErr))
+					}
+				}
+				return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w", err))
+			}
+			previousStopped = true
+			if deferInitialMessage {
+				launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, persistedAgentSessionID, reviewRow.ReviewerLaunchID)
+				launchSpec.InterfaceMode = selectedMode
+				launchSpec.PriorFocus = priorFocus
+				if err := e.launcher.Notify(ctx, handleID, launchSpec); err != nil {
+					return TriggerResult{}, rollbackReplacement(errors.Errorf("notify replacement reviewer: %w", err))
 				}
 			}
-			return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("destroy previous reviewer: %w", err))
-		}
-		previousStopped = true
-		if deferInitialMessage {
-			launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, persistedAgentSessionID, reviewRow.ReviewerLaunchID)
-			launchSpec.InterfaceMode = selectedMode
-			launchSpec.PriorFocus = priorFocus
-			if err := e.launcher.Notify(ctx, handleID, launchSpec); err != nil {
-				return TriggerResult{}, rollbackReplacement(errors.Errorf("notify replacement reviewer: %w", err))
-			}
 		}
 	}
-	// The prompt reached the reviewer: from here the reaper-driven run
-	// lifecycle owns it.
 	startedAt := e.clock()
 	for i := range created {
 		created[i].ReviewID = reviewRow.ID

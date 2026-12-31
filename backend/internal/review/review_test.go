@@ -963,6 +963,79 @@ func TestTriggerRejectsUnsupportedChatWithoutDestroyingOtherReviewer(t *testing.
 	}
 }
 
+type cancelBeforeChatStart struct {
+	Launcher
+	cancel func()
+}
+
+func (l cancelBeforeChatStart) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
+	l.cancel()
+	return l.Launcher.Spawn(ctx, spec)
+}
+
+func TestTriggerSwitchFromTerminalToChat(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"cancel before launch", true},
+		{"deliver after launch", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := newSQLiteReviewStore(t)
+			worker := liveWorker()
+			worker.ReviewerHarness = domain.ReviewerCodex
+			seedReviewWorker(t, store, worker)
+			now := time.Now().UTC()
+			old := domain.Review{
+				ID: "review", SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: worker.ReviewerHarness,
+				InterfaceMode: domain.ReviewerInterfaceTUI, ReviewerHandleID: "old-pane", ReviewerLaunchID: "old-launch",
+				AgentSessionID: "native", CreatedAt: now, UpdatedAt: now,
+			}
+			if err := store.UpsertReview(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			terminal := &fakeRuntime{alive: true}
+			var started ReviewerChatStart
+			var prompt string
+			launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, terminal, t.TempDir(),
+				WithReviewerChat(sqliteReviewChatController{store: store, started: &started, prompt: &prompt}))
+			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+			if tc.cancel {
+				eng.launcher = cancelBeforeChatStart{launcher, func() {
+					if _, err := eng.Cancel(ctx, worker.ID); err != nil {
+						t.Fatal(err)
+					}
+				}}
+			}
+			result, err := eng.TriggerWithOptions(ctx, worker.ID, TriggerOptions{InterfaceMode: domain.ReviewerInterfaceChat})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, ok, err := store.GetReviewByID(ctx, old.ID)
+			if err != nil || !ok {
+				t.Fatalf("review missing: %v", err)
+			}
+			if len(terminal.sentMsgs) != 0 {
+				t.Errorf("sent %d messages to terminal %q", len(terminal.sentMsgs), terminal.sentTo)
+			}
+			if tc.cancel {
+				if result.Run.Status != domain.ReviewRunCancelled || result.Run.CancelledBy != domain.ReviewCancelledByUser || started.ReviewID != "" || prompt != "" {
+					t.Fatalf("cancelled switch: status=%s by=%s chat=%q prompt=%q", result.Run.Status, result.Run.CancelledBy, started.ReviewID, prompt)
+				}
+				if terminal.destroyed != "" || result.ReviewerHandleID != old.ReviewerHandleID || row.InterfaceMode != old.InterfaceMode ||
+					row.ReviewerHandleID != old.ReviewerHandleID || row.ReviewerLaunchID != old.ReviewerLaunchID || row.AgentSessionID != old.AgentSessionID {
+					t.Fatalf("lost terminal: destroyed=%q returned=%q row=%+v", terminal.destroyed, result.ReviewerHandleID, row)
+				}
+			} else if result.Run.Status != domain.ReviewRunRunning || terminal.destroyed != old.ReviewerHandleID ||
+				row.InterfaceMode != domain.ReviewerInterfaceChat || row.ReviewerHandleID != "review-chat:"+old.ID || started.ReviewID != old.ID || prompt == "" {
+				t.Fatalf("switch: status=%s destroyed=%q chat=%q prompt=%q row=%+v", result.Run.Status, terminal.destroyed, started.ReviewID, prompt, row)
+			}
+		})
+	}
+}
+
 func TestTriggerFailedModeSwitchRestoresPreviousConversationAndPane(t *testing.T) {
 	for _, tt := range []struct {
 		name string
