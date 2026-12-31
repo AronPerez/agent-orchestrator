@@ -350,26 +350,47 @@ describe("SwarmPanel", () => {
 				expect(lookBack.asked).toEqual([900, 700]);
 			});
 
-			it.each(["turn-first", "turn-again"])("finds the goal in an older personal batch for %s without a report", async (id) => {
+			it.each([
+				{ id: "turn-first", withReport: false },
+				{ id: "turn-again", withReport: false },
+				{ id: "turn-first", withReport: true },
+				{ id: "turn-again", withReport: true },
+			])("finds the goal in an older personal batch for $id (report $withReport)", async ({ id, withReport }) => {
 				const first = { id: "turn-first", hasHumanPrompt: true };
 				const typed = { ...lead, origin: "human" };
 				const again = id === "turn-again";
 				const latest = {
 					...question(id),
 					turns: [again ? { id, retryOfTurnId: first.id, hasHumanPrompt: true } : first],
-					messages: again ? [{ ...typed, turnId: id }] : [],
+					messages: again ? [{ ...typed, turnId: id }] : [{ turnId: id, role: "assistant" }],
 					hasMoreBefore: true,
 					oldestSequence: 900,
 				};
 				lookBack.pages = {
 					900: { ...between(700), turns: [first], messages: [{ ...lead, role: "assistant" }] },
-					700: { ...firstTry, turns: [first], messages: [typed, { ...typed, turnId: "turn-1" }], batchedDeliveries: [{ turnId: "turn-1", deliveredWithTurnId: first.id }] },
+					700: {
+						...firstTry,
+						turns: [first],
+						messages: [typed, { ...typed, turnId: "turn-1" }, ...(withReport ? [{ ...lead, turnId: "turn-queued" }] : [])],
+						batchedDeliveries: [{ turnId: "turn-1", deliveredWithTurnId: first.id }, ...(withReport ? firstTry.batchedDeliveries : [])],
+					},
 				};
-				const client = await drawn(latest, []);
+				const client = await drawn(latest, withReport ? [report("w1", "turn-queued")] : []);
 				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
 				expect(screen.getByRole("button", { name: "Yes, start it" })).toBeVisible();
+				expect(lookBack.asked).toEqual([900, 700]);
 				await polled(client);
 				expect(lookBack.asked).toEqual([900, 700]);
+			});
+
+			it("stops at the first prompt and leaves a personal retry with an unrelated report in chat", async () => {
+				lookBack.pages = { 900: firstTry };
+				const client = await drawn({ ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-first", hasHumanPrompt: true }] });
+				expect(lookBack.asked).toEqual([900]);
+				await polled(client);
+				expect(lookBack.asked).toEqual([900]);
+				expect(screen.getByRole("status")).toHaveTextContent("In progress");
+				expect(screen.queryByRole("button", { name: "Yes, start it" })).not.toBeInTheDocument();
 			});
 
 			it("skips older history for an automated retry without reports", async () => {
