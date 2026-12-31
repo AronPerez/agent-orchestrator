@@ -505,15 +505,21 @@ for (const [what, brief, files] of [
 			const fixture = await openWithHeldPicture(page, { ordinaryReadiness: { baseURL: baseURL! } });
 			const chip = fixture.task.locator('[data-composer-token="image"]');
 			if (what.startsWith("cut")) {
-				await fixture.task.press("Home");
-				for (let words = "Match this ".length + 1; words > 0; words--) await fixture.task.press("Shift+ArrowRight");
-				const cut = await fixture.task.evaluate((node) => {
+				const cut = await fixture.task.evaluate(async (node) => {
+					const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+					const words: Node[] = [];
+					while (walker.nextNode()) words.push(walker.currentNode);
+					const behind = words.find((word) => word.textContent === " here")!;
+					getSelection()!.setBaseAndExtent(words[0], 0, behind, 1);
+					// The editor hears of a new selection a moment later.
+					await new Promise((heard) => setTimeout(heard, 200));
 					const clipboardData = new DataTransfer();
 					node.dispatchEvent(new ClipboardEvent("cut", { bubbles: true, cancelable: true, clipboardData }));
 					return clipboardData.getData("text/plain");
 				});
+				expect(cut).toContain("Match this ");
 				await expect(chip).toHaveCount(0);
-				await fixture.task.press("End");
+				for (let left = "here".length; left > 0; left--) await fixture.task.press("ArrowRight");
 				await fixture.task.pressSequentially(" ");
 				await fixture.task.evaluate((node, text) => {
 					const clipboardData = new DataTransfer();
