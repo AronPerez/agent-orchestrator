@@ -941,7 +941,10 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
-	turnID, err := c.delivery.Submit(ports.WithReportClaim(submitCtx, batch.Token), target.ID, text, delivery)
+	if len(batch.Reports) > 0 {
+		submitCtx = ports.WithReportClaim(submitCtx, batch.Token)
+	}
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
 		return c.waitWithHeldMessages(ctx, batch)
 	}
