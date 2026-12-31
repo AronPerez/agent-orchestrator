@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apierr"
 	"github.com/aoagents/agent-orchestrator/backend/internal/verification"
 )
 
@@ -623,6 +624,41 @@ func TestCreateShowsEachReportedArtifactAfterTheReportIsStored(t *testing.T) {
 		SessionID: "ao-7", Outputs: []domain.ReportOutput{{Kind: domain.ReportOutputArtifact, Reference: "report.html"}},
 	}); err == nil || len(calls) != 0 {
 		t.Fatalf("unknown session: err = %v, recorded %q", err, calls)
+	}
+}
+
+func TestStandaloneWorkerReportsNeedALocalTarget(t *testing.T) {
+	store := &fakeStore{
+		ok:      true,
+		session: domain.SessionRecord{ID: "kid", Kind: domain.KindWorker, ParentSessionID: "lead", ParentHostID: "other"},
+		others:  map[domain.SessionID]domain.SessionRecord{"lead": {ID: "lead", Kind: domain.KindWorker}},
+	}
+	svc := New(Deps{Store: store, Verifier: &fakeVerifier{}})
+	wantRefusal := func(state domain.ReportState) {
+		t.Helper()
+		_, err := svc.Create(t.Context(), CreateInput{SessionID: "kid", State: state, Note: "update"})
+		var refused *apierr.Error
+		if !errors.As(err, &refused) || refused.Kind != apierr.KindInvalid || refused.Code != "REPORT_PROJECT_REQUIRED" {
+			t.Fatalf("%s without a local target: %v", state, err)
+		}
+		if store.created.ID != "" {
+			t.Fatal("saved a report without a recipient")
+		}
+	}
+	wantRefusal(domain.ReportDone)
+	wantRefusal(domain.ReportCheckpoint)
+
+	store.session.ParentHostID = ""
+	lead := store.others["lead"]
+	lead.Activity.State = domain.ActivityExited
+	store.others["lead"] = lead
+	wantRefusal(domain.ReportDone)
+
+	lead.Activity.State = domain.ActivityActive
+	store.others["lead"] = lead
+	got, err := svc.Create(t.Context(), CreateInput{SessionID: "kid", State: domain.ReportDone, Note: "finished"})
+	if err != nil || got.TargetSessionID != "lead" || got.Verification != nil {
+		t.Fatalf("local report: target=%q verification=%v err=%v", got.TargetSessionID, got.Verification, err)
 	}
 }
 
