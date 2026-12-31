@@ -462,10 +462,20 @@ func TestReviewsCancelIncludesReviewStates(t *testing.T) {
 	if status != http.StatusOK {
 		t.Fatalf("status = %d body=%s", status, body)
 	}
-	for _, want := range []string{`"reviews"`, `"needs_review"`, `"reviewerHandleId":"review-mer-1"`} {
+	for _, want := range []string{`"cancelled":false`, `"reviews"`, `"needs_review"`, `"reviewerHandleId":"review-mer-1"`} {
 		if !strings.Contains(string(body), want) {
 			t.Fatalf("body missing %s: %s", want, body)
 		}
+	}
+}
+
+func TestReviewsCancelReportsAffectedPasses(t *testing.T) {
+	srv := newReviewTestServer(t, &fakeReviewService{cancel: reviewcore.CancelResult{
+		CancelledRuns: []domain.ReviewRun{{ID: "run-1", Status: domain.ReviewRunCancelling}},
+	}})
+	body, status, _ := doRequest(t, srv, "POST", "/api/v1/sessions/mer-1/reviews/cancel", "")
+	if status != http.StatusOK || !strings.Contains(string(body), `"cancelled":true`) {
+		t.Fatalf("status = %d body=%s", status, body)
 	}
 }
 
