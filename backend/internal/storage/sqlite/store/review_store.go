@@ -218,6 +218,7 @@ func (s *Store) ListRecoverableChatReviews(ctx context.Context) ([]domain.Review
 	return out, nil
 }
 
+// ReviewPassProgress returns the last activity time and whether the review turn is queued.
 func (s *Store) ReviewPassProgress(ctx context.Context, reviewID, clientMessageID string) (time.Time, bool, error) {
 	turn, err := s.qr.SelectReviewPassTurn(ctx, gen.SelectReviewPassTurnParams{ReviewID: reviewID, ClientMessageID: clientMessageID})
 	if errors.Is(err, sql.ErrNoRows) {
