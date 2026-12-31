@@ -1047,6 +1047,7 @@ type taskSession struct {
 
 type taskTurn struct {
 	ID            string     `json:"id"`
+	HumanPrompt   bool       `json:"hasHumanPrompt"`
 	State         string     `json:"state"`
 	RetryOfTurnID string     `json:"retryOfTurnId"`
 	ErrorMessage  string     `json:"errorMessage"`
@@ -1494,6 +1495,9 @@ func (c *commandContext) observeTask(ctx context.Context, id taskID) (obs taskOb
 		} else if err = c.addQueuedWork(ctx, sess, &eval); err == nil {
 			eval.ended = c.endedAsDone(ctx, sess.ProjectID, conv, eval)
 		}
+		if err == nil {
+			err = c.followChildQuestions(ctx, sess, conv, &eval)
+		}
 		if err != nil {
 			return taskObservation{
 				result:     failedTask(id.String(), sessions, err.Error(), "").withCause(err),
@@ -1606,6 +1610,88 @@ type taskReport struct {
 	CreatedAt       time.Time `json:"createdAt"`
 }
 
+func (c *commandContext) taskReports(ctx context.Context, project string, workers []string) ([]taskReport, bool, error) {
+	var got struct {
+		Reports              []taskReport `json:"reports"`
+		RecordsDeliveredTurn bool         `json:"recordsDeliveredTurn"`
+	}
+	query := url.Values{"projectId": {project}, "sessionId": workers}
+	if err := c.getJSON(ctx, "reports?"+query.Encode(), &got); err != nil {
+		var apiErr apiResponseError
+		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusNotImplemented) {
+			return nil, false, nil
+		}
+		return nil, true, fmt.Errorf("read reports of project %s: %w", project, err)
+	}
+	return got.Reports, got.RecordsDeliveredTurn, nil
+}
+
+func (c *commandContext) followChildQuestions(ctx context.Context, sess taskSession, conv *taskConversation, eval *taskEvaluation) error {
+	if !eval.readsQueue || c.onCloud() || len(eval.spawned) == 0 {
+		return nil
+	}
+	if (eval.status != taskStatusDone && eval.status != taskStatusRunning) || !slices.ContainsFunc(conv.Activities, taskActivity.pendingRequest) {
+		return nil
+	}
+	var children []string
+	for _, parent := range eval.spawned {
+		query := sessionListParams(sess.ProjectID, parent)
+		query.Set("kind", "worker")
+		var list sessionListResponse
+		if err := c.getJSON(ctx, "sessions?"+query.Encode(), &list); err != nil {
+			return fmt.Errorf("read workers started by %s: %w", parent, err)
+		}
+		for _, child := range list.Sessions {
+			if child.ParentHostID == "" && child.ParentSessionID == parent && child.Kind == "worker" && child.ID != "" {
+				children = append(children, child.ID)
+			}
+		}
+	}
+	if len(children) == 0 {
+		return nil
+	}
+	reports, recorded, err := c.taskReports(ctx, sess.ProjectID, children)
+	if err != nil || !recorded {
+		return err
+	}
+	var asking []string
+	if conv.waitsForUser("") {
+		if c.turnless != nil {
+			work, err := c.turnless(ctx, []string{sess.ID})
+			if err != nil {
+				return err
+			}
+			for _, request := range work.Waiting {
+				asking = append(asking, request.AskedIn)
+			}
+		} else {
+			for _, act := range conv.Activities {
+				if act.TurnID == "" && act.pendingRequest() {
+					asking = append(asking, conv.questionTurn(act))
+				}
+			}
+		}
+	}
+	for _, report := range reports {
+		if report.DeliveryState != "acknowledged" || report.DeliveredTurnID == "" || !slices.Contains(children, report.SessionID) {
+			continue
+		}
+		if !eval.ended.IsZero() && report.CreatedAt.Truncate(time.Second).After(eval.ended) {
+			continue
+		}
+		i := conv.findTurn(report.DeliveredTurnID)
+		if i < 0 || conv.Turns[i].HumanPrompt {
+			continue
+		}
+		answer := evaluateLiveTurn(sess, conv, report.DeliveredTurnID, false)
+		if answer.status == taskStatusNeedsInput || slices.Contains(asking, answer.turnID) {
+			eval.status, eval.reason = taskStatusNeedsInput, taskReasonAsking
+			return nil
+		}
+	}
+	return nil
+}
+
 func (c *commandContext) followReports(ctx context.Context, sess taskSession, conv *taskConversation, eval taskEvaluation) (followed taskEvaluation, reply, pending string, recorded bool, err error) {
 	task := map[string]bool{eval.turnID: true}
 	for _, turn := range eval.turns {
@@ -1627,22 +1713,11 @@ func (c *commandContext) followReports(ctx context.Context, sess taskSession, co
 		} else if conv.wentOn(eval) {
 			eval.ended = time.Time{}
 		}
-		var got struct {
-			Reports              []taskReport `json:"reports"`
-			RecordsDeliveredTurn bool         `json:"recordsDeliveredTurn"`
+		got, recorded, err := c.taskReports(ctx, sess.ProjectID, eval.spawned)
+		if err != nil || !recorded {
+			return eval, "", "", recorded, err
 		}
-		query := url.Values{"projectId": {sess.ProjectID}, "sessionId": eval.spawned}
-		if err := c.getJSON(ctx, "reports?"+query.Encode(), &got); err != nil {
-			var apiErr apiResponseError
-			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusNotFound || apiErr.StatusCode == http.StatusNotImplemented) {
-				return eval, "", "", false, nil
-			}
-			return eval, "", "", true, fmt.Errorf("read reports of project %s: %w", sess.ProjectID, err)
-		}
-		if !got.RecordsDeliveredTurn {
-			return eval, "", "", false, nil
-		}
-		reports = slices.Concat(got.Reports, c.deletedReports(ctx, conv, eval.spawned, got.Reports))
+		reports = slices.Concat(got, c.deletedReports(ctx, conv, eval.spawned, got))
 		reports, eval.ended = conv.reportsOf(reports, eval.ended)
 		for _, r := range reports {
 			if r.DeliveryState != "acknowledged" || r.DeliveredTurnID == "" {
