@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,8 +22,15 @@ import (
 
 const updateCopyStageLockName = ".ao-update-copy.lock"
 
-// cloneDatabaseFile is replaced in tests.
-var cloneDatabaseFile = platformCloneDatabaseFile
+const copyProgressLogInterval = 10 * time.Second
+
+// Replaced in tests.
+var (
+	cloneDatabaseFile          = platformCloneDatabaseFile
+	cloneFreeSpace             = updateCopyFreeSpace
+	backupStepPages      int32 = 16384       // 64 MB at 4 KiB pages
+	copyProgressInterval       = time.Second // minimum gap between progress reports
+)
 
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
@@ -89,6 +97,9 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 	}
 	var retry updateCopyReceipt
 	if update == nil && updateCopyIdentitySupported {
+		// The copy may checkpoint the WAL. Doing it first, where possible, keeps the
+		// source stamp below valid afterwards, which retry tracking depends on.
+		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 		retry = pendingCopySource(ctx, db, dataDir)
 		snapshot, exact := verifiedPendingCopy(ctx, dataDir, retry)
 		if exact {
@@ -102,7 +113,14 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 		}
 	}
 	started := time.Now()
-	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir), recoverLegacyStage)
+	slog.Info("saving a copy of the database before updating it", "bytes", bytes)
+	reportUpdateCopy(ctx, UpdateCopyProgress{})
+	var method string
+	copyCtx := withUpdateCopyProgress(ctx, func(p UpdateCopyProgress) {
+		method = p.Method
+		reportUpdateCopy(ctx, p)
+	})
+	target, err := copyDatabaseFrom(copyCtx, db, databaseCopyPath(dataDir), recoverLegacyStage, dataDir)
 	if err != nil {
 		return errors.Errorf("could not save a copy of the database before updating it, so nothing was changed; "+
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
@@ -138,7 +156,7 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 	if update == nil || update.record.PreviousPath == "" {
 		slog.Info("automatic host rollback is unavailable for this database copy", "path", target)
 	}
-	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "duration", time.Since(started))
+	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "method", method, "duration", time.Since(started))
 	return nil
 }
 
@@ -286,17 +304,24 @@ func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLeg
 		return target, err
 	}
 	defer func() { _ = conn.Close() }()
-	if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
-		slog.Info("database clone not used; copying instead", "reason", err)
-		if err := recreateUpdateCopyStage(partial); err != nil {
+	finished := UpdateCopyProgress{Method: "clone", Finished: true}
+	cloned := false
+	if liveDataDir != "" {
+		if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
+			slog.Info("database clone not used; copying instead", "reason", err)
+			if err := recreateUpdateCopyStage(partial); err != nil {
+				return target, err
+			}
+		} else {
+			cloned = true
+		}
+	}
+	if !cloned {
+		pages, err := backupDatabase(ctx, conn, partial)
+		if err != nil {
 			return target, err
 		}
-		if err := backupDatabase(conn, partial); err != nil {
-			return target, err
-		}
-		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Finished: true})
-	} else {
-		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "clone", Finished: true})
+		finished = UpdateCopyProgress{Method: "copy", Done: pages, Total: pages, Finished: true}
 	}
 	file, err = os.OpenFile(partial, os.O_RDWR, 0)
 	if err != nil {
@@ -310,14 +335,17 @@ func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLeg
 		return target, err
 	}
 	err = syncUpdateCopyDirectory(dir)
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-		return target, nil
+	if err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return target, err
 	}
-	return target, err
+	reportUpdateCopy(ctx, finished)
+	return target, nil
 }
 
-func backupDatabase(conn *sql.Conn, partial string) error {
-	return conn.Raw(func(raw any) error {
+// backupDatabase copies conn's database into partial through SQLite, reporting
+// progress to ctx, and returns the number of pages copied.
+func backupDatabase(ctx context.Context, conn *sql.Conn, partial string) (pages int64, err error) {
+	err = conn.Raw(func(raw any) error {
 		if wrapped, ok := raw.(*timestampConn); ok {
 			raw = wrapped.sqliteConn
 		}
@@ -332,27 +360,77 @@ func backupDatabase(conn *sql.Conn, partial string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := backup.Step(-1); err != nil {
+		if err := stepBackup(ctx, backup); err != nil {
 			_ = backup.Finish()
 			return err
 		}
-		return backup.Finish()
+		pages = int64(backup.PageCount())
+		if err := backup.Finish(); err != nil {
+			return err
+		}
+		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Done: pages, Total: pages})
+		return nil
 	})
+	return pages, err
+}
+
+// stepBackup copies every page, reporting progress between steps.
+func stepBackup(ctx context.Context, backup *moderncsqlite.Backup) error {
+	var reported time.Time
+	logged := time.Now()
+	pages, remaining := backupStepPages, math.MaxInt
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		more, err := backup.Step(pages)
+		if err != nil || !more {
+			return err
+		}
+		left := backup.Remaining()
+		if left >= remaining {
+			if pages < 0 {
+				return errors.New("database copy made no progress")
+			}
+			// Another connection wrote between steps, so SQLite started again. Copy the
+			// rest in one step, which holds a read lock, so writers cannot repeat that.
+			pages = -1
+			continue
+		}
+		remaining = left
+		total := int64(backup.PageCount())
+		done := total - int64(left)
+		if time.Since(reported) >= copyProgressInterval {
+			reported = time.Now()
+			reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Done: done, Total: total})
+		}
+		if time.Since(logged) >= copyProgressLogInterval {
+			logged = time.Now()
+			slog.Info("database copy progress", "percent", done*100/total)
+		}
+	}
 }
 
 // cloneLiveDatabase replaces partial with a file system clone of liveDataDir's
 // ao.db. A clone holds only the main file, so any error, including doubt about
 // rows outside that file, means the caller must copy through SQLite instead.
 func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial string) error {
-	if liveDataDir == "" {
-		return errors.New("no live data directory")
-	}
 	// A checkpoint that fails or is blocked leaves rows in the WAL, which
 	// quietLiveDatabase refuses. An already empty WAL needs no checkpoint.
 	_, checkpointErr := conn.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	before, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
-		return errors.Join(err, checkpointErr)
+		if checkpointErr != nil {
+			return errors.Errorf("%w (checkpoint refused: %w)", err, checkpointErr)
+		}
+		return err
+	}
+	var bytes int64
+	if err := conn.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
+		return err
+	}
+	if err := checkFullCopyFits(filepath.Dir(partial), bytes); err != nil {
+		return errors.Errorf("a full copy would not fit: %w", err)
 	}
 	if err := os.Remove(partial); err != nil {
 		return err
@@ -374,10 +452,6 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	if err != nil {
 		return err
 	}
-	var bytes int64
-	if err := conn.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
-		return err
-	}
 	if info.Size() != bytes {
 		return errors.New("cloned database size does not match its source")
 	}
@@ -395,6 +469,19 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	return nil
 }
 
+// checkFullCopyFits keeps a clone, which takes no space at first, from letting an
+// update start where a full copy would have been refused.
+func checkFullCopyFits(dir string, bytes int64) error {
+	free, err := cloneFreeSpace(dir)
+	if err != nil {
+		return err
+	}
+	if free < bytes {
+		return errors.Errorf("it needs %d bytes and %d are free", bytes, free)
+	}
+	return checkCloneFileSizeLimit(bytes)
+}
+
 // quietLiveDatabase identifies dataDir's ao.db when no committed or in-flight
 // rows live outside it.
 func quietLiveDatabase(dataDir string) (updateCopyFile, error) {
@@ -406,7 +493,7 @@ func quietLiveDatabase(dataDir string) (updateCopyFile, error) {
 		return updateCopyFile{}, errors.New("database has a rollback journal")
 	}
 	if files["-wal"].Size != 0 {
-		return updateCopyFile{}, errors.New("database has rows in its write-ahead log")
+		return updateCopyFile{}, errors.New("the write-ahead log still holds changes")
 	}
 	return files[""], nil
 }

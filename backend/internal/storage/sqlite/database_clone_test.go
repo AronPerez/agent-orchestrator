@@ -1,12 +1,15 @@
 package sqlite
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -32,16 +35,24 @@ func newWALDatabase(t *testing.T, dir, extraPragmas string) *sql.DB {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
-	mustExec(t, db, `
+	execCloneTest(t, db, `
 		CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY, version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL);
 		INSERT INTO goose_db_version (version_id, is_applied) VALUES (1, 1);
 		CREATE TABLE t (id INTEGER PRIMARY KEY, v BLOB);`)
 	return db
 }
 
+// execCloneTest stands in for mustExec, which -race builds leave out.
+func execCloneTest(t *testing.T, db *sql.DB, query string) {
+	t.Helper()
+	if _, err := db.ExecContext(t.Context(), query); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func insertCloneTestRows(t *testing.T, db *sql.DB) {
 	t.Helper()
-	mustExec(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+	execCloneTest(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200)
 		INSERT INTO t (v) SELECT randomblob(500) FROM n`)
 }
 
@@ -58,6 +69,37 @@ func collect(ctx context.Context) (context.Context, *[]UpdateCopyProgress) {
 	return withUpdateCopyProgress(ctx, func(p UpdateCopyProgress) { reports = append(reports, p) }), &reports
 }
 
+func captureLogs(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
+
+// copyInSmallSteps makes the backup API report after every few pages.
+func copyInSmallSteps(t *testing.T) {
+	t.Helper()
+	pages, interval := backupStepPages, copyProgressInterval
+	backupStepPages, copyProgressInterval = 8, 0
+	t.Cleanup(func() { backupStepPages, copyProgressInterval = pages, interval })
+}
+
+func requireOrderedCopyReports(t *testing.T, reports []UpdateCopyProgress) {
+	t.Helper()
+	var done int64
+	for i, p := range reports {
+		if p.Method != "copy" || p.Total <= 0 || p.Done < done || p.Finished != (i == len(reports)-1) {
+			t.Fatalf("report %d of %d = %+v after %d pages", i+1, len(reports), p, done)
+		}
+		done = p.Done
+	}
+	if last := reports[len(reports)-1]; last.Done != last.Total {
+		t.Fatalf("last report = %+v, want every page", last)
+	}
+}
+
 func setCloneDatabaseFile(t *testing.T, clone func(source, target string) error) {
 	t.Helper()
 	previous := cloneDatabaseFile
@@ -65,14 +107,38 @@ func setCloneDatabaseFile(t *testing.T, clone func(source, target string) error)
 	t.Cleanup(func() { cloneDatabaseFile = previous })
 }
 
+// copyDatabaseFile stands in for a clone on every platform.
+func copyDatabaseFile(source, target string) error {
+	// Safe only in these tests, with one idle connection. Never read a live database
+	// this way in product code: closing the file can drop this process's POSIX locks.
+	body, err := os.ReadFile(source)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(target, body, 0o600)
+}
+
 // requireCopyFrom copies db and checks the method, the rows, the mode, and that
 // nothing is left beside the copy.
 func requireCopyFrom(t *testing.T, db *sql.DB, dir, wantMethod string) {
 	t.Helper()
-	ctx, reports := collect(t.Context())
+	collecting, reports := collect(t.Context())
+	finished := 0
+	ctx := withUpdateCopyProgress(collecting, func(p UpdateCopyProgress) {
+		reportUpdateCopy(collecting, p)
+		if p.Finished {
+			finished++
+			if _, err := os.Stat(databaseCopyPath(dir)); err != nil {
+				t.Errorf("reported finished before the copy was published: %v", err)
+			}
+		}
+	})
 	path, err := copyDatabaseFrom(ctx, db, databaseCopyPath(dir), false, dir)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if finished != 1 {
+		t.Fatalf("reported finished %d times, want once", finished)
 	}
 	if len(*reports) == 0 {
 		t.Fatal("the copy reported no progress")
@@ -135,7 +201,11 @@ func TestCopyDatabaseThroughAReadOnlyConnectionKeepsWALRows(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
+	logs := captureLogs(t)
 	requireCopyFrom(t, db, dir, "copy")
+	if !strings.Contains(logs.String(), "the write-ahead log still holds changes (checkpoint refused: ") {
+		t.Fatalf("the log does not say why the clone was not used: %s", logs)
+	}
 }
 
 func TestCopyDatabaseFallsBackWhenCloneIsUnsupported(t *testing.T) {
@@ -156,7 +226,7 @@ func TestCopyDatabaseDiscardsACloneWhenTheSourceChanged(t *testing.T) {
 	db := newWALDatabase(t, dir, "")
 	insertCloneTestRows(t, db)
 	setCloneDatabaseFile(t, func(source, target string) error {
-		if err := platformCloneDatabaseFile(source, target); err != nil {
+		if err := copyDatabaseFile(source, target); err != nil {
 			return err
 		}
 		later := time.Now().Add(time.Hour)
@@ -167,14 +237,21 @@ func TestCopyDatabaseDiscardsACloneWhenTheSourceChanged(t *testing.T) {
 
 func TestCopyDatabaseDiscardsACloneThatDoesNotMatchTheSource(t *testing.T) {
 	for name, damage := range map[string]func(t *testing.T, path string) error{
-		"size": func(_ *testing.T, path string) error { return os.Truncate(path, 4096) },
+		// One page too many: SQLite still reads the ledger, so only the size check sees it.
+		"size": func(_ *testing.T, path string) error {
+			info, err := os.Stat(path)
+			if err != nil {
+				return err
+			}
+			return os.Truncate(path, info.Size()+4096)
+		},
 		"ledger": func(t *testing.T, path string) error {
 			uri := url.URL{Path: path}
 			db, err := sql.Open("sqlite", "file:"+uri.EscapedPath())
 			if err != nil {
 				return err
 			}
-			mustExec(t, db, `UPDATE goose_db_version SET version_id = 2`)
+			execCloneTest(t, db, `UPDATE goose_db_version SET version_id = 2`)
 			return db.Close()
 		},
 	} {
@@ -183,17 +260,35 @@ func TestCopyDatabaseDiscardsACloneThatDoesNotMatchTheSource(t *testing.T) {
 			db := newWALDatabase(t, dir, "")
 			insertCloneTestRows(t, db)
 			setCloneDatabaseFile(t, func(source, target string) error {
-				body, err := os.ReadFile(source)
-				if err != nil {
-					return err
-				}
-				if err := os.WriteFile(target, body, 0o600); err != nil {
+				if err := copyDatabaseFile(source, target); err != nil {
 					return err
 				}
 				return damage(t, target)
 			})
 			requireCopyFrom(t, db, dir, "copy")
 		})
+	}
+}
+
+func TestCopyDatabaseDoesNotCloneWhenAFullCopyWouldNotFit(t *testing.T) {
+	dir := t.TempDir()
+	db := newWALDatabase(t, dir, "")
+	insertCloneTestRows(t, db)
+	var bytes int64
+	if err := db.QueryRowContext(t.Context(), `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
+		t.Fatal(err)
+	}
+	previous := cloneFreeSpace
+	cloneFreeSpace = func(string) (int64, error) { return bytes - 1, nil }
+	t.Cleanup(func() { cloneFreeSpace = previous })
+	setCloneDatabaseFile(t, func(string, string) error {
+		t.Error("cloned although a full copy would not fit")
+		return errors.ErrUnsupported
+	})
+	logs := captureLogs(t)
+	requireCopyFrom(t, db, dir, "copy")
+	if !strings.Contains(logs.String(), "a full copy would not fit") {
+		t.Fatalf("the log does not say why the clone was not used: %s", logs)
 	}
 }
 
@@ -205,9 +300,79 @@ func TestCopyDatabaseWithoutALiveDirNeverClones(t *testing.T) {
 		t.Error("cloned without a live data directory")
 		return errors.ErrUnsupported
 	})
+	logs := captureLogs(t)
 	path, err := copyDatabase(t.Context(), db, databaseCopyPath(dir), false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireCopiedRows(t, path)
+	if strings.Contains(logs.String(), "database clone not used") {
+		t.Fatalf("logged a clone that was never attempted: %s", logs)
+	}
+}
+
+func TestCopyDatabaseReportsProgressWhileCopying(t *testing.T) {
+	dir := t.TempDir()
+	db := newWALDatabase(t, dir, "")
+	execCloneTest(t, db, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000)
+		INSERT INTO t (v) SELECT randomblob(1024) FROM n`)
+	setCloneDatabaseFile(t, func(string, string) error { return errors.ErrUnsupported })
+	copyInSmallSteps(t)
+	ctx, reports := collect(t.Context())
+	if _, err := copyDatabaseFrom(ctx, db, databaseCopyPath(dir), false, dir); err != nil {
+		t.Fatal(err)
+	}
+	if len(*reports) < 3 {
+		t.Fatalf("got %d reports, want at least 3", len(*reports))
+	}
+	requireOrderedCopyReports(t, *reports)
+}
+
+func TestCopyDatabaseFinishesWhenAnotherConnectionWrites(t *testing.T) {
+	dir := t.TempDir()
+	db := newWALDatabase(t, dir, "")
+	insertCloneTestRows(t, db)
+	execCloneTest(t, db, `DELETE FROM t WHERE id = 1`)
+	writer, err := sql.Open("sqlite", databaseURI(dir)+pragmas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	copyInSmallSteps(t)
+	var reports []UpdateCopyProgress
+	ctx := withUpdateCopyProgress(t.Context(), func(p UpdateCopyProgress) {
+		reports = append(reports, p)
+		if len(reports) == 2 {
+			// SQLite starts the copy again after this.
+			execCloneTest(t, writer, `INSERT INTO t (v) VALUES (randomblob(500))`)
+		}
+	})
+	path, err := copyDatabase(ctx, db, databaseCopyPath(dir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireCopiedRows(t, path)
+	requireOrderedCopyReports(t, reports)
+}
+
+func TestCopyDatabaseStopsWhenCancelled(t *testing.T) {
+	dir := t.TempDir()
+	db := newWALDatabase(t, dir, "")
+	insertCloneTestRows(t, db)
+	copyInSmallSteps(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx = withUpdateCopyProgress(ctx, func(p UpdateCopyProgress) {
+		cancel()
+		if p.Finished {
+			t.Error("a cancelled copy finished")
+		}
+	})
+	if _, err := copyDatabase(ctx, db, databaseCopyPath(dir), false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("copy error = %v, want cancelled", err)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, "backups", "*.db*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("a cancelled copy left %v, %v", left, err)
+	}
 }
