@@ -142,7 +142,8 @@ import { isLinuxPlatform, isMacPlatform } from "../../lib/platform";
 import { handleTerminalTabListKeyDown } from "../../lib/terminal-tabs";
 import { agentLabel } from "../../lib/agent-options";
 import { labelForHost } from "../../lib/host-clients";
-import { LOCAL_HOST, sessionHostId } from "../../lib/hosts";
+import { LOCAL_HOST, sessionHostId, sessionUiKey } from "../../lib/hosts";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import type { ApprovalMode } from "../../types/conversation";
 import type { ConversationLocalEcho, UpdateAttachmentLeases } from "../../hooks/useConversation";
 import type { ShellTerminal } from "../../hooks/useShellTerminals";
@@ -290,7 +291,7 @@ import type { ComposerChatPlace } from "./ComposerSessionSource";
 import type { ComposerMention } from "../../lib/cloud-mentions";
 import { ContextMeter } from "./ContextMeter";
 import { AgyQuotaProbe, nearQuotaWindow, QuotaSign, QuotaStatus, type QuotaWindow } from "./QuotaReadout";
-import { stagedAttachmentParts, attachmentName } from "./messageAttachments";
+import { stagedAttachmentParts, attachmentName, IMAGE_ATTACHMENT_PATH } from "./messageAttachments";
 import type { QueuedMessageEditOptions } from "../../types/conversation";
 import { QueuedMessageDock, type QueuedMessage } from "./QueuedMessageDock";
 import { LOCAL_TURN_PREFIX, type CloudSteerOutcomes, type PreparedSend } from "../../lib/cloud-sent-messages";
@@ -2162,9 +2163,13 @@ function ChatWorkspaceContent({
 			// The box holds what was typed; the block the chat hides waits beside it for the save.
 			const typed = humanVisibleText(text);
 			const parts = stagedAttachmentParts(typed);
+			const chat = sessionUiKey(snapshot.sessionId, activeRemoteHostId);
 			// Paths and native blocks have no shared persisted identity.
 			const attachments: StoredComposerAttachment[] = parts.attachments.map((path) => ({
-				id: path, name: attachmentName(path), path,
+				id: path,
+				name: IMAGE_ATTACHMENT_PATH.test(path) ? attachmentName(path)
+					: parts.names?.[path] ?? originalAttachmentName(path, chat) ?? attachmentName(path),
+				path,
 			}));
 			(message.content ?? []).forEach((item, index) => {
 				attachments.push({ id: `content-${index}`, contentIndex: index, contentType: item.type,
@@ -2178,7 +2183,7 @@ function ChatWorkspaceContent({
 			});
 			updateQueueDraft({ turnId, ownerId: crypto.randomUUID(), text: parts.body, hidden: text.slice(typed.length) || undefined, expectedRevision: message.revision, opened: queuedMessageSeen(message), attachments, stagedAttachments: [] });
 		},
-		[newWorkDisabled, queuedMessages, updateQueueDraft],
+		[activeRemoteHostId, newWorkDisabled, queuedMessages, snapshot.sessionId, updateQueueDraft],
 	);
 	const cancelQueuedEdit = useCallback(() => {
 		const current = queueEditRef.current;
