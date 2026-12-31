@@ -985,6 +985,42 @@ func TestARetriedGoalIsFollowedAgain(t *testing.T) {
 	}
 }
 
+func TestRetryingAReportTurnReopensItsFailedSwarm(t *testing.T) {
+	w := newWorld(t)
+	boss := w.session("shop", domain.KindOrchestrator, "boss")
+	w.goal(boss, "goal", domain.ConversationMessage{})
+	w.run("goal")
+	builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+	w.spawned(boss, "goal", builder)
+	w.work(builder, boss, "build")
+	w.settle("goal", domain.TurnStateCompleted)
+	w.settle("build", domain.TurnStateCompleted)
+	w.delivered(builder, "report")
+	w.work(boss, "", "report")
+	w.settle("report", domain.TurnStateFailed)
+	w.reader.workers[builder] = status("done", "build", builder)
+	w.reader.goals[boss] = failed("report", "provider gave up", boss, builder)
+	w.sweep()
+	if got := w.only(); got.State != domain.SwarmFailed {
+		t.Fatalf("before retry = %+v", got)
+	}
+
+	w.retry(boss, "again", "report")
+	w.run("again")
+	w.ask(boss, "again", "question", domain.ActivityKindUserInput)
+	w.reader.goals[boss] = status("needs_input", "again", boss, builder)
+	w.sweep()
+	w.reopened()
+
+	w.resolve(boss, "question")
+	done := w.settle("again", domain.TurnStateCompleted)
+	w.reader.goals[boss] = status("done", "again", boss, builder)
+	w.sweepToEnd()
+	if got := w.only(); got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(done) {
+		t.Fatalf("after retry = %+v", got)
+	}
+}
+
 func TestARetriedWorkerReopensItsFailedRecord(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")
