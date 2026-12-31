@@ -35,14 +35,19 @@ func (s startStore) MarkTurnProviderDeliveryAttempted(ctx context.Context, turnI
 func (s *startingTask) fallAsleep() {
 	s.t.Helper()
 	eventually(s.t, "the session never got idle", func() bool { return s.record().Activity.State == domain.ActivityIdle })
-	quiet := s.record()
-	quiet.Activity.LastActivityAt = time.Now().Add(-chatsvc.IdleBeforeHibernate - time.Minute)
-	if err := s.st.UpdateSession(s.t.Context(), quiet); err != nil {
-		s.t.Fatal(err)
-	}
-	if asleep, err := s.svc.HibernateChat(s.t.Context(), s.session); err != nil || !asleep {
-		s.t.Fatalf("HibernateChat = %v, %v", asleep, err)
-	}
+	// The service only tries: while anything is still busy it says no, and asks again later.
+	eventually(s.t, "the session never went to sleep", func() bool {
+		quiet := s.record()
+		quiet.Activity.LastActivityAt = time.Now().Add(-chatsvc.IdleBeforeHibernate - time.Minute)
+		if err := s.st.UpdateSession(s.t.Context(), quiet); err != nil {
+			s.t.Fatal(err)
+		}
+		asleep, err := s.svc.HibernateChat(s.t.Context(), s.session)
+		if err != nil {
+			s.t.Fatalf("HibernateChat = %v", err)
+		}
+		return asleep
+	})
 	_ = os.Remove(filepath.Join(s.agent, "outbox"))
 }
 
