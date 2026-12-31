@@ -106,7 +106,7 @@ func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
 }
 
 // switched records a switch of the worker's interface that ended in this phase.
-func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, phase domain.SessionInterfaceTransitionPhase, asked, done time.Time) {
+func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, phase domain.SessionInterfaceTransitionPhase, asked, done time.Time) string {
 	w.t.Helper()
 	id := string(from) + "-" + string(to) + "-" + string(phase)
 	_, _, err := w.store.CreateSessionInterfaceTransition(w.ctx, domain.SessionInterfaceTransition{
@@ -119,6 +119,7 @@ func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, p
 	if !moved {
 		w.t.Fatalf("switch %s did not finish", id)
 	}
+	return id
 }
 
 func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
@@ -154,15 +155,28 @@ func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
 	}
 }
 
-func TestOnlyAnUncertainSwitchThatEndsTheCountMakesItPartial(t *testing.T) {
-	for _, phase := range []domain.SessionInterfaceTransitionPhase{domain.SessionInterfaceTransitionSourceStopped, domain.SessionInterfaceTransitionRecovery} {
+func TestOnlyAnInterruptedSwitchThatEndsTheCountMakesItPartial(t *testing.T) {
+	for _, phase := range []domain.SessionInterfaceTransitionPhase{domain.SessionInterfaceTransitionFailed, domain.SessionInterfaceTransitionRecovery} {
 		t.Run(string(phase), func(t *testing.T) {
 			w, _, builder, finished := endedSwarm(t)
 			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
-			w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, phase, finished.Add(500*time.Millisecond), finished.Add(700*time.Millisecond))
-			w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
-			wantUsage(t, "at the switch", w.opened(builder).Usage, 5, 2, "model-a", domain.SwarmInexactMissingCounts)
-			wantUsage(t, "saved", w.kept(builder).Usage, 5, 2, "model-a", domain.SwarmInexactMissingCounts)
+			active := domain.SessionInterfaceTransitionSourceStopped
+			id := w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, active, finished.Add(500*time.Millisecond), finished.Add(700*time.Millisecond))
+			wantUsage(t, "in progress", w.opened(builder).Usage, 5, 2, "model-a")
+
+			moved, err := w.store.AdvanceSessionInterfaceTransition(w.ctx, id, active, phase, "", "", "", finished.Add(2*time.Second))
+			w.must(err)
+			if !moved {
+				t.Fatal("switch did not settle")
+			}
+			var reasons []domain.SwarmInexactReason
+			if phase == domain.SessionInterfaceTransitionRecovery {
+				w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+				reasons = []domain.SwarmInexactReason{domain.SwarmInexactMissingCounts}
+			}
+			w.restart()
+			wantUsage(t, "after restart", w.opened(builder).Usage, 5, 2, "model-a", reasons...)
+			wantUsage(t, "saved", w.kept(builder).Usage, 5, 2, "model-a", reasons...)
 		})
 	}
 

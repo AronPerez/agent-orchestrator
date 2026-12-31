@@ -346,7 +346,7 @@ func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversa
 		wentOn(turn.StartedAt.Time, false)
 	}
 	for _, toTerminal := range switches {
-		interrupted := !toTerminal.Phase.Terminal() || toTerminal.Phase == domain.SessionInterfaceTransitionRecovery
+		interrupted := toTerminal.Phase == domain.SessionInterfaceTransitionRecovery
 		wentOn(toTerminal.CreatedAt, interrupted)
 		wentOn(toTerminal.CompletedAt.Time, interrupted)
 	}
