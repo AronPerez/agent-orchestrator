@@ -661,8 +661,12 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		if err != nil {
 			return TriggerResult{}, err
 		}
+		wanted := config // Only compared: a fresh reviewer still starts on what is saved.
+		if selectedMode == domain.ReviewerInterfaceChat {
+			wanted = keepUnsavedChoices(config, serving)
+		}
 		switch {
-		case known && serving.ReviewerModel == reviewerModel(config) && (overrideConfig.Effort == "" || serving.ReviewerEffort == strings.TrimSpace(config.Effort)):
+		case known && serving.ReviewerModel == reviewerModel(wanted) && (overrideConfig.Effort == "" || serving.ReviewerEffort == strings.TrimSpace(wanted.Effort)):
 			hasConfigOverride = false
 		case !inFlightRunsCovered(runs, harness, due):
 			return TriggerResult{}, errors.Errorf("%w: %s is still reviewing on %s; wait for it, cancel it with `ao review cancel`, or choose another reviewer with --agent",
