@@ -1085,6 +1085,7 @@ type taskBatchedDelivery struct {
 // taskConversation is the part of GET /sessions/{id}/conversation a task
 // status needs.
 type taskConversation struct {
+	completed         map[string]*time.Time
 	HasMoreBefore     bool                  `json:"hasMoreBefore"`
 	OldestSequence    int64                 `json:"oldestSequence"`
 	BatchedDeliveries []taskBatchedDelivery `json:"batchedDeliveries"`
@@ -1127,6 +1128,9 @@ func (c *commandContext) fetchTaskSession(ctx context.Context, id string) (taskS
 func (c *commandContext) fetchTaskConversation(ctx context.Context, id taskID) (*taskConversation, error) {
 	path := "sessions/" + url.PathEscape(id.session) + "/conversation"
 	var conv taskConversation
+	if c.local != nil {
+		ctx, conv.completed = domain.WithTaskCompletions(ctx)
+	}
 	if err := c.getJSON(ctx, path, &conv); err != nil {
 		return nil, err
 	}
