@@ -256,12 +256,8 @@ func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCo
 	return writeUpdateCopyReceipt(dir, receipt)
 }
 
-func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
-	return copyDatabaseFrom(ctx, db, target, recoverLegacyStage, "")
-}
-
-// copyDatabaseFrom is copyDatabase with an optional clone source: liveDataDir is the
-// data dir whose ao.db db is connected to, or "" to always use the backup API.
+// copyDatabaseFrom copies db's database to target. liveDataDir is the data dir whose
+// ao.db db is connected to, which allows a clone, or "" to always use the backup API.
 func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool, liveDataDir string) (string, error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -19,6 +19,11 @@ import (
 
 const cloneTestRows = 200
 
+// copyDatabase copies with no clone source, so it always uses the backup API.
+func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
+	return copyDatabaseFrom(ctx, db, target, recoverLegacyStage, "")
+}
+
 // cloneMethod is what a copy that may clone reports on this platform.
 func cloneMethod() string {
 	if platformCloneSupported {

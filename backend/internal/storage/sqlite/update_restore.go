@@ -253,7 +253,7 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = backup.Close() }()
-	staged, err := copyDatabase(ctx, backup, filepath.Join(dir, "ao.db"), false)
+	staged, err := copyDatabaseFrom(ctx, backup, filepath.Join(dir, "ao.db"), false, "")
 	if err != nil {
 		return err
 	}
