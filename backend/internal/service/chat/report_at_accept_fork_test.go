@@ -52,21 +52,29 @@ var cancels = map[string]func(q *queuedReports, turnID string){
 
 // savedBeforeARestart is a service started again after it stopped with a message
 // in the chat and the report it carries not saved as delivered.
-func savedBeforeARestart(t *testing.T, send func(*queuedReports, *reportWakes) error) (*queuedReports, *reportWakes) {
+func savedBeforeARestart(t *testing.T, send func(*queuedReports, *reportWakes) error, timers ...reportsvc.DueEventSource) (*queuedReports, *reportWakes) {
 	t.Helper()
 	q := newQueuedReports(t)
+	return q, q.saveBeforeARestart(send, timers...)
+}
+
+func (q *queuedReports) saveBeforeARestart(send func(*queuedReports, *reportWakes) error, timers ...reportsvc.DueEventSource) *reportWakes {
+	q.t.Helper()
 	q.report("tests pass")
-	quits := newReportWakes(t, crashingStore{q.st}, q.svc)
+	quits, wakes := newReportWakes(q.t, crashingStore{q.st}, q.svc), newReportWakes(q.t, q.st, q.svc)
+	for _, timer := range timers {
+		quits.reports.SetEventSource(timer)
+		wakes.reports.SetEventSource(timer)
+	}
 	q.svc.SetReportCoordinator(quits.reports)
 	if err := send(q, quits); err == nil {
-		t.Fatal("the report was saved as delivered")
+		q.t.Fatal("the report was saved as delivered")
 	}
 	if n, err := q.st.RequeueClaimedReports(context.Background()); err != nil || n != 1 {
-		t.Fatalf("recovered %d reports, %v", n, err)
+		q.t.Fatalf("recovered %d reports, %v", n, err)
 	}
-	wakes := newReportWakes(t, q.st, q.svc)
 	q.svc.SetReportCoordinator(wakes.reports)
-	return q, wakes
+	return wakes
 }
 
 func (q *queuedReports) nextQueued() string {
@@ -225,43 +233,55 @@ func TestAMessageCancelledAfterARestartGivesItsReportBack(t *testing.T) {
 	}
 }
 
-// cancelledFirst has an earlier message cancelled right before a retry is submitted.
-type cancelledFirst struct {
-	liveChat
-	cancel func()
+// cancelledInTheRetry has the message cancelled in the middle of a retry, right
+// before or after its report is counted as delivered.
+type cancelledInTheRetry struct {
+	*store.Store
+	before, after func()
 }
 
-func (d *cancelledFirst) Submit(ctx context.Context, id domain.SessionID, message, key string) (string, error) {
-	if cancel := d.cancel; cancel != nil {
-		d.cancel = nil
-		cancel()
+func (s *cancelledInTheRetry) AcknowledgeCarriedReports(ctx context.Context, lane domain.ReportLane, turnID string, at time.Time) (int, error) {
+	if before := s.before; before != nil {
+		s.before = nil
+		before()
 	}
-	return d.liveChat.Submit(ctx, id, message, key)
+	counted, err := s.Store.AcknowledgeCarriedReports(ctx, lane, turnID, at)
+	if after := s.after; after != nil && counted > 0 {
+		s.after = nil
+		after()
+	}
+	return counted, err
 }
 
 // The retry after a restart may be on its way when the saved message is
-// cancelled. It then finds that message, or brings the report in one of its own.
+// cancelled. The report then comes in a message of its own.
 func TestAMessageCancelledDuringTheRetryGivesItsReportOnce(t *testing.T) {
 	for carrier, send := range carriers {
-		t.Run(carrier, func(t *testing.T) {
-			q, wakes := savedBeforeARestart(t, send)
-			saved := q.nextQueued()
-			retry := &cancelledFirst{liveChat: liveChat{chatDelivery{svc: q.svc}}, cancel: func() { q.delete(saved) }}
-			later := time.Now().UTC().Add(time.Minute)
-			if _, err := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
-				Store: q.st, Delivery: retry, Now: func() time.Time { return later },
-			}).RunDue(context.Background()); err != nil {
-				t.Fatal(err)
-			}
-			q.arrivesOnce("tests pass", wakes)
-		})
+		for moment, before := range map[string]bool{"before its report is counted": true, "after": false} {
+			t.Run(carrier+", "+moment, func(t *testing.T) {
+				q, wakes := savedBeforeARestart(t, send)
+				saved := q.nextQueued()
+				st := &cancelledInTheRetry{Store: q.st}
+				if cancel := func() { q.delete(saved) }; before {
+					st.before = cancel
+				} else {
+					st.after = cancel
+				}
+				retry := newReportWakes(t, st, q.svc)
+				retry.now = wakes.now.Add(time.Minute)
+				retry.retry()
+				if st.before != nil || st.after != nil {
+					t.Fatal("the message was not cancelled")
+				}
+				q.arrivesOnce("tests pass", wakes)
+			})
+		}
 	}
 }
 
-// Nothing is cancelled after the restart. A wake's retry finds the message it
-// saved, but a typed message is not known by its report, which comes again.
+// Nothing is cancelled after the restart: the agent gets the saved message, and
+// the report does not come again.
 func TestAReportSavedBeforeARestartReachesTheAgent(t *testing.T) {
-	want := map[string]int{"as its own wake": 1, "with a typed message": 2}
 	for carrier, send := range carriers {
 		t.Run(carrier, func(t *testing.T) {
 			q, wakes := savedBeforeARestart(t, send)
@@ -270,9 +290,7 @@ func TestAReportSavedBeforeARestartReachesTheAgent(t *testing.T) {
 				wakes.retry()
 				q.finishTurn(turn, 2)
 			}
-			if got := sentTo("tests pass", q.conv); got != want[carrier] {
-				t.Fatalf("the agent got the report %d times, want %d: %q", got, want[carrier], q.conv.sentTexts())
-			}
+			q.got(1, "tests pass")
 		})
 	}
 }
