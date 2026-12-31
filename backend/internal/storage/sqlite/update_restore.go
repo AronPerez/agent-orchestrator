@@ -71,7 +71,7 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	if selected != release {
 		return result, errors.New("another host release is now selected")
 	}
-	if expectedPID != 0 && expectedPID != update.state.PID || !processalive.Exited(update.state.PID) {
+	if !update.candidateExited(expectedPID, installer) {
 		return result, errors.New("the exact candidate process has not been verified to exit")
 	}
 	if _, err := os.Lstat(runFile); err == nil {
@@ -82,14 +82,22 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return result, err
 	}
-	if update.unchangedBeforeWriter() {
+	if update.state.PreparedOnly || update.unchangedBeforeWriter() {
+		if update.state.PreparedOnly && !update.record.previousProcessExited() {
+			return result, errors.New("could not verify the prior host process exited")
+		}
+		if update.state.PreparedOnly {
+			update.state.PID = expectedPID
+			update.state.PreparedOnly = false
+		}
 		update.state.Restored = true
 		if err := update.saveState(); err != nil {
 			return result, err
 		}
-	} else if update.state.Snapshot.Name == "" {
-		return result, errors.New("no verified pre-update snapshot or unchanged database generation")
-	} else {
+	} else if !update.state.Restored || update.state.Converted != "" {
+		if update.state.Snapshot.Name == "" {
+			return result, errors.New("no verified pre-update snapshot or unchanged database generation")
+		}
 		if err := update.verifySnapshot(ctx); err != nil {
 			return result, errors.Errorf("verify recovery snapshot at %s: %w", update.snapshotPath(), err)
 		}
@@ -105,12 +113,22 @@ func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string,
 	return HostUpdateRecovery{PreviousExecutable: prior, ConvertedDatabase: update.state.Converted}, nil
 }
 
+func (s *HostUpdateStartup) candidateExited(expectedPID int, installer bool) bool {
+	if s.state.PreparedOnly && s.state.PID == 0 {
+		return expectedPID > 1 && processalive.Exited(expectedPID) || expectedPID == 0 && installer
+	}
+	if s.state.PID == 0 && s.state.Restored && s.state.Converted == "" {
+		return expectedPID == 0 && installer
+	}
+	return (expectedPID == 0 || expectedPID == s.state.PID) && processalive.Exited(s.state.PID)
+}
+
 func (s *HostUpdateStartup) unchangedBeforeWriter() bool {
 	if !s.state.BeforeWriter || s.state.Initial[""].Inode == 0 || s.state.Converted != "" {
 		return false
 	}
 	files, err := updateDatabaseFiles(s.record.DataDir)
-	if err != nil || !maps.Equal(files, s.state.Failed) {
+	if err != nil || len(s.state.Failed) != 0 && !maps.Equal(files, s.state.Failed) {
 		return false
 	}
 	initial := s.state.Initial

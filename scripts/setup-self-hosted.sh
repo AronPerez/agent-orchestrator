@@ -907,6 +907,10 @@ if ! "$ready"; then
 				systemctl --user stop ao-self-hosted.service || exit 1
 			else
 				launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+				if launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" >/dev/null 2>&1; then
+					printf '%s\n' 'Could not unload the upgraded Orchestrator LaunchAgent.' >&2
+					exit 1
+				fi
 			fi
 			if converted="$(restore_failed_database)"; then
 				report_restored_database "$converted"

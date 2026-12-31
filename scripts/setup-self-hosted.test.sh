@@ -25,7 +25,10 @@ printf '%s\n' '#!/bin/sh' 'case "$1" in' \
 	'      printf "%s\n" '\''unknown command "host-update"'\'' >&2' \
 	'      exit 1' \
 	'    fi' \
-	'    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf "%s\n" "  --staged"; fi' \
+	'    if [ "$2" = prepare ] && [ "${3:-}" = --help ]; then printf "%s\n" "  --staged"; exit 0; fi' \
+	'    if [ "$2" = prepare ] && [ "${TEST_AO_PREPARE_REFUSE:-}" = 1 ]; then' \
+	'      echo "cannot prepare host update before verifying data directory lock support" >&2; exit 1' \
+	'    fi' \
 	'    if [ "$2" = restore ]; then' \
 	'      [ "${TEST_AO_RESTORE_REFUSE:-}" != 1 ] || exit 1' \
 	'      [ "$3" = --installer ] && [ -n "${TEST_AO_RESTORE_TARGET:-}" ] || exit 1' \
@@ -887,14 +890,15 @@ PY
 		[[ -x "$prior/resources/daemon/ao" ]]
 		if [[ "$result" == 0 ]]; then [[ "$(readlink "$AO_HOST_INSTALL_DIR/current")" != "$prior" ]]; fi
 		;;
-	failed-mac-bootstrap|failed-mac-readiness|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability)
+	failed-mac-bootstrap|failed-mac-readiness|legacy-mac-readiness|refused-mac-restore|unverified-mac-capability|unsupported-mac-lock)
 		rm "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Darwin ;; -m) echo arm64 ;; esac' > "$tmp/bin/uname"
 		printf '%s\n' '#!/bin/sh' \
 			'echo "$1" >> "$TEST_LAUNCHCTL_LOG"' \
 			'if [ "$1" = bootstrap ] && [ -n "${TEST_LAUNCHCTL_FAIL_ONCE:-}" ] && [ ! -e "$TEST_LAUNCHCTL_FAIL_ONCE" ]; then' \
 			'  : > "$TEST_LAUNCHCTL_FAIL_ONCE"; exit 1' \
-			'fi' > "$tmp/bin/launchctl"
+			'fi' \
+			'if [ "$1" = print ]; then exit 1; fi' > "$tmp/bin/launchctl"
 		chmod +x "$tmp/bin/uname" "$tmp/bin/launchctl"
 		COPYFILE_DISABLE=1 tar -czf "$bundle" -C "$tmp/pkg" resources
 		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
@@ -906,6 +910,7 @@ PY
 		legacy_candidate=0
 		refuse_restore=0
 		unverified_capability=0
+		prepare_refuse=0
 		args=(--bundle "$bundle")
 		plist="$tmp/home/Library/LaunchAgents/dev.aoagents.self-hosted.plist"
 		if [[ "$1" == failed-mac-bootstrap ]]; then
@@ -919,6 +924,7 @@ PY
 			if [[ "$1" == legacy-mac-readiness ]]; then legacy_candidate=1; fi
 			if [[ "$1" == refused-mac-restore ]]; then refuse_restore=1; fi
 			if [[ "$1" == unverified-mac-capability ]]; then unverified_capability=1; fi
+			if [[ "$1" == unsupported-mac-lock ]]; then prepare_refuse=1; fi
 			python3 -c 'import plistlib, sys; d = plistlib.load(open(sys.argv[1], "rb")); d["EnvironmentVariables"] = {"CUSTOM": "1"}; plistlib.dump(d, open(sys.argv[1], "wb"))' "$plist"
 		fi
 		mkdir -p "$tmp/home/.ao/data"
@@ -927,7 +933,7 @@ PY
 		env HOME="$tmp/home" PATH="$tmp/bin" AO_HOST_INSTALL_DIR="$tmp/host" TEST_AO_HOST_ROOT="$tmp/host" \
 			TEST_AO_READY_FOR_TARGET="$good" TEST_AO_RESTORE_TARGET="$restore_target" \
 			TEST_AO_LEGACY_CANDIDATE="$legacy_candidate" TEST_AO_RESTORE_REFUSE="$refuse_restore" \
-			TEST_AO_UNVERIFIED_CAPABILITY="$unverified_capability" \
+			TEST_AO_UNVERIFIED_CAPABILITY="$unverified_capability" TEST_AO_PREPARE_REFUSE="$prepare_refuse" \
 			TEST_LAUNCHCTL_LOG="$tmp/upgrade-launch.log" TEST_LAUNCHCTL_FAIL_ONCE="$fail_once" \
 			/bin/bash "$script" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
 		if [[ "$1" != failed-mac-bootstrap ]]; then
@@ -935,8 +941,9 @@ PY
 		fi
 		[[ "$result" != 0 ]] || { printf '%s\n' 'failed Mac upgrade unexpectedly succeeded' >&2; exit 1; }
 		[[ "$(cat "$tmp/home/.ao/data/ao.db")" == 'original database fixture' ]]
-		if [[ "$1" == unverified-mac-capability ]]; then
+		if [[ "$1" == unverified-mac-capability || "$1" == unsupported-mac-lock ]]; then
 			[[ "$(readlink "$tmp/host/current")" == "$good" && ! -e "$tmp/upgrade-launch.log" ]]
+			if [[ "$1" == unsupported-mac-lock ]]; then grep -q 'before verifying data directory lock support' "$tmp/out"; fi
 		elif [[ "$1" == refused-mac-restore ]]; then
 			[[ "$(readlink "$tmp/host/current")" != "$good" ]]
 			[[ "$(grep -c '^bootstrap$' "$tmp/upgrade-launch.log")" == 1 ]]

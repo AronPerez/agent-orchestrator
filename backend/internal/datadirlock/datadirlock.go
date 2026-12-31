@@ -59,6 +59,21 @@ func Acquire(ctx context.Context, dataDir string, wait time.Duration) (*Lock, er
 	return AcquireNamed(ctx, dataDir, lockFileName, wait)
 }
 
+// CheckSupported tests the daemon lock without consuming a shutdown handoff.
+func CheckSupported(dataDir string) error {
+	file, err := os.OpenFile(filepath.Join(dataDir, lockFileName), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	err = tryLock(file)
+	if errors.Is(err, ErrLocked) {
+		err = nil
+	} else if err == nil {
+		err = unlock(file)
+	}
+	return errors.Join(err, file.Close())
+}
+
 // AcquireNamed is Acquire for another lock file in dataDir, for a short
 // operation that must not run twice at once without excluding the daemon
 // (which holds daemon.lock for as long as it runs).

@@ -44,6 +44,7 @@ type hostUpdateRecord struct {
 
 type hostUpdateState struct {
 	PID           int                       `json:"pid"`
+	PreparedOnly  bool                      `json:"prepared_only,omitempty"`
 	Snapshot      updateCopyReceipt         `json:"snapshot"`
 	Superseded    *updateCopyReceipt        `json:"superseded,omitempty"`
 	Ledger        string                    `json:"source_ledger,omitempty"`
@@ -132,6 +133,9 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 	if err != nil {
 		return fmt.Errorf("locate update data directory: %w", err)
 	}
+	if err := datadirlock.CheckSupported(data); err != nil {
+		return errors.Errorf("cannot prepare host update before verifying data directory lock support: %w", err)
+	}
 	candidate, err := statUpdateCopyFile(releaseExecutable(release))
 	if err != nil {
 		return err
@@ -159,6 +163,10 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 			return err
 		}
 	}
+	update := HostUpdateStartup{release: release, state: hostUpdateState{PreparedOnly: true}}
+	if err := writeHostUpdateFile(update.statePath(), update.state, false); err != nil {
+		return err
+	}
 	return writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false)
 }
 
@@ -177,7 +185,7 @@ func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStart
 		}
 		return nil, err
 	}
-	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := readHostUpdateFile(update.statePath(), &update.state); err != nil {
 		return nil, err
 	}
 	if err := update.matchesStartup(dataDir); err != nil {
@@ -269,6 +277,7 @@ func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostU
 		}
 	}
 	update.state.PID = os.Getpid()
+	update.state.PreparedOnly = false
 	update.state.Failed = nil
 	if err := update.saveState(); err != nil {
 		return nil, err

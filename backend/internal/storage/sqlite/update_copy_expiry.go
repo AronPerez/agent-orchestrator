@@ -30,18 +30,24 @@ func (f updateCopyFile) sameFile(other updateCopyFile) bool {
 }
 
 type updateCopyReceipt struct {
-	Name         string         `json:"name"`
-	Attempt      string         `json:"attempt,omitempty"`
-	Copy         updateCopyFile `json:"copy"`
-	SourceDB     updateCopyFile `json:"source_db"`
-	RetryBuild   string         `json:"retry_build,omitempty"`
-	RetryLedger  string         `json:"retry_ledger,omitempty"`
-	RetryWAL     updateCopyFile `json:"retry_wal,omitzero"`
-	Build        string         `json:"build"`
-	FirstHealthy time.Time      `json:"first_healthy"`
-	StoppedAt    time.Time      `json:"stopped_at"`
-	StoppedDB    updateCopyFile `json:"stopped_db"`
-	Handoff      string         `json:"handoff"`
+	Name         string              `json:"name"`
+	Attempt      string              `json:"attempt,omitempty"`
+	Copy         updateCopyFile      `json:"copy"`
+	SourceDB     updateCopyFile      `json:"source_db"`
+	RetryBuild   string              `json:"retry_build,omitempty"`
+	RetryLedger  string              `json:"retry_ledger,omitempty"`
+	RetryWAL     updateCopyFile      `json:"retry_wal,omitzero"`
+	Superseded   updateCopyReference `json:"superseded,omitzero"`
+	Build        string              `json:"build"`
+	FirstHealthy time.Time           `json:"first_healthy"`
+	StoppedAt    time.Time           `json:"stopped_at"`
+	StoppedDB    updateCopyFile      `json:"stopped_db"`
+	Handoff      string              `json:"handoff"`
+}
+
+type updateCopyReference struct {
+	Name string         `json:"name"`
+	Copy updateCopyFile `json:"copy"`
 }
 
 // UpdateCopyStartup tracks rollback-copy continuity while the daemon owns the data directory.
@@ -121,16 +127,21 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		s.before.sameFile(db) && !previous.FirstHealthy.IsZero() && !previous.StoppedAt.Before(previous.FirstHealthy) && !now.Before(previous.StoppedAt) {
 		first = previous.FirstHealthy
 	}
+	receipt.FirstHealthy = first
+	receipt.Build = s.build
+	if err := writeUpdateCopyReceipt(s.dir, receipt); err != nil {
+		return 0, err
+	}
+	if receipt.Attempt == "" && receipt.RetryBuild == s.build && receipt.Superseded.Name != "" {
+		if err := removeSupersededUpdateCopy(s.dir, receipt, receipt.Superseded); err != nil {
+			return 0, err
+		}
+	}
 	if now.Sub(first) >= updateCopyWindow {
 		if err := os.Remove(copyPath); err != nil {
 			return 0, err
 		}
 		return copyFile.Size, removeUpdateCopyReceipt(s.dir)
-	}
-	receipt.FirstHealthy = first
-	receipt.Build = s.build
-	if err := writeUpdateCopyReceipt(s.dir, receipt); err != nil {
-		return 0, err
 	}
 	s.healthy = receipt
 	return 0, nil
@@ -275,10 +286,14 @@ func (s *HostUpdateStartup) pruneSupersededCopy() error {
 	if err != nil || previousBinary != s.record.Previous || !resolvedUpdateCopy(s.record.DataDir, *older) {
 		return nil
 	}
-	path := filepath.Join(dir, older.Name)
-	if filepath.Base(older.Name) != older.Name || !strings.HasPrefix(older.Name, "ao-before-update") || !strings.HasSuffix(older.Name, ".db") {
+	return removeSupersededUpdateCopy(dir, current, updateCopyReference{Name: older.Name, Copy: older.Copy})
+}
+
+func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older updateCopyReference) error {
+	if !validUpdateCopyName(older.Name) || older.Name == current.Name || older.Copy.sameFile(current.Copy) {
 		return nil
 	}
+	path := filepath.Join(dir, older.Name)
 	stamp, err := quietUpdateCopyFile(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
 		return nil
@@ -290,6 +305,11 @@ func (s *HostUpdateStartup) pruneSupersededCopy() error {
 		return err
 	}
 	return syncUpdateCopyDirectory(dir)
+}
+
+func validUpdateCopyName(name string) bool {
+	return filepath.Base(name) == name && strings.HasSuffix(name, ".db") &&
+		(name == "ao-before-update.db" || strings.HasPrefix(name, "ao-before-update-"))
 }
 
 func updateCopyReceiptPath(dir string) string {
@@ -317,8 +337,7 @@ func readUpdateCopyReceipt(dir string) (updateCopyReceipt, error) {
 	if err := json.Unmarshal(body, &receipt); err != nil {
 		return receipt, err
 	}
-	if filepath.Base(receipt.Name) != receipt.Name || !strings.HasSuffix(receipt.Name, ".db") ||
-		(receipt.Name != "ao-before-update.db" && !strings.HasPrefix(receipt.Name, "ao-before-update-")) {
+	if !validUpdateCopyName(receipt.Name) {
 		return receipt, errors.New("invalid update database copy name")
 	}
 	return receipt, nil

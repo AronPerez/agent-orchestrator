@@ -949,6 +949,10 @@ func TestHostUpdatePreWriterOnlyAllowsEmptyWAL(t *testing.T) {
 	if !update.unchangedBeforeWriter() {
 		t.Fatal("an empty WAL prevented release-only recovery")
 	}
+	update.state.Failed = nil
+	if !update.unchangedBeforeWriter() {
+		t.Fatal("interruption before recording failure prevented release-only recovery")
+	}
 	update.state.BeforeWriter = false
 	if update.unchangedBeforeWriter() {
 		t.Fatal("possible writer startup allowed release-only recovery")
@@ -957,6 +961,24 @@ func TestHostUpdatePreWriterOnlyAllowsEmptyWAL(t *testing.T) {
 	write("nonempty WAL")
 	if update.unchangedBeforeWriter() {
 		t.Fatal("an unverified WAL allowed release-only recovery")
+	}
+	update.state.Failed = nil
+	if update.unchangedBeforeWriter() {
+		t.Fatal("interruption with an unverified WAL allowed release-only recovery")
+	}
+}
+
+func TestHostUpdateExitBeforeStartupReceipt(t *testing.T) {
+	update := &HostUpdateStartup{state: hostUpdateState{PreparedOnly: true}}
+	if !update.candidateExited(0, true) {
+		t.Fatal("installer stopped its service before a startup receipt could be written")
+	}
+	if update.candidateExited(0, false) || update.candidateExited(os.Getpid(), false) {
+		t.Fatal("unverified desktop candidate exit allowed recovery")
+	}
+	update.state.PreparedOnly = false
+	if update.candidateExited(0, true) {
+		t.Fatal("an incomplete existing startup receipt allowed recovery")
 	}
 }
 
@@ -978,7 +1000,7 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := trackPendingCopy(dir, path, source); err != nil {
+	if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
 		t.Fatal(err)
 	}
 	if !reusablePendingCopy(t.Context(), dir, source) {
@@ -992,6 +1014,73 @@ func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
 	source.SourceDB, source.RetryWAL = files[""], committedCopyWAL(files["-wal"])
 	if reusablePendingCopy(t.Context(), dir, source) {
 		t.Fatal("changed database generation reused a stale snapshot")
+	}
+}
+
+func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	for _, scenario := range []string{"healthy", "pending", "legacy", "replaced"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
+			mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original')`)
+			capture := func(build string) string {
+				t.Helper()
+				files, err := updateDatabaseFiles(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := updateCopyReceipt{SourceDB: files[""], RetryBuild: build, RetryLedger: "no-ledger", RetryWAL: committedCopyWAL(files["-wal"])}
+				path, err := copyDatabase(t.Context(), db, databaseCopyPath(dir), false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			oldBuild := "old build"
+			if scenario == "legacy" {
+				oldBuild = ""
+			}
+			older := capture(oldBuild)
+			now := time.Now()
+			healthy := func(build string) {
+				t.Helper()
+				receipt, err := BeginUpdateCopyStartup(dir, build, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := receipt.Healthy(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario != "pending" {
+				healthy("old build")
+			}
+			newer := capture("new build")
+			if _, err := os.Stat(older); err != nil {
+				t.Fatalf("previous copy unavailable before readiness: %v", err)
+			}
+			if scenario == "replaced" {
+				if err := os.WriteFile(older, []byte("changed"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				healthy("new build")
+			}
+			_, err := os.Stat(older)
+			if scenario == "healthy" && !os.IsNotExist(err) || scenario != "healthy" && err != nil {
+				t.Fatalf("unexpected previous copy status after readiness: %v", err)
+			}
+			if _, err := os.Stat(newer); err != nil {
+				t.Fatalf("new snapshot unavailable: %v", err)
+			}
+		})
 	}
 }
 
