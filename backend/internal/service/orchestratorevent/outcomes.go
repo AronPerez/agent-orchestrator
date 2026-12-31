@@ -191,9 +191,9 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 	}
 	var b strings.Builder
 	if !in.UserTurn {
-		fmt.Fprintf(&b, "Why you woke: %s\nWake key: %s\n\n", o.why(in), key)
+		fmt.Fprintf(&b, reportsvc.WakeWhyLead+"%s\nWake key: %s\n\n", o.why(in), key)
 	}
-	b.WriteString("What's new:")
+	b.WriteString(reportsvc.WakeNewsLead)
 	news := 0
 	if !in.UserTurn {
 		if orchestrator, ok := o.liveOrchestrator(ctx, in.ProjectID); ok {

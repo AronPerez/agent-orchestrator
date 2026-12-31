@@ -10408,6 +10408,8 @@ export interface components {
             subscription: components["schemas"]["PRSubscription"];
         };
         CancelReviewResponse: {
+            /** @description True if this request cancelled a pass or started cancelling it. */
+            cancelled?: null | boolean;
             reviewerHandleId: string;
             reviews: components["schemas"]["PRReviewState"][];
         };

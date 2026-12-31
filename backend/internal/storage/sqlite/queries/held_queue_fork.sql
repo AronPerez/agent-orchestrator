@@ -136,3 +136,26 @@ WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_
   AND delivery_state = 'pending' AND delivery_batch_id = ''
 ORDER BY available_at, created_at, id
 LIMIT 1;
+
+-- Messages that were taken from the queue, alone or with others, before the send
+-- of the first was tried: dispatch records the attempt before it sends anything.
+-- name: ListUntriedTurns :many
+SELECT turn.id FROM conversation_turns AS turn
+WHERE turn.handled_by_session_id = sqlc.arg(session_id) AND turn.handled_by_review_id IS NULL
+  AND turn.provider_delivery_state = 'none' AND turn.provider_turn_id = '' AND turn.rolled_back_at IS NULL
+  AND (turn.state = 'running'
+       OR (turn.state = 'queued' AND turn.promotion_started_at IS NOT NULL AND EXISTS (
+           SELECT 1 FROM conversation_turns AS first
+           WHERE first.conversation_id = turn.conversation_id AND first.handled_by_session_id = turn.handled_by_session_id
+             AND first.state = 'running' AND first.provider_delivery_state = 'none' AND first.provider_turn_id = ''
+             AND first.rolled_back_at IS NULL)));
+
+-- A retry or an edit repeats another message's reports without owning them.
+-- name: TurnGaveReportsBack :one
+SELECT EXISTS (
+    SELECT 1 FROM conversation_turns AS turn
+    WHERE turn.id = sqlc.arg(turn_id) AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
+      AND turn.retry_of_turn_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
+      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending')
+);

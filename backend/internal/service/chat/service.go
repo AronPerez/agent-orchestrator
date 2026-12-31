@@ -847,6 +847,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 
 	replayCheckpoint := nativeHistoryCheckpoint{harness: cfg.Harness}
 	nativeEvidence := ""
+	checkCompaction := false
 	importingHistory := false
 	if cfg.HistoryMode == ports.ChatHistoryRequired {
 		if s.sessions == nil {
@@ -909,6 +910,10 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			replayCheckpoint.latestAssistantUpdate = strings.TrimSpace(rec.Metadata.LatestAssistantUpdate)
 			replayCheckpoint.userMismatch = ports.ChatHistoryMismatchUntrustedUserText
 			replayCheckpoint.assistantMismatch = ports.ChatHistoryMismatchUntrustedAssistantText
+			checkCompaction = checkpointState == domain.ConversationCheckpointLegacy && nativeEvidence == "" &&
+				owner.Kind == domain.ConversationOwnerSession && cfg.ProviderHandoff == nil && !importingHistory &&
+				cfg.Harness == domain.HarnessClaudeCode && rec.Harness == cfg.Harness && rec.Mode == domain.SessionModeChat &&
+				rec.Metadata.ProviderConversationID == cfg.ProviderConversationID && !replayCheckpoint.latestUserPromptAt.IsZero()
 		}
 	}
 
@@ -1710,6 +1715,15 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 			replayCheckpoint.captureAOHighWater(
 				cfg.SessionID, existing.Turns, existing.Messages, existing.Activities,
 			)
+			if verifier, ok := driver.(ports.NativeCheckpointVerifier); ok && checkCompaction &&
+				replayCheckpoint.latestUserPrompt != "" && conv.ProviderConversationID() == cfg.ProviderConversationID {
+				replayCheckpoint.verifyCompaction = func(ctx context.Context) (ports.NativeCheckpointBoundary, error) {
+					return verifier.VerifyNativeCheckpoint(ctx, ports.NativeCheckpointRequest{
+						ProviderConversationID: cfg.ProviderConversationID, Env: cfg.Env,
+						LegacyUserPrompt: replayCheckpoint.latestUserPrompt, LegacyUserPromptAt: replayCheckpoint.latestUserPromptAt,
+					})
+				}
+			}
 		}
 		events, historyErr := controller.readNativeHistory(
 			ctx, existing.Turns, existing.Messages, existing.Activities,

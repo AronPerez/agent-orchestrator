@@ -820,10 +820,20 @@ func (c *commandContext) stopReview(cmd *cobra.Command, args []string, opts revi
 		return usageError{errors.New("usage: worker session id is required (positional or --session) outside an Orchestrator-managed session")}
 	}
 	path := "sessions/" + url.PathEscape(session) + "/reviews/cancel"
-	if err := c.postJSON(cmd.Context(), path, struct{}{}, nil); err != nil {
+	var res struct {
+		Cancelled *bool `json:"cancelled"`
+	}
+	if err := c.postJSON(cmd.Context(), path, struct{}{}, &res); err != nil {
 		return err
 	}
-	return c.printResult(cmd.OutOrStdout(), map[string]any{"sessionId": session, "cancelled": true}, "cancelled review for "+session)
+	message := "no review cancelled for " + session
+	switch {
+	case res.Cancelled == nil:
+		message = "review cancellation requested for " + session
+	case *res.Cancelled:
+		message = "cancelled review for " + session
+	}
+	return c.printResult(cmd.OutOrStdout(), map[string]any{"sessionId": session, "cancelled": res.Cancelled}, message)
 }
 
 func writeReviewList(cmd *cobra.Command, session string, res listReviewsResponse) error {
