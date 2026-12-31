@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -558,6 +559,93 @@ func TestDeleteAndStopNeverLoseARaceWithTheWake(t *testing.T) {
 				}
 			}
 			t.Logf("the agent got the message first in %d of %d rounds", sentFirst, rounds)
+		})
+	}
+}
+
+// parks queues a notice that waits on purpose: no start is asked for it.
+func (w *wakingChat) parks(text string) string {
+	w.t.Helper()
+	id, err := w.svc.RelaySessionChatTurn(ports.WithParked(context.Background()), testSession, text, "notice-1", ports.MessageDeliveryOptions{})
+	if err != nil {
+		w.t.Fatalf("park %q: %v", text, err)
+	}
+	return id
+}
+
+func (w *wakingChat) turnIs(turnID string, want domain.TurnState) {
+	w.t.Helper()
+	if turn, err := w.st.TurnByID(context.Background(), turnID); err != nil || turn.State != want {
+		w.t.Errorf("the message is %s, want %s (err %v)", turn.State, want, err)
+	}
+}
+
+// Nothing is about to send a parked notice while its chat sleeps, nor when the
+// chat is only opened: that starts the agent and leaves the queue alone.
+func TestAParkedNoticeOfASleepingChatCanBeDeletedButNotStopped(t *testing.T) {
+	for _, opened := range []bool{false, true} {
+		parked := func(t *testing.T) (*wakingChat, string) {
+			w := newWakingChat(t)
+			notice := w.parks("CI failed")
+			if opened {
+				done := make(chan struct{})
+				go func() { defer close(done); _ = w.svc.SetChatView(context.Background(), testSession, "view", true) }()
+				t.Cleanup(func() { w.release(); <-done })
+				w.awaitHeld(beforeTheAgentStarts)
+			}
+			return w, notice
+		}
+		for _, named := range []bool{false, true} {
+			t.Run(fmt.Sprintf("stop, opened %v, named %v", opened, named), func(t *testing.T) {
+				w, notice := parked(t)
+				turn := ""
+				if named {
+					turn = notice
+				}
+				if err := w.press(turn); !errors.Is(err, chatsvc.ErrNoController) {
+					t.Errorf("stop = %v, want %v", err, chatsvc.ErrNoController)
+				}
+				w.turnIs(notice, domain.TurnStateQueued)
+			})
+		}
+		t.Run(fmt.Sprintf("delete, opened %v", opened), func(t *testing.T) {
+			w, notice := parked(t)
+			if err := w.svc.CancelQueuedTurn(context.Background(), testSession, notice); err != nil {
+				t.Errorf("delete: %v", err)
+			}
+			w.turnIs(notice, domain.TurnStateCancelled)
+		})
+	}
+}
+
+// A message's wake sends the parked notice too, so a Stop stops both.
+func TestAStopWhileAMessageWakesTheChatStopsAParkedNoticeToo(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stopped %v", stopped), func(t *testing.T) {
+			w := newWakingChat(t)
+			notice := w.parks("CI failed")
+			message := w.send("look at this")
+			w.awaitHeld(beforeTheAgentStarts)
+			if stopped {
+				if err := w.press(""); err != nil {
+					t.Fatalf("stop: %v", err)
+				}
+				w.turnIs(notice, domain.TurnStateInterrupted)
+				w.turnIs(message, domain.TurnStateInterrupted)
+				w.gets()
+				return
+			}
+			w.release()
+			for range 200 {
+				if len(w.agent.sentTexts()) > 0 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			sent := strings.Join(w.agent.sentTexts(), "\n")
+			if !strings.Contains(sent, "CI failed") || !strings.Contains(sent, "look at this") {
+				t.Errorf("the agent was sent %q, want the notice and the message", sent)
+			}
 		})
 	}
 }

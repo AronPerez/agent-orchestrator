@@ -82,10 +82,22 @@ func (s *Service) wakeStillSends(id domain.SessionID) bool {
 	return wake != nil && (wake.drain || wake.draining)
 }
 
+// startSendsQueue reports a start to come that sends what waits. Opening a
+// sleeping chat starts its agent too, but leaves a parked message in the queue.
+func (s *Service) startSendsQueue(ctx context.Context, id domain.SessionID) bool {
+	s.wakeMu.Lock()
+	wake, stopped := s.backgroundWakes[id], s.updateStops[id] || s.launchStops[id]
+	s.wakeMu.Unlock()
+	if wake != nil {
+		return s.wakeStillSends(id)
+	}
+	return stopped || s.accountMoveAwaitingTarget(ctx, id)
+}
+
 // stopWithoutAgent is a Stop for a chat no agent runs for.
 func (s *Service) stopWithoutAgent(ctx context.Context, id domain.SessionID, turnID string) (ran bool, err error) {
 	return s.withoutAgent(ctx, id, func(queue *agentlessQueue, conversationID string, harness domain.AgentHarness) (bool, error) {
-		return s.stopWaiting(ctx, conversationID, harness, turnID, queue.notePersonStop)
+		return s.stopWaiting(ctx, conversationID, harness, turnID, s.startSendsQueue(ctx, id), queue.notePersonStop)
 	})
 }
 
@@ -96,7 +108,7 @@ func (s *Service) stopTurn(ctx context.Context, controller *Controller, turnID s
 		controller.sendMu.Lock()
 		ran, err := false, error(nil)
 		if s.wakeStillSends(controller.sessionID) && !controller.busy() {
-			ran, err = s.stopWaiting(ctx, controller.conversation.ID, controller.harness, turnID, controller.notePersonStop)
+			ran, err = s.stopWaiting(ctx, controller.conversation.ID, controller.harness, turnID, true, controller.notePersonStop)
 		}
 		controller.sendMu.Unlock()
 		if ran || err != nil {
@@ -107,8 +119,9 @@ func (s *Service) stopTurn(ctx context.Context, controller *Controller, turnID s
 }
 
 // stopWaiting stops the queue of a chat that runs no turn, as a Stop of a running
-// turn does. ran is false when nothing waits, or the Stop is aimed at a running turn.
-func (s *Service) stopWaiting(ctx context.Context, conversationID string, harness domain.AgentHarness, turnID string, note func(domain.QueueStop, time.Time)) (ran bool, err error) {
+// turn does. ran is false when nothing waits, when no start sends it, or when the
+// Stop is aimed at a running turn.
+func (s *Service) stopWaiting(ctx context.Context, conversationID string, harness domain.AgentHarness, turnID string, sends bool, note func(domain.QueueStop, time.Time)) (ran bool, err error) {
 	if turnID == "" {
 		harness = ""
 		_, err := s.store.NextQueuedTurn(ctx, conversationID)
@@ -119,6 +132,9 @@ func (s *Service) stopWaiting(ctx context.Context, conversationID string, harnes
 		}
 	} else if target, err := stopTargetIn(ctx, s.store, conversationID, turnID); err != nil || target.State != domain.TurnStateQueued {
 		return false, err
+	}
+	if !sends {
+		return false, nil
 	}
 	by, cutoff := ports.QueueStopFromContext(ctx), s.now()
 	if err := s.store.CancelQueuedTurns(ctx, conversationID, cutoff, cutoff, harness, by); err != nil {
