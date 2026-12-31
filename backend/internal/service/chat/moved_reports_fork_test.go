@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	reportsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/report"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
 )
 
 const moveID = "trmoved000"
@@ -130,6 +131,8 @@ func (m *movingReports) giveUp() string {
 func (m *movingReports) stopped() {
 	m.t.Helper()
 	m.endRunningTurn(domain.TurnStateInterrupted)
+	// The move recorded that before the agent did, so wait for the chat to hear it.
+	m.awaitSnapshot(m.t, func(store.ConversationSnapshot) bool { return m.ctrl.State() == ports.ChatControllerReady })
 }
 
 // once sends one more message, lets the agent finish everything and checks that
