@@ -1414,6 +1414,9 @@ WHERE conversation_turns.conversation_id = ?1
   AND conversation_turns.promoted_to_turn_id IS NULL
   AND conversation_turns.rolled_back_at IS NULL
   AND conversation_turns.provider_turn_id != ''
+  AND NOT (conversation_turns.state = 'failed'
+      AND conversation_turns.provider_delivery_state <> 'accepted'
+      AND EXISTS (SELECT 1 FROM first_prompt_losses WHERE turn_id = conversation_turns.id))
   AND (path.max_sequence IS NULL OR EXISTS (
       SELECT 1 FROM conversation_messages AS lineage_message
       WHERE lineage_message.turn_id = conversation_turns.id
@@ -4009,6 +4012,24 @@ type RecomputeConversationCompactedAtParams struct {
 // provider history after rollback, not the latest one AO ever observed.
 func (q *Queries) RecomputeConversationCompactedAt(ctx context.Context, arg RecomputeConversationCompactedAtParams) error {
 	_, err := q.db.ExecContext(ctx, recomputeConversationCompactedAt, arg.UpdatedAt, arg.TargetConversationID)
+	return err
+}
+
+const recordFirstPromptLoss = `-- name: RecordFirstPromptLoss :exec
+INSERT INTO first_prompt_losses (turn_id)
+SELECT id FROM conversation_turns
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND state = 'failed' AND provider_delivery_state <> 'accepted'
+ON CONFLICT(turn_id) DO NOTHING
+`
+
+type RecordFirstPromptLossParams struct {
+	ConversationID string
+	ProviderTurnID string
+}
+
+func (q *Queries) RecordFirstPromptLoss(ctx context.Context, arg RecordFirstPromptLossParams) error {
+	_, err := q.db.ExecContext(ctx, recordFirstPromptLoss, arg.ConversationID, arg.ProviderTurnID)
 	return err
 }
 

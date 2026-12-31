@@ -852,6 +852,13 @@ UPDATE conversation_turns
 SET model = ?, reasoning_effort = ?
 WHERE id = ? AND conversation_id = ?;
 
+-- name: RecordFirstPromptLoss :exec
+INSERT INTO first_prompt_losses (turn_id)
+SELECT id FROM conversation_turns
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND state = 'failed' AND provider_delivery_state <> 'accepted'
+ON CONFLICT(turn_id) DO NOTHING;
+
 -- name: SettleConversationTurn :exec
 UPDATE conversation_turns
 SET state = sqlc.arg(state), error_message = sqlc.arg(error_message), failure_code = sqlc.arg(failure_code),
@@ -1565,6 +1572,9 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.promoted_to_turn_id IS NULL
   AND conversation_turns.rolled_back_at IS NULL
   AND conversation_turns.provider_turn_id != ''
+  AND NOT (conversation_turns.state = 'failed'
+      AND conversation_turns.provider_delivery_state <> 'accepted'
+      AND EXISTS (SELECT 1 FROM first_prompt_losses WHERE turn_id = conversation_turns.id))
   AND (path.max_sequence IS NULL OR EXISTS (
       SELECT 1 FROM conversation_messages AS lineage_message
       WHERE lineage_message.turn_id = conversation_turns.id
