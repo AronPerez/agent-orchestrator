@@ -78,6 +78,12 @@ func TestEveryToolRouteIsACatalogAction(t *testing.T) {
 	routes := map[string][2]string{}
 	for _, tool := range catalog {
 		if tool.route != nil {
+			if tool.route.path == "decisions" {
+				if _, exposed := access.ActionForRoute(tool.route.method, "/api/v1/decisions"); exposed || !tool.session {
+					t.Errorf("%s must remain session-only", tool.name)
+				}
+				continue
+			}
 			routes[tool.name] = [2]string{tool.route.method, tool.route.path}
 		}
 	}

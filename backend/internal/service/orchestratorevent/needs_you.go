@@ -73,8 +73,6 @@ type need struct {
 	direct bool
 	// ask is the open question or request it shows.
 	ask domain.OpenInteraction
-	// report is a blocked report as the worker wrote it, for a card that shows links.
-	report string
 }
 
 // visibleSession reads a session the caller may see, to name it in what they read.
@@ -416,7 +414,6 @@ func (n *NeedsYou) failures(ctx context.Context, workers map[domain.SessionID]do
 			}
 			said := strings.TrimSpace(cmp.Or(report.Note, report.Message))
 			item = workerNeed(rec, domain.NeedsYouStuck, string(id), domain.NameSessionLinks(ctx, said, n.visibleSession), report.CreatedAt)
-			item.report = said
 			item.tie.Source, item.direct = "report:"+report.ID, report.UserKnows()
 			waiting := report.DeliveryState == domain.ReportPending || report.DeliveryState == domain.ReportClaimed
 			item.handled = delivers && waiting && !n.overdue(report.CreatedAt) && !rec.StartedByUser && !item.direct && report.FilterDecision != domain.ReportFilterHold

@@ -448,8 +448,8 @@ func TestEmbeddedDecisionGuidanceCoversSearchingRaisingAndClosing(t *testing.T) 
 		t.Fatal(err)
 	}
 	report := strings.Join(strings.Fields(string(reportBody)), " ")
-	if !strings.Contains(report, "For a choice, raise or reuse one call") || !strings.Contains(report, "resume this session after it is answered") {
-		t.Fatal("report guidance does not route choices to decision calls")
+	if !strings.Contains(report, "For human input, raise or reuse one call") || !strings.Contains(report, "resume this session after it is answered") {
+		t.Fatal("report guidance does not route human questions to decision calls")
 	}
 }
 
