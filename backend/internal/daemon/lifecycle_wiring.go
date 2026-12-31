@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1020,28 +1019,13 @@ func (c chatLauncher) PreflightReviewChat(ctx context.Context, harness domain.Ag
 	return c.svc.PreflightReviewChat(ctx, harness, workspacePath)
 }
 
-func (c chatLauncher) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
-	return c.startReviewChat(ctx, cfg, true)
-}
-
 func (c chatLauncher) RestoreReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
-	return c.startReviewChat(ctx, cfg, false)
-}
-
-func (c chatLauncher) startReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart, sendPrompt bool) (string, error) {
 	if err := c.waitForPersistentHostReconcile(ctx); err != nil {
 		return "", err
 	}
 	owner := domain.ReviewConversationOwner(cfg.ReviewID)
 	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{Owner: owner, SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID, Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: cfg.Model, Effort: cfg.Effort, Permissions: ports.PermissionModeAuto, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID, ReconnectOnly: cfg.ReconnectOnly})
 	if err != nil {
-		return "", err
-	}
-	if !sendPrompt || strings.TrimSpace(cfg.Prompt) == "" {
-		return started.ProviderConversationID, nil
-	}
-	if _, err := c.svc.SendForOwner(ctx, owner, ports.ChatUserMessage{Text: cfg.Prompt, Origin: domain.MessageOriginDaemon, ClientMessageID: reviewcore.BatchMessageID(cfg.BatchID)}); err != nil {
-		_ = c.svc.StopForOwner(context.Background(), owner)
 		return "", err
 	}
 	return started.ProviderConversationID, nil
@@ -1066,6 +1050,10 @@ func (c chatLauncher) InterruptReviewChat(ctx context.Context, reviewID string) 
 
 func (c chatLauncher) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
 	return c.svc.StopIdleReviewChat(ctx, review, cutoff, runSettledAt)
+}
+
+func (c chatLauncher) EndReviewChat(ctx context.Context, reviewID string) error {
+	return c.svc.EndReviewChat(ctx, reviewID)
 }
 
 func (c chatLauncher) StopReviewChat(ctx context.Context, reviewID string) error {
