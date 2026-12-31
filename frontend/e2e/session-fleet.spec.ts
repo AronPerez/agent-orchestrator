@@ -2133,6 +2133,36 @@ for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager n
 	}
 });
 
+test("a long folder name leaves room for Phone connected in New task with and without a manager @T0", async ({ page }, testInfo) => {
+	const folder = "Invoices".repeat(10);
+	const manager = "Accounts".repeat(10);
+	await startsForManagers(page, () => false);
+	await showNewSidebar(page);
+	const { card } = await openTeams(page, testInfo, { accounts: manager });
+	await card(manager).click({ button: "right" });
+	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
+	await startInNewFolder(page, folder);
+
+	const chip = page.getByRole("button", { name: `Manager: ${manager}. Clear manager`, exact: true });
+	const picker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	const label = picker.getByText(folder, { exact: true });
+	const phone = page.getByRole("button", { name: "Phone connected" });
+	for (const withManager of [true, false]) {
+		if (!withManager) await chip.click();
+		await expect(chip).toHaveCount(withManager ? 1 : 0);
+		for (const width of [700, 1280]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(phone).toBeInViewport({ ratio: 1 });
+			await expect(label).toHaveCSS("text-overflow", "ellipsis");
+			expect(await label.evaluate((name) => name.clientWidth > 0 && name.scrollWidth > name.clientWidth)).toBe(true);
+			expect(await phone.evaluate((button) => {
+				const row = button.closest(".chat-composer-tray")!;
+				return row.scrollWidth === row.clientWidth && button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+			})).toBe(true);
+		}
+	}
+});
+
 test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
 	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
 	// The old orchestrator has left the map; the team it started stands under the current one.
