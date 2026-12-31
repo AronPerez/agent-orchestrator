@@ -884,7 +884,7 @@ func (q *Queries) SelectSwarmSubagentStarts(ctx context.Context, sessionID strin
 }
 
 const selectSwarmTerminalSwitches = `-- name: SelectSwarmTerminalSwitches :many
-SELECT created_at, completed_at FROM session_interface_transitions
+SELECT created_at, completed_at, phase FROM session_interface_transitions
 WHERE session_id = ?1
     AND ((target_mode = 'tui' AND phase NOT IN ('failed', 'cancelled')) OR (source_mode = 'tui' AND phase <> 'completed'))
 `
@@ -892,6 +892,7 @@ WHERE session_id = ?1
 type SelectSwarmTerminalSwitchesRow struct {
 	CreatedAt   time.Time
 	CompletedAt sql.NullTime
+	Phase       domain.SessionInterfaceTransitionPhase
 }
 
 // One to chat that did not complete leaves the session in its terminal, and one to
@@ -905,7 +906,7 @@ func (q *Queries) SelectSwarmTerminalSwitches(ctx context.Context, sessionID dom
 	items := []SelectSwarmTerminalSwitchesRow{}
 	for rows.Next() {
 		var i SelectSwarmTerminalSwitchesRow
-		if err := rows.Scan(&i.CreatedAt, &i.CompletedAt); err != nil {
+		if err := rows.Scan(&i.CreatedAt, &i.CompletedAt, &i.Phase); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
