@@ -42,6 +42,29 @@ func (q *Queries) AssignStoppedReportsToBatch(ctx context.Context, arg AssignSto
 	return err
 }
 
+const clearSendOfUntriedTurns = `-- name: ClearSendOfUntriedTurns :exec
+UPDATE conversation_turns
+SET promotion_started_at = NULL, provider_input_text = ''
+WHERE id IN (/*SLICE:ids*/?) AND state = 'failed'
+`
+
+// A message that was closed before its send was tried has nothing left on it that
+// looks like a send, as if it had only waited. See ListNeverSentMessages.
+func (q *Queries) ClearSendOfUntriedTurns(ctx context.Context, ids []string) error {
+	query := clearSendOfUntriedTurns
+	var queryParams []interface{}
+	if len(ids) > 0 {
+		for _, v := range ids {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:ids*/?", strings.Repeat(",?", len(ids))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:ids*/?", "NULL", 1)
+	}
+	_, err := q.db.ExecContext(ctx, query, queryParams...)
+	return err
+}
+
 const firstUnbatchedPendingReport = `-- name: FirstUnbatchedPendingReport :one
 SELECT id FROM reports
 WHERE project_id = ?1 AND target_session_id = ?2
@@ -180,6 +203,61 @@ func (q *Queries) ListMessagesQueuedAt(ctx context.Context, arg ListMessagesQueu
 			&i.Origin,
 			&i.SenderSessionID,
 			&i.AuthoredByUser,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNeverSentMessages = `-- name: ListNeverSentMessages :many
+SELECT turn.id AS turn_id, turn.requested_at, message.client_message_id, message.text
+FROM conversation_turns AS turn
+JOIN conversation_messages AS message ON message.turn_id = turn.id AND message.role = 'user'
+WHERE turn.id IN (/*SLICE:turn_ids*/?) AND turn.state = 'failed'
+  AND turn.provider_delivery_state = 'none' AND turn.provider_turn_id = '' AND turn.provider_input_text = ''
+  AND turn.started_at IS NULL AND turn.promotion_started_at IS NULL AND turn.promoted_to_turn_id IS NULL
+`
+
+type ListNeverSentMessagesRow struct {
+	TurnID          string
+	RequestedAt     time.Time
+	ClientMessageID string
+	Text            string
+}
+
+// Failed messages without any trace of a send.
+func (q *Queries) ListNeverSentMessages(ctx context.Context, turnIds []string) ([]ListNeverSentMessagesRow, error) {
+	query := listNeverSentMessages
+	var queryParams []interface{}
+	if len(turnIds) > 0 {
+		for _, v := range turnIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:turn_ids*/?", strings.Repeat(",?", len(turnIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:turn_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListNeverSentMessagesRow{}
+	for rows.Next() {
+		var i ListNeverSentMessagesRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.RequestedAt,
+			&i.ClientMessageID,
+			&i.Text,
 		); err != nil {
 			return nil, err
 		}
@@ -334,6 +412,51 @@ func (q *Queries) ListReportsLeftWithTurn(ctx context.Context, turnID string) ([
 	return items, nil
 }
 
+const listTurnsThatGaveReportsBack = `-- name: ListTurnsThatGaveReportsBack :many
+SELECT turn.id FROM conversation_turns AS turn
+WHERE turn.id IN (/*SLICE:turn_ids*/?) AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
+  AND turn.retry_of_turn_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
+  AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
+      AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
+          AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')))
+`
+
+// A retry or an edit repeats another message's reports without owning them. The
+// results of subagents that a stop ended stay with the message it took back.
+func (q *Queries) ListTurnsThatGaveReportsBack(ctx context.Context, turnIds []string) ([]string, error) {
+	query := listTurnsThatGaveReportsBack
+	var queryParams []interface{}
+	if len(turnIds) > 0 {
+		for _, v := range turnIds {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:turn_ids*/?", strings.Repeat(",?", len(turnIds))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:turn_ids*/?", "NULL", 1)
+	}
+	rows, err := q.db.QueryContext(ctx, query, queryParams...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUntriedTurns = `-- name: ListUntriedTurns :many
 SELECT turn.id FROM conversation_turns AS turn
 WHERE turn.handled_by_session_id = ?1 AND turn.handled_by_review_id IS NULL
@@ -348,6 +471,8 @@ WHERE turn.handled_by_session_id = ?1 AND turn.handled_by_review_id IS NULL
 
 // Messages that were taken from the queue, alone or with others, before the send
 // of the first was tried: dispatch records the attempt before it sends anything.
+// A stopped or killed service keeps that record. After a power cut the last one
+// can be missing, as the database runs with synchronous(NORMAL).
 func (q *Queries) ListUntriedTurns(ctx context.Context, sessionID domain.SessionID) ([]string, error) {
 	rows, err := q.db.QueryContext(ctx, listUntriedTurns, sessionID)
 	if err != nil {
@@ -574,27 +699,6 @@ SELECT EXISTS (
 
 func (q *Queries) TurnCarriesSubagentReports(ctx context.Context, turnID string) (bool, error) {
 	row := q.db.QueryRowContext(ctx, turnCarriesSubagentReports, turnID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const turnGaveReportsBack = `-- name: TurnGaveReportsBack :one
-SELECT EXISTS (
-    SELECT 1 FROM conversation_turns AS turn
-    WHERE turn.id = ?1 AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
-      AND turn.retry_of_turn_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
-      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
-          AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
-              AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')))
-)
-`
-
-// A retry or an edit repeats another message's reports without owning them. The
-// results of subagents that a stop ended stay with the message it took back.
-func (q *Queries) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
-	row := q.db.QueryRowContext(ctx, turnGaveReportsBack, turnID)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err

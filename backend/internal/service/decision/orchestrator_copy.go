@@ -41,6 +41,15 @@ func (d *Deliverer) readOrchestratorCopy(ctx context.Context, owner domain.Sessi
 	if err == nil && turn.DeliveredWithTurnID != "" {
 		turn, err = d.store.TurnByID(ctx, turn.DeliveredWithTurnID)
 	}
+	// A copy that never went out is judged by the retry that brought it.
+	for err == nil && turn.State == domain.TurnStateFailed && turn.ProviderDeliveryState == domain.ProviderDeliveryNone {
+		retry, found, readErr := d.store.RetryTurnIDForSource(ctx, conversation.ID, turn.ID)
+		if readErr != nil || !found {
+			err = readErr
+			break
+		}
+		turn, err = d.store.TurnByID(ctx, retry)
+	}
 	if err != nil {
 		return orchestratorCopy{}, err
 	}

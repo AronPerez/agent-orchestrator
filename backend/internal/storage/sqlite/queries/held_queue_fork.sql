@@ -139,6 +139,8 @@ LIMIT 1;
 
 -- Messages that were taken from the queue, alone or with others, before the send
 -- of the first was tried: dispatch records the attempt before it sends anything.
+-- A stopped or killed service keeps that record. After a power cut the last one
+-- can be missing, as the database runs with synchronous(NORMAL).
 -- name: ListUntriedTurns :many
 SELECT turn.id FROM conversation_turns AS turn
 WHERE turn.handled_by_session_id = sqlc.arg(session_id) AND turn.handled_by_review_id IS NULL
@@ -150,18 +152,32 @@ WHERE turn.handled_by_session_id = sqlc.arg(session_id) AND turn.handled_by_revi
              AND first.state = 'running' AND first.provider_delivery_state = 'none' AND first.provider_turn_id = ''
              AND first.rolled_back_at IS NULL)));
 
+-- A message that was closed before its send was tried has nothing left on it that
+-- looks like a send, as if it had only waited. See ListNeverSentMessages.
+-- name: ClearSendOfUntriedTurns :exec
+UPDATE conversation_turns
+SET promotion_started_at = NULL, provider_input_text = ''
+WHERE id IN (sqlc.slice(ids)) AND state = 'failed';
+
+-- Failed messages without any trace of a send.
+-- name: ListNeverSentMessages :many
+SELECT turn.id AS turn_id, turn.requested_at, message.client_message_id, message.text
+FROM conversation_turns AS turn
+JOIN conversation_messages AS message ON message.turn_id = turn.id AND message.role = 'user'
+WHERE turn.id IN (sqlc.slice(turn_ids)) AND turn.state = 'failed'
+  AND turn.provider_delivery_state = 'none' AND turn.provider_turn_id = '' AND turn.provider_input_text = ''
+  AND turn.started_at IS NULL AND turn.promotion_started_at IS NULL AND turn.promoted_to_turn_id IS NULL;
+
 -- A retry or an edit repeats another message's reports without owning them. The
 -- results of subagents that a stop ended stay with the message it took back.
--- name: TurnGaveReportsBack :one
-SELECT EXISTS (
-    SELECT 1 FROM conversation_turns AS turn
-    WHERE turn.id = sqlc.arg(turn_id) AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
-      AND turn.retry_of_turn_id IS NULL
-      AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
-      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
-          AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
-              AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')))
-);
+-- name: ListTurnsThatGaveReportsBack :many
+SELECT turn.id FROM conversation_turns AS turn
+WHERE turn.id IN (sqlc.slice(turn_ids)) AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
+  AND turn.retry_of_turn_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
+  AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
+      AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
+          AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')));
 
 -- name: ListReportsLeftWithTurn :many
 SELECT * FROM reports WHERE delivered_turn_id = sqlc.arg(turn_id) AND delivery_state <> 'pending';

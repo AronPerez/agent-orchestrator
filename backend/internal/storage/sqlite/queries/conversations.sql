@@ -1118,6 +1118,11 @@ WHERE t.handled_by_session_id = sqlc.arg(session_id) AND t.completed_at >= sqlc.
           OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
               AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))
         AND NOT (carried.state IS 'failed' AND carried.error_message IS sqlc.arg(error_message)))
+  -- Retry sent it again, unless that one was closed the same way.
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_turns AS again
+      WHERE again.conversation_id = t.conversation_id AND again.retry_of_turn_id = t.id
+        AND again.error_message <> sqlc.arg(error_message))
 ORDER BY t.rowid;
 
 -- name: ListUndeliveredMessagesOfSender :many
@@ -1144,6 +1149,11 @@ WHERE m.sender_session_id = sqlc.arg(session_id) AND m.role = 'user'
           OR (note.client_message_id > CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ':'
               AND note.client_message_id < CAST(sqlc.arg(notice_prefix) AS TEXT) || t.id || ';'))
         AND NOT (carried.state IS 'failed' AND carried.error_message IS sqlc.arg(error_message)))
+  -- Retry sent it again, unless that one was closed the same way.
+  AND NOT EXISTS (
+      SELECT 1 FROM conversation_turns AS again
+      WHERE again.conversation_id = t.conversation_id AND again.retry_of_turn_id = t.id
+        AND again.error_message <> sqlc.arg(error_message))
 ORDER BY t.rowid;
 
 -- A replaced Chat orchestrator's controller closes what was handed to it. What
