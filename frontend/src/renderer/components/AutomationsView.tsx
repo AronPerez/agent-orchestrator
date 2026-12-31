@@ -840,7 +840,7 @@ function DetailsPanel({ label, error, closeRef, children }: { label: string; err
 	});
 	return (
 		<aside ref={asideRef} id={AUTOMATION_DETAILS_ID} aria-label={label}
-			className="relative flex min-h-0 flex-1 flex-col @3xl/automations:w-(--automation-details-w) @3xl/automations:max-w-[max(340px,calc(100%-480px))] @3xl/automations:flex-none @3xl/automations:border-s @3xl/automations:border-border">
+			className="relative flex min-h-0 min-w-0 flex-1 flex-col @3xl/automations:w-(--automation-details-w) @3xl/automations:max-w-[max(340px,calc(100%-480px))] @3xl/automations:flex-none @3xl/automations:border-s @3xl/automations:border-border">
 			<div className="min-h-0 flex-1 overflow-y-auto">
 				<div className="flex flex-col gap-6 p-4">
 					{/* A narrow window hides the list and its error line, so the details say it. */}
