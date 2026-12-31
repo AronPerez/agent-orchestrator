@@ -6560,6 +6560,8 @@ type SettingsResponse struct {
 	// WorkerStartsSetting says project config takes workersMayStartWorkers, so a
 	// client offers that switch.
 	WorkerStartsSetting bool `json:"workerStartsSetting" description:"The service accepts the project setting workersMayStartWorkers. A service without this field does not."`
+	LocalOnly           bool `json:"localOnly" description:"This daemon runs with Local only on: no analytics, error reports, Cloud, tunnel, phone push, price downloads or update checks of its own, and other devices reach it only over Tailscale."`
+	LocalOnlyForced     bool `json:"localOnlyForced" description:"AO_LOCAL_ONLY turned Local only on, so the saved choice cannot turn it off."`
 }
 
 // AgentInstallerCatalogResponse is the body of GET /api/v1/agents/installers.
@@ -6615,6 +6617,11 @@ type UpdateSessionRetentionRequest struct {
 
 // UpdateComputerUseRequest flips whether new chat sessions get the computer-use tools.
 type UpdateComputerUseRequest struct {
+	Enabled *bool `json:"enabled"`
+}
+
+// UpdateLocalOnlyRequest saves the Local only choice for the next start.
+type UpdateLocalOnlyRequest struct {
 	Enabled *bool `json:"enabled"`
 }
 
@@ -6686,6 +6693,36 @@ type LocalSkillsResponse struct {
 	Device     string                 `json:"device" description:"This computer's id for the skills it uploads."`
 	Skills     []LocalSkillResponse   `json:"skills"`
 	Unreadable []UnreadableLocalSkill `json:"unreadable" description:"Skill folders that exist but could not be read; keep their Cloud copies."`
+}
+
+// ReceivedSkillsDeviceParam names the computer that sent skills to this one.
+type ReceivedSkillsDeviceParam struct {
+	Device string `path:"device" description:"The sending computer's id, as /settings/cloud-skills/local gives it."`
+}
+
+// ReceivedSkillParam names one skill another computer sent.
+type ReceivedSkillParam struct {
+	Device string `path:"device" description:"The sending computer's id, as /settings/cloud-skills/local gives it."`
+	Folder string `path:"folder" description:"The skill's folder name."`
+}
+
+// ReceivedSkillHashParam carries the hash of the skill in the body.
+type ReceivedSkillHashParam struct {
+	Hash string `header:"X-AO-Skill-SHA256" required:"true" description:"SHA-256 over the skill's files, as its bundle route gives it."`
+}
+
+// ReceivedSkillResponse is one skill another computer sent.
+type ReceivedSkillResponse struct {
+	Folder     string `json:"folder"`
+	Name       string `json:"name"`
+	Hash       string `json:"hash" description:"Empty when the last write did not finish; send the skill again."`
+	Bytes      int64  `json:"bytes"`
+	Overridden bool   `json:"overridden" description:"A different skill of this name is installed on this computer, and its sessions use that one."`
+}
+
+// ReceivedSkillsResponse lists the skills one computer sent.
+type ReceivedSkillsResponse struct {
+	Skills []ReceivedSkillResponse `json:"skills"`
 }
 
 // PackSkillRequest names a skill folder or .zip the person picked to add to Cloud.

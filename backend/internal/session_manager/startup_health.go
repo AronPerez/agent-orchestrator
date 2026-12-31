@@ -94,7 +94,7 @@ func (m *Manager) checkSessionHealth(ctx context.Context, rec domain.SessionReco
 			}
 			return m.recordAgentExited(ctx, rec)
 		}
-		if errors.Is(err, ports.ErrChatHostNotRunning) {
+		if errors.Is(err, ports.ErrChatHostNotRunning) || m.killedWithAgent(rec.ID, err) {
 			return m.recordAgentLost(ctx, rec)
 		}
 		return err

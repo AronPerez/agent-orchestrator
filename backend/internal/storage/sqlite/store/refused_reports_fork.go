@@ -203,11 +203,22 @@ func (s *Store) settleUnbound(ctx context.Context, session domain.SessionID, now
 }
 
 // TurnGaveReportsBack reports that a message failed or was stopped before the agent
-// got it and that none of the worker reports in its text belong to it any more.
+// got it and that none of the worker reports in its text belong to it any more, except
+// ReportsLeftWithTurn.
 func (s *Store) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
 	gave, err := s.qr.TurnGaveReportsBack(ctx, turnID)
 	if err != nil {
 		return false, errors.Errorf("read whether turn %s gave its reports back: %w", turnID, err)
 	}
 	return gave, nil
+}
+
+// ReportsLeftWithTurn lists what a message that gave its reports back kept: the
+// results of subagents that the stop ended.
+func (s *Store) ReportsLeftWithTurn(ctx context.Context, turnID string) ([]domain.ReportRecord, error) {
+	rows, err := s.qr.ListReportsLeftWithTurn(ctx, turnID)
+	if err != nil {
+		return nil, errors.Errorf("list reports left with turn %s: %w", turnID, err)
+	}
+	return s.reportsWithOutputs(ctx, orderedReportRows(rows))
 }

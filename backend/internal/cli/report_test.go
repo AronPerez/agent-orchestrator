@@ -213,7 +213,9 @@ func TestReportDoneUsesDaemonStepTimeoutsInsteadOfAClientDeadline(t *testing.T) 
 	deps := Deps{
 		ProcessAlive: func(int) bool { return true },
 		HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			_, deadline = req.Context().Deadline()
+			if req.Method == http.MethodPost && req.URL.Path == "/api/v1/reports" {
+				_, deadline = req.Context().Deadline()
+			}
 			return &http.Response{
 				StatusCode: http.StatusCreated,
 				Header:     make(http.Header),

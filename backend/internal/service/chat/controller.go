@@ -156,6 +156,7 @@ type Store interface {
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
+	ReportsLeftWithTurn(ctx context.Context, turnID string) ([]domain.ReportRecord, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
 	QueuedEditDelivery(ctx context.Context, conversationID, clientMessageID string) (string, bool, error)

@@ -46,6 +46,7 @@ import { readProjectDefaults, saveProjectDefaults } from "../../lib/project-defa
 import { freshMachineSimActive, setFreshMachineSim } from "../../lib/fresh-machine-sim";
 import { aoBridge } from "../../lib/bridge";
 import { useCloudSession } from "../../lib/cloud-session";
+import { isLocalOnly } from "../../lib/local-only";
 import { noteSignInSource } from "../../lib/cloud-telemetry";
 import { cloudOfferBadgeLabel, useCloudOfferBadge } from "../../lib/cloud-free";
 import type { OnboardingStep } from "../../lib/onboarding-steps";
@@ -100,7 +101,7 @@ import { EASE_OUT, MOTION_S } from "@/lib/motion";
 
 const ALL_STEPS = ["tools", "signin"] as const;
 type Step = (typeof ALL_STEPS)[number];
-const STEPS: readonly Step[] = FORK_BUILD ? ALL_STEPS.filter((step) => step !== "signin") : ALL_STEPS;
+const STEPS: readonly Step[] = FORK_BUILD || isLocalOnly() ? ALL_STEPS.filter((step) => step !== "signin") : ALL_STEPS;
 const LEGACY_STEPS: Record<string, Step> = {
 	welcome: "tools",
 	signin: "tools",
@@ -134,9 +135,9 @@ function readStoredStep(): Step {
 		const stored = window.localStorage.getItem(STEP_STORAGE_KEY);
 		if (STEPS.includes(stored as Step)) return stored as Step;
 		const legacy = window.localStorage.getItem(LEGACY_STEP_STORAGE_KEY);
-		return (legacy && LEGACY_STEPS[legacy]) || STEPS[0];
+		return (legacy && LEGACY_STEPS[legacy]) || "tools";
 	} catch {
-		return STEPS[0];
+		return "tools";
 	}
 }
 

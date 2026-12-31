@@ -4001,6 +4001,7 @@ func returnSessionHeldSteers(ctx context.Context, q *gen.Queries, session domain
 // They settle as interrupted rather than failed: nothing went wrong, the user
 // stopped the agent, and a message that was never dispatched did not fail. The
 // cutoff keeps a message typed after the stop out of a cancellation it predates.
+// A person's stop also takes a worker report that came due after it.
 // The worker reports they carried go back in the same write, as by says.
 func (s *Store) CancelQueuedTurns(
 	ctx context.Context,
@@ -4021,6 +4022,7 @@ func (s *Store) CancelQueuedTurns(
 			CompletedAt:    sql.NullTime{Time: now, Valid: true},
 			ConversationID: conversationID,
 			RequestedAt:    cutoff,
+			ReportWakes:    by == domain.QueueStoppedByPerson,
 			CurrentHarness: string(harness),
 		})
 		if err != nil {
@@ -6595,6 +6597,35 @@ func (s *Store) ProviderEventsSince(
 	return rows, nil
 }
 
+// PruneProviderEvents settles the rows received before before in the next
+// window of archive rows after afterID. It deletes rows no replay can bring
+// back, empties the payloads of the rest, and returns the id of the window's
+// last old row to continue from; it returns afterID when the window has none.
+func (s *Store) PruneProviderEvents(ctx context.Context, afterID int64, before time.Time, window int64) (next, deleted int64, err error) {
+	end, err := s.qr.SelectProviderEventWindowEnd(ctx, gen.SelectProviderEventWindowEndParams{
+		AfterID: afterID, WindowRows: window, Before: before.UTC(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return afterID, 0, nil
+	}
+	if err != nil {
+		return afterID, 0, errors.Errorf("read provider event window: %w", err)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	err = s.inTx(ctx, "prune provider events", func(q *gen.Queries) error {
+		if deleted, err = q.DeleteSettledProviderEvents(ctx, gen.DeleteSettledProviderEventsParams{AfterID: afterID, ThroughID: end, Before: before.UTC()}); err != nil {
+			return err
+		}
+		_, err = q.ClearSettledProviderEventPayloads(ctx, gen.ClearSettledProviderEventPayloadsParams{AfterID: afterID, ThroughID: end, Before: before.UTC()})
+		return err
+	})
+	if err != nil {
+		return afterID, 0, err
+	}
+	return end, deleted, nil
+}
+
 type steerRetryInput struct {
 	Text                       string              `json:"text"`
 	Content                    []ports.ChatContent `json:"content"`
@@ -7152,28 +7183,15 @@ func steerDeliveryToDomain(row gen.ConversationSteerDelivery) domain.Conversatio
 	return delivery
 }
 
-// SettleReviewChatWork closes the previous review epoch before a downgrade or
-// configuration replacement. There may be durable work without a live process.
-func (s *Store) SettleReviewChatWork(ctx context.Context, reviewID string, now time.Time) error {
+// ReleaseReviewChat leaves a review's chat without an owner, so nothing more of
+// its previous agent is stored. That agent may still work: its open turn stays.
+func (s *Store) ReleaseReviewChat(ctx context.Context, reviewID string, now time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.inTx(ctx, "settle reviewer Chat epoch", func(q *gen.Queries) error {
-		review, err := q.GetReviewByID(ctx, reviewID)
-		if err != nil {
-			return err
-		}
-		conversation, err := q.SelectConversationByReview(ctx, nullableString(reviewID))
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err == nil {
-			if _, err := cleanupOwnedReviewControllerWork(ctx, q, reviewID, conversation.ID, review.ControllerGeneration, now); err != nil {
-				return err
-			}
-		}
-		_, err = q.ClearReviewChatController(ctx, gen.ClearReviewChatControllerParams{ID: reviewID, UpdatedAt: now})
-		return err
-	})
+	if _, err := s.qw.ClearReviewChatController(ctx, gen.ClearReviewChatControllerParams{ID: reviewID, UpdatedAt: now}); err != nil {
+		return errors.Errorf("release the chat of review %s: %w", reviewID, err)
+	}
+	return nil
 }
 
 // RebindUnansweredBranchProvider points a branch that never had a turn at the

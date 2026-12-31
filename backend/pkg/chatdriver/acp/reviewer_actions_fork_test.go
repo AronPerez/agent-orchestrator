@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -276,8 +277,8 @@ func TestBootRecoveryOfSettledReviewer(t *testing.T) {
 	}
 }
 
-// Cancelling, reconfiguring and replacing a reviewer reach one that a restart
-// could not reconnect, as they reach one the service is connected to. Until the
+// Cancelling, reconfiguring, replacing and archiving a reviewer reach one that a
+// restart could not reconnect, as they reach one the service is connected to. Until the
 // reaper's first pass, its run still counts as running.
 func TestReviewActionsStopAReviewerThatWasNotRestored(t *testing.T) {
 	for name, tc := range map[string]struct {
@@ -307,6 +308,10 @@ func TestReviewActionsStopAReviewerThatWasNotRestored(t *testing.T) {
 			// The switch asks, and so does the listing that then retires the reviewer.
 			run: domain.ReviewRunCancelled, asks: 2,
 		},
+		"archive": {
+			act: func(c *failedRestore) error { return c.engine.ArchiveReviewer(c.t.Context(), c.session) },
+			run: domain.ReviewRunCancelled, asks: 1,
+		},
 	} {
 		for host, answers := range map[string]bool{"host answers again": true, "host does not answer": false} {
 			t.Run(name+", "+host, func(t *testing.T) {
@@ -335,6 +340,33 @@ func TestReviewActionsStopAReviewerThatWasNotRestored(t *testing.T) {
 				chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
 			})
 		}
+	}
+}
+
+// An archived reviewer whose host did not answer keeps its turn through a service
+// restart. The recovery leaves it alone; the look after it closes the turn.
+func TestAServiceRestartFindsAnArchivedReviewer(t *testing.T) {
+	chat := failRestore(newRequestedReview(t))
+	if err := chat.engine.ArchiveReviewer(t.Context(), chat.session); err != nil {
+		t.Fatal(err)
+	}
+	chat.stop()
+	chat.signal(syscall.SIGCONT)
+	eventually(t, "the host never acted on the stop", func() bool { return chat.hostGone(chat.reviewer.session) })
+	chat.start()
+	if err := chat.reviewedChat.engine().RecoverChatReviewers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	chat.expectReview("after the recovery", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+
+	if err := chat.svc.LookForReleasedReviewers(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	chat.expectReview("after the look", domain.TurnStateFailed, "The change", domain.ActivityStatusFailed)
+	chat.expectAnswer("once its reviewer was found", domain.TurnStateRunning, "The build", true)
+	if want := []domain.SessionID{"review-" + testReview}; !slices.Equal(*chat.stopped, want) {
+		t.Fatalf("hosts told to stop = %q, want %q", *chat.stopped, want)
 	}
 }
 
@@ -580,6 +612,42 @@ func TestACancelAfterTheStartupCheckStopsTheReviewer(t *testing.T) {
 			}
 			chat.expectReview("after another cancel", state, "The change", command)
 			chat.expectRun("after another cancel", domain.ReviewRunFailed)
+		})
+	}
+}
+
+// Such a reviewer can also have been given up for one that then did not start. Its
+// chat has no owner any more, and a cancel still stops it.
+func TestACancelStopsAReplacedReviewerWhenTheNextDidNotStart(t *testing.T) {
+	for host, answers := range map[string]bool{"host answers again": true, "host does not answer": false} {
+		t.Run(host, func(t *testing.T) {
+			_, chat := lostPass(t)
+			_, err := chat.engine.TriggerWithOptions(t.Context(), chat.session, review.TriggerOptions{Config: domain.AgentConfig{Model: "another-model"}})
+			if err == nil {
+				t.Fatal("the next reviewer started beside the lost one")
+			}
+			chat.expectReview("after it was replaced", domain.TurnStateRunning, "The change", domain.ActivityStatusRunning)
+			before := chat.runs()
+			asked := len(*chat.stopped)
+			state, command := domain.TurnStateRunning, domain.ActivityStatusRunning
+			if answers {
+				chat.signal(syscall.SIGCONT)
+				state, command = domain.TurnStateFailed, domain.ActivityStatusFailed
+			}
+
+			result, err := chat.engine.Cancel(t.Context(), chat.session)
+
+			if err != nil || len(result.CancelledRuns) != 0 {
+				t.Fatalf("the cancel reports %+v, %v; want no pass", result.CancelledRuns, err)
+			}
+			if hosts := (*chat.stopped)[asked:]; !slices.Equal(hosts, []domain.SessionID{"review-" + testReview}) {
+				t.Fatalf("hosts the cancel told to stop = %q, want the lost reviewer's own", hosts)
+			}
+			chat.expectReview("after the cancel", state, "The change", command)
+			if runs := chat.runs(); !reflect.DeepEqual(runs, before) {
+				t.Fatalf("the cancel changed the finished passes to %+v, want %+v", runs, before)
+			}
+			chat.expectAnswer("once its reviewer was stopped", domain.TurnStateRunning, "The build", true)
 		})
 	}
 }

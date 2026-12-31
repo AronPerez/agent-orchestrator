@@ -461,6 +461,28 @@ describe("registerRemotesIpc", () => {
 		expect(requireAccount).not.toHaveBeenCalled();
 	});
 
+	it("pairs and connects a host signed out, hides account hosts and never calls Orchestrator Cloud", async () => {
+		const file = await tempFile();
+		const registry = new RemoteRegistry(async () => ({ base: "http://127.0.0.1:41000", close: async () => {} }) as never);
+		const ipc = fakeIpc();
+		const cloudRequest = vi.fn();
+		let account = "";
+		registerRemotes(ipc.ipcMain, {
+			file, registry, cloudRequest, getAccountId: async () => account, identity: async () => "h_mini", probe: async () => "online",
+			requireAccount: async () => { throw new ExpectedIpcError("Sign in to Orchestrator Cloud to use remote hosts."); },
+		});
+		await expect(ipc.invoke("remotes:list")).resolves.toEqual([]);
+		await expect(ipc.invoke("remotes:connect", "http://192.0.2.1:1")).rejects.toThrow(/does not belong/);
+		await expect(ipc.invoke("remotes:add", { label: "mini", url: "https://mini.example.ts.net", password: "code" })).resolves.toBe("online");
+		await expect(ipc.invoke("remotes:connect", "https://mini.example.ts.net", "h_mini")).resolves.toMatchObject({ hostId: "h_mini" });
+		await expect(ipc.invoke("remotes:rename", "https://mini.example.ts.net", "Mac mini")).resolves.toBe(false);
+		await expect(ipc.invoke("remotes:syncAccountHosts", "")).rejects.toThrow(/Sign in/);
+		await expect(ipc.invoke("remotes:linkAccountHost", "https://mini.example.ts.net")).rejects.toThrow(/Sign in/);
+		expect(cloudRequest).not.toHaveBeenCalled();
+		account = TEST_ACCOUNT;
+		await expect(ipc.invoke("remotes:list")).resolves.toHaveLength(2);
+	});
+
 	it("hides account-owned credentials and rejects their use while signed out", async () => {
 		const file = await tempFile();
 		const original = await readFile(file, "utf8");
@@ -492,8 +514,9 @@ describe("registerRemotesIpc", () => {
 		const registry = new RemoteRegistry(async () => { throw new Error("unused"); });
 		const previewUrl = vi.spyOn(registry, "previewUrl").mockImplementation((_hostId, sessionId, sourceUrl) => `http://127.0.0.1:41000/${sessionId}?u=${encodeURIComponent(sourceUrl)}`);
 		const requireAccount = vi.fn(signedIn);
+		const getAccountId = vi.fn(async () => TEST_ACCOUNT);
 		const ipc = fakeIpc();
-		registerRemotes(ipc.ipcMain, { file, registry, requireAccount, localIdentity: async () => "h_self" });
+		registerRemotes(ipc.ipcMain, { file, registry, requireAccount, getAccountId, localIdentity: async () => "h_self" });
 		const requests = [
 			{ sessionId: "s_1", sourceUrl: "http://localhost:3000/a.html" },
 			{ sessionId: "s_2", sourceUrl: "http://localhost:3000/b.png" },
@@ -1759,7 +1782,7 @@ describe("registerRemotesIpc", () => {
 			await expect(ipc.invoke("remotes:add", { label: "New", url: "https://new.example", password: "typed-secret" })).resolves.toBe("online");
 			expect((await saved(file)).find((entry) => entry.hostId === "h_new")).toMatchObject({ password: "typed-secret" });
 			probe.mockClear();
-			await expect(ipc.invoke("remotes:add", { label: "Other", url: "https://other.example", password: "wrong" })).resolves.toBe("unauthorized");
+			await expect(ipc.invoke("remotes:add", { label: "Other", url: "https://other.example", password: "wrong" }, "https://new.example")).resolves.toBe("unauthorized");
 			expect(probe).not.toHaveBeenCalled();
 			expect(await saved(file)).toHaveLength(2);
 		});
@@ -1988,9 +2011,32 @@ describe("registerRemotesIpc", () => {
 			});
 			await remotes.setLend("h_workbox", "browser", true);
 			onLendChange.mockClear();
-			await expect(ipc.invoke("remotes:add", { label: "workbox", url: "https://moved.example", password: "again" })).resolves.toBe("online");
-			expect((await saved(file)).find((entry) => entry.hostId === "h_workbox")).toMatchObject({ url: "https://moved.example", lend: { browser: true } });
+			await expect(ipc.invoke("remotes:add", { label: "workbox", url: "http://192.0.2.1:1/", password: "again" })).resolves.toBe("online");
+			expect((await saved(file)).find((entry) => entry.hostId === "h_workbox")).toMatchObject({ password: "again", lend: { browser: true } });
 			expect(onLendChange).toHaveBeenCalledTimes(1);
+		});
+
+		it("asks before a paired host moves to another address, spends no code until then, and stops lending on the move", async () => {
+			const file = await tempFile();
+			const ipc = fakeIpc();
+			const probe = vi.fn(async () => "online" as const);
+			const remotes = registerRemotes(ipc.ipcMain, {
+				file, requireAccount: signedIn, probe, identity: async () => "h_workbox",
+				registry: new RemoteRegistry(async () => { throw new Error("must not connect"); }),
+			});
+			await remotes.setLend("h_workbox", "browser", true);
+			const before = await saved(file);
+			const moved = { label: "workbox", url: "https://moved.example", password: "again" };
+			const asks = { savedElsewhere: { label: "workbox", url: "http://192.0.2.1:1", lent: true } };
+			await expect(ipc.invoke("remotes:add", moved)).resolves.toEqual(asks);
+			await expect(ipc.invoke("remotes:add", moved, "https://stale.example")).resolves.toEqual(asks);
+			expect(probe).not.toHaveBeenCalled();
+			expect(await saved(file)).toEqual(before);
+			await expect(ipc.invoke("remotes:add", moved, "http://192.0.2.1:1")).resolves.toBe("online");
+			const entry = (await saved(file)).filter((candidate) => candidate.hostId === "h_workbox");
+			expect(entry).toHaveLength(1);
+			expect(entry[0]).toMatchObject({ url: "https://moved.example", lend: { pendingOff: true } });
+			expect(entry[0].lend).not.toHaveProperty("browser");
 		});
 
 		it("tells the lent links when the account sync moves a host paired here", async () => {

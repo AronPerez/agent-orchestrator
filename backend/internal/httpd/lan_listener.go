@@ -189,6 +189,7 @@ var lanControlBlockedPrefixes = []string{
 	"/api/v1/computer-use",
 	"/api/v1/settings/computer-use",
 	"/api/v1/settings/claude-in-chrome",
+	"/api/v1/settings/local-only",
 	"/api/v1/agents/codex/accounts",
 	"/api/v1/agents/codex/account-switches",
 	// Linking machines takes a full credential for another machine and

@@ -35,7 +35,9 @@ jobs:
   backend-core:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # The last long package starts up to 31 minutes in. This leaves Go time to end
+    # a hanging one (-timeout below) and name the test before the job is cut.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +97,7 @@ jobs:
         run: |
           packages=$(go list ./... | grep -v -e '/internal/storage/sqlite$' -e '/internal/service/chat$' -e '/internal/session_manager$' -e '/internal/storage/sqlite/store$')
           test -n "$packages"
-          printf '%s\n' "$packages" | xargs go test -race -count=1 -timeout=40m
+          printf '%s\n' "$packages" | xargs go test -race -count=1 -timeout=20m
 
   chat-race:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))

@@ -150,12 +150,18 @@ WHERE turn.handled_by_session_id = sqlc.arg(session_id) AND turn.handled_by_revi
              AND first.state = 'running' AND first.provider_delivery_state = 'none' AND first.provider_turn_id = ''
              AND first.rolled_back_at IS NULL)));
 
--- A retry or an edit repeats another message's reports without owning them.
+-- A retry or an edit repeats another message's reports without owning them. The
+-- results of subagents that a stop ended stay with the message it took back.
 -- name: TurnGaveReportsBack :one
 SELECT EXISTS (
     SELECT 1 FROM conversation_turns AS turn
     WHERE turn.id = sqlc.arg(turn_id) AND turn.state IN ('failed', 'interrupted') AND turn.provider_turn_id = ''
       AND turn.retry_of_turn_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM conversation_branches WHERE replacement_turn_id = turn.id)
-      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending')
+      AND NOT EXISTS (SELECT 1 FROM reports WHERE delivered_turn_id = turn.id AND delivery_state <> 'pending'
+          AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
+              AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')))
 );
+
+-- name: ListReportsLeftWithTurn :many
+SELECT * FROM reports WHERE delivered_turn_id = sqlc.arg(turn_id) AND delivery_state <> 'pending';
