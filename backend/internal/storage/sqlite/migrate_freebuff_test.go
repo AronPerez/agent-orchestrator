@@ -63,7 +63,7 @@ func TestFreebuffSchemaRepairAddsMissingHarness(t *testing.T) {
 }
 
 func TestManagedUpdateCopiesLedgerCurrentDatabase(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("requires durable database file identity")
 	}
 	for _, repair := range []bool{false, true} {

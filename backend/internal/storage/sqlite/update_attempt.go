@@ -128,7 +128,7 @@ func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid 
 
 // RecordHostUpdate prepares a release and reports whether the filesystem lacks file locking.
 func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) (bool, error) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		return false, errUpdateCopyIdentity
 	}
 	release, err := hostRelease(executable)
@@ -203,7 +203,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 }
 
 func loadHostUpdate(executable, dataDir string, starting bool) (*HostUpdateStartup, error) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		return nil, nil
 	}
 	release, err := hostRelease(executable)
