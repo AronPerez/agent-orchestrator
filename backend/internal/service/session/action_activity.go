@@ -82,7 +82,7 @@ func (s *Service) recordAction(ctx context.Context, audience domain.SessionID, d
 		return
 	}
 	if !detail.startedAt.IsZero() {
-		detail.OriginTurnID = s.wokenOrigin(ctx, audience, conversation.ID, detail.startedAt)
+		detail.OriginTurnID = s.wokenOrigin(ctx, audience, conversation.ID, detail.startedAt).ID
 	}
 	detail.SourceSessionID = string(audience)
 	detail.DisplayName = capActionText(detail.DisplayName)
@@ -134,32 +134,31 @@ func (s *Service) callerTurn(ctx context.Context, audience domain.SessionID, con
 }
 
 type startedTurnReader interface {
+	turnReader
 	runningTurnLister
 	LastTurnStartedBy(ctx context.Context, conversationID string, at time.Time) (string, error)
 }
 
-// wokenOrigin names the turn that a session audience started itself with no turn
-// running counts for: the last one started by then. The action stays turn-less,
-// so the chat shows it where it happened. A session in a terminal keeps the chat it
-// had before, whose last turn is not what it works on now.
-func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) string {
+// wokenOrigin follows the last message as of the action to the turn that ran it.
+// A terminal session keeps its old chat, whose turns no longer apply.
+func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) domain.ConversationTurn {
 	reader, ok := s.store.(startedTurnReader)
 	if !ok || caller.From(ctx) != string(audience) {
-		return ""
+		return domain.ConversationTurn{}
 	}
 	rec, found, err := s.store.GetSession(ctx, audience)
 	if err != nil || !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
-		return ""
+		return domain.ConversationTurn{}
 	}
 	running, err := reader.ListVisibleRunningTurnProviderIDs(ctx, conversationID)
 	if err != nil || len(running) > 0 {
-		return ""
+		return domain.ConversationTurn{}
 	}
-	turn, err := reader.LastTurnStartedBy(ctx, conversationID, at)
+	turnID, err := reader.LastTurnStartedBy(ctx, conversationID, at)
 	if err != nil && s.logger != nil {
 		s.logger.Warn("action activity: origin turn lookup failed", "session", audience, "err", err)
 	}
-	return turn
+	return s.turnThatRan(ctx, reader, audience, turnID)
 }
 
 type turnReader interface {
@@ -204,7 +203,7 @@ func (s *Service) commandTurn(ctx context.Context, session domain.SessionID) (tu
 	}
 	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
 	if providerTurnID == "" {
-		return s.turnThatRan(ctx, reader, session, s.wokenOrigin(ctx, session, conversation.ID, s.now())), true
+		return s.wokenOrigin(ctx, session, conversation.ID, s.now()), true
 	}
 	turn, err = reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
 	if err != nil {
