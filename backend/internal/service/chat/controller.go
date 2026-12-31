@@ -829,6 +829,7 @@ type nativeHistoryCheckpoint struct {
 	latestAssistantUpdateAt time.Time
 	requireNewerTurn        bool
 	nativeBoundary          *ports.NativeCheckpointBoundary
+	verifyCompaction        func(context.Context) (ports.NativeCheckpointBoundary, error)
 	latestUserPrompt        string
 	latestAssistantUpdate   string
 	completedUserPrompt     bool
@@ -1281,11 +1282,23 @@ func (c *Controller) readNativeHistory(
 	refresher, refreshable := reader.(ports.ChatHistoryRefresher)
 	sawUnsettled := false
 	var lastUnsettled error
+	var compacted *ports.NativeCheckpointBoundary
 	for refresh := 0; ; refresh++ {
 		if err == nil && required {
-			if mismatches := checkpoint.mismatches(
-				events, existingTurns, existingMessages, existingActivities,
-			); len(mismatches) > 0 {
+			mismatches := checkpoint.mismatches(events, existingTurns, existingMessages, existingActivities)
+			if len(mismatches) == 1 && mismatches[0] == ports.ChatHistoryMismatchUntrustedUserText {
+				if checkpoint.verifyCompaction != nil {
+					boundary, verifyErr := checkpoint.verifyCompaction(historyCtx)
+					checkpoint.verifyCompaction = nil
+					if verifyErr == nil {
+						compacted = &boundary
+					}
+				}
+				if compacted != nil && matchesCompactedTail(events, *compacted) {
+					break
+				}
+			}
+			if len(mismatches) > 0 {
 				err = &ports.ChatHistoryUnsettledError{Dimensions: mismatches}
 			}
 		}
@@ -1331,6 +1344,30 @@ func (c *Controller) readNativeHistory(
 		}
 	}
 	return events, nil
+}
+
+func matchesCompactedTail(events []ports.ChatEvent, boundary ports.NativeCheckpointBoundary) bool {
+	if len(events) == 0 || boundary.Interrupted || boundary.UserMessageID == "" {
+		return false
+	}
+	tail := events[len(events)-1]
+	if tail.Kind != ports.ChatEventTurnCompleted || tail.ProviderTurnID == "" ||
+		(tail.TurnState != domain.TurnStateCompleted && tail.TurnState != domain.TurnStateRecovered) {
+		return false
+	}
+	var user, assistant ports.ChatEvent
+	for _, event := range events {
+		if event.ProviderTurnID != tail.ProviderTurnID {
+			continue
+		}
+		switch event.Kind {
+		case ports.ChatEventUserMessageCompleted:
+			user = event
+		case ports.ChatEventMessageCompleted:
+			assistant = event
+		}
+	}
+	return user.NativeUserMessageID == boundary.UserMessageID && user.Text == boundary.UserText && assistant.Text == boundary.AssistantText
 }
 
 // refreshNativeHistoryAttempt runs one provider re-observation under its own
