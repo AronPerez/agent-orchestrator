@@ -404,6 +404,8 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		otherBuild bool
 		olderLock  bool
 		replace    bool
+		managed    bool
+		unfinished bool
 		expires    bool
 	}{
 		{name: "just protected", age: 7*24*time.Hour - time.Second},
@@ -413,6 +415,8 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		{name: "intervening build", age: 8 * 24 * time.Hour, otherBuild: true},
 		{name: "older build leaves SQLite unchanged", age: 8 * 24 * time.Hour, olderLock: true},
 		{name: "replacement copy", age: 8 * 24 * time.Hour, replace: true},
+		{name: "finished managed update", age: 8 * 24 * time.Hour, managed: true, expires: true},
+		{name: "unfinished managed update", age: 8 * 24 * time.Hour, managed: true, unfinished: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dataDir := t.TempDir()
@@ -420,6 +424,33 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 			seedArtifactVersionsByPath(t, db)
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
+			}
+			var update *HostUpdateStartup
+			if tc.managed {
+				data, err := filepath.EvalSymlinks(dataDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := filepath.Join(data, "releases", "20261231000000-1")
+				binary := releaseExecutable(release)
+				if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binary, []byte("fixture executable"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				stamp, err := statUpdateCopyFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				update = &HostUpdateStartup{
+					release: release,
+					record:  hostUpdateRecord{DataDir: data, Candidate: stamp},
+					state:   hostUpdateState{PID: os.Getpid()},
+				}
+				if err := writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), update.record, false); err != nil {
+					t.Fatal(err)
+				}
 			}
 			boot := func(build string, now time.Time, wantBytes int64, clean bool) {
 				t.Helper()
@@ -432,7 +463,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				store, err := OpenWithDataDirLock(dataDir, false, lock)
+				store, err := update.OpenStore(dataDir, false, lock)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -441,6 +472,11 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 						_ = store.Close()
 					}
 				}()
+				if !tc.unfinished {
+					if err := update.ReadyToServe(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				bytes, err := startup.Healthy(now)
 				if err != nil || bytes != wantBytes {
 					t.Fatalf("healthy removed %d bytes, %v, want %d", bytes, err, wantBytes)
