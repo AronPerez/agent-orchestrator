@@ -1325,6 +1325,66 @@ export function outlivesTurn(item: ConversationActivity): boolean {
 	return item.detail?.inputAsync === true || Boolean(item.requestId?.startsWith("ao-ask-"));
 }
 
+export function isChildTurnStep(item: ConversationItem): boolean {
+	return item.kind === "activity" && item.detail?.childTurn === true;
+}
+
+export function isHumanRun(item: ConversationItem | undefined): boolean {
+	return (item?.kind === "message" && item.role === "user") || (item?.kind === "activity" && isSteer(item));
+}
+
+/** An ask_user question, which the daemon files under no turn. */
+export const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
+	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
+
+/**
+ * The turn each ask_user question with no turn of its own was asked in: one that ran at
+ * that time and began before the question in the chat's order. The daemon files these
+ * questions under no turn, since they stay open after it.
+ *
+ * Times are whole seconds, so the turn that ended and the next one can both match. The
+ * later one whose agent had already written asked it; with neither, the one that ended.
+ * A subagent's own turn runs beside the one that asked, and may have no step yet.
+ */
+export function askingTurns(
+	{ items, turns }: Pick<ConversationSnapshot, "items" | "turns">,
+	notDrawn?: ReadonlySet<string>,
+	carriedInto?: WeakMap<ConversationItem, string>,
+): ReadonlyMap<ConversationItem, string> {
+	const questions = items.filter(isTurnlessQuestion);
+	const askedIn = new Map<ConversationItem, string>();
+	if (questions.length === 0) return askedIn;
+	const hidden = notDrawn ?? hiddenTimelineTurnIds({ items, turns });
+	const childTurns = new Set<string>();
+	const firstRow = new Map<string, number>();
+	const firstWritten = new Map<string, number>();
+	for (const item of items) {
+		const turnId = carriedInto?.get(item) ?? item.turnId;
+		if (turnId === undefined) continue;
+		if (isChildTurnStep(item)) childTurns.add(turnId);
+		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
+		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
+	}
+	const ran = turns
+		.filter((turn) => !childTurns.has(turn.id) && !turn.rolledBack && !hidden.has(turn.id))
+		.map((turn) => ({
+			id: turn.id,
+			startedAt: Date.parse(turn.startedAt ?? ""),
+			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+			from: turn.anchorSequence ?? firstRow.get(turn.id) ?? Infinity,
+			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
+		}))
+		.filter(({ startedAt }) => Number.isFinite(startedAt))
+		.sort((a, b) => a.startedAt - b.startedAt);
+	for (const question of questions) {
+		const at = Date.parse(question.createdAt);
+		const matches = ran.filter(({ startedAt, endedAt, from }) => startedAt <= at && at <= endedAt && from < question.sequence);
+		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
+		if (turn) askedIn.set(question, turn.id);
+	}
+	return askedIn;
+}
+
 /**
  * The newest pending approval or question the live turn is waiting on.
  *
@@ -1381,7 +1441,7 @@ export function isUserQueuePrompt(item: ConversationItem): item is ConversationM
  * beside it. One that ran a tool or changed a file first stays, so that work
  * stays in the chat.
  */
-export function hiddenTimelineTurnIds(snapshot: ConversationSnapshot): Set<string> {
+export function hiddenTimelineTurnIds(snapshot: Pick<ConversationSnapshot, "items" | "turns">): Set<string> {
 	const humanPromptTurnIds = new Set<string>();
 	for (const item of snapshot.items) {
 		if (isUserQueuePrompt(item) && item.turnId) {
@@ -1407,7 +1467,7 @@ export function hiddenTimelineTurnIds(snapshot: ConversationSnapshot): Set<strin
 const TURN_WORK_ACTIVITY_KINDS: ReadonlySet<ActivityKind> = new Set(["command", "file_change", "mcp_tool", "ao_action"]);
 
 /** The turns that ran a tool or changed a file, so sending one again could repeat that. */
-export function turnsThatDidWork(snapshot: ConversationSnapshot): Set<string> {
+export function turnsThatDidWork(snapshot: Pick<ConversationSnapshot, "items" | "turns">): Set<string> {
 	const turnIds = new Set<string>();
 	for (const turn of snapshot.turns) if (turn.diff?.files.length || turn.artifacts?.length) turnIds.add(turn.id);
 	for (const item of snapshot.items) {

@@ -126,7 +126,7 @@ describe("shownChatMessages", () => {
 		kind: "activity", id: `a${sequence}`, turnId, sequence, revision: 1, activityKind: "system", status: "completed", summary: "",
 		detail: { event: "orchestrator_message", orchestratorMessage: { kind: "tell", text, detail } }, createdAt: at(sequence),
 	});
-	const turns: ConversationTurn[] = [{ id: "you", state: "completed", requestedAt: at(1) }, { id: "wake", state: "completed", requestedAt: at(3) }];
+	const turns: ConversationTurn[] = [{ id: "you", state: "completed", requestedAt: at(1) }, { id: "wake", state: "completed", requestedAt: at(3), startedAt: at(3), completedAt: at(7) }];
 	const chat: ConversationItem[] = [
 		item(1, "you", "user", "human", "deploy"),
 		item(2, "you", "assistant", "provider", "PR #12 is deployed."),
@@ -141,6 +141,23 @@ describe("shownChatMessages", () => {
 
 	it("leaves a reply Orchestrator V2 hides out of the preview and the unread count", () => {
 		expect(read(chat, true)).toEqual({ text: "PR #12 is deployed.", unread: 0 });
+	});
+
+	it("counts the reply before a turnless ask_user once, leaving other wakes and digest text hidden", () => {
+		const question: ConversationItem = {
+			kind: "activity", id: "q", sequence: 6, revision: 1, activityKind: "user_input", status: "pending",
+			summary: "Which repo first?", requestId: "ao-ask-1", createdAt: at(6),
+		};
+		const items = [
+			...chat,
+			item(5, "wake", "assistant", "provider", "[digest] Internal details."),
+			question,
+			item(7, "wake", "assistant", "provider", "Which repo first?"),
+			item(8, "next", "user", "automation", "Why you woke: another report"),
+			item(9, "next", "assistant", "provider", "Noted privately."),
+		];
+		expect(read(items, true)).toEqual({ text: "These are the same two reports again, with nothing new.", unread: 1 });
+		expect(read([...chat, { ...question, createdAt: at(8) }], true)).toEqual({ text: "PR #12 is deployed.", unread: 0 });
 	});
 
 	it("keeps that reply where the chat shows it", () => {

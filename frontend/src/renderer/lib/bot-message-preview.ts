@@ -13,7 +13,7 @@
 import { withoutWakeTag } from "../../../../packages/shared/chat/wake-tags";
 import { daemonTurnIds, hidesReply, isOrchestratorMessage, isPlaceholderTell, replacedBotNotices, shownWakeItems, turnFacts } from "../components/chat/background-turns";
 import { stagedAttachmentParts } from "../components/chat/messageAttachments";
-import { orchestratorMessageText, orchestratorModeMarker, type ConversationItem, type ConversationSnapshot } from "../types/conversation";
+import { askingTurns, orchestratorMessageText, orchestratorModeMarker, type ConversationItem, type ConversationSnapshot } from "../types/conversation";
 import { botEras, withoutTag } from "./bot-chat";
 import { findBlocks } from "./chat-find";
 import { markSessionLinks, type SessionLinkTarget } from "./session-links";
@@ -51,9 +51,11 @@ export type BotMessagePreview = {
 export function shownChatMessages(snapshot: Pick<ConversationSnapshot, "items" | "turns">, hideWakes: boolean): PreviewableMessage[] {
 	const daemonTurns = daemonTurnIds(snapshot, hideWakes);
 	const eras = botEras(snapshot.items, orchestratorModeMarker, hideWakes);
+	const askedIn = daemonTurns.size ? askingTurns(snapshot) : undefined;
 	const wakes = new Map<string, ConversationItem[]>();
 	for (const item of snapshot.items) {
-		if (item.turnId && daemonTurns.has(item.turnId)) wakes.set(item.turnId, [...(wakes.get(item.turnId) ?? []), item]);
+		const turnId = item.turnId ?? askedIn?.get(item);
+		if (turnId && daemonTurns.has(turnId)) wakes.set(turnId, [...(wakes.get(turnId) ?? []), item]);
 	}
 	const shownInWakes = new Map<string, ConversationItem>();
 	for (const [turnId, items] of wakes) {
