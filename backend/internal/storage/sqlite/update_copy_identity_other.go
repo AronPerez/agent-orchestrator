@@ -1,4 +1,4 @@
-//go:build !darwin && !linux
+//go:build !darwin && !linux && !windows
 
 package sqlite
 
@@ -9,5 +9,7 @@ func statUpdateCopyFile(string) (updateCopyFile, error) {
 func updateCopyFreeSpace(string) (int64, error) {
 	return 0, errUpdateCopyIdentity
 }
+
+func removeUpdateCopyFile(string, updateCopyFile) error { return errUpdateCopyIdentity }
 
 const updateCopyIdentitySupported = false

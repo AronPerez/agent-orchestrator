@@ -19,6 +19,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	sqlitestore "github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/store"
@@ -297,6 +298,7 @@ func withSearchIndex(dataDir, dsn string, writeDB *sql.DB) (*Store, error) {
 
 func withSearchIndexPools(dataDir, dsn string, writeDB, readDB *sql.DB) (*Store, error) {
 	store := sqlitestore.NewStore(writeDB, readDB)
+	store.SetAttachmentStore(attachmentstore.New(dataDir))
 
 	if sessionSearchSwitchedOff() {
 		store.SetSearchUnavailable(errSessionSearchOff)

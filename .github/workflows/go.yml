@@ -223,6 +223,10 @@ jobs:
       - name: Test SQLite filesystem path identity
         run: go test -race -count=1 -run 'Test(OpenPreservesDataDirectoryCharacters|FragmentPathsKeepDatabasesIsolated|OpenRefusesToHideLegacyDatabase|OpenPrefersExistingIntendedDatabase|DatabaseURIPreservesWindowsPaths)$' ./internal/storage/sqlite
 
+      # The build stamp lets the retry test recognise its own build. No -race: these tests are tagged !race.
+      - name: Test Windows update database copy expiry and reuse
+        run: go test -count=1 -v -timeout=15m -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=windows-ci" -run '^(TestWindowsUpdateCopy.*|TestTrackedUpdateCopyExpiry|TestProtectedUpdateCopyRollsBackWithConversationHistory|TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration|TestUnmanagedFailedMigrationRetryKeepsOneSnapshot|TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot)$' ./internal/storage/sqlite
+
       - name: Test MiniMax Windows auth, native history and restore
         run: go test -race -count=1 -run '^Test(AuthStatus|LocalAuth|NativeHistory|History)' ./internal/adapters/agent/minimaxcode
 

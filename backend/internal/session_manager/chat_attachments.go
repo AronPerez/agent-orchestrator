@@ -54,6 +54,17 @@ func (m *Manager) stageAttachments(
 	if !ok {
 		return nil, ports.ErrSessionNotFound
 	}
+	if rec.IsTaskPreparation {
+		m.taskPreparationsMu.Lock()
+		prep := m.taskPreparations[domain.TaskPreparationToken(id)]
+		if prep == nil || prep.cancelled || !prep.record.CreatedAt.Equal(rec.CreatedAt) {
+			m.taskPreparationsMu.Unlock()
+			return nil, ports.ErrSessionNotFound
+		}
+		prep.staging.Add(1)
+		m.taskPreparationsMu.Unlock()
+		defer prep.staging.Done()
+	}
 	// A session that is still starting has no worktree yet, but it is on screen
 	// and typeable, so a file attached to the next message has to go somewhere.
 	// The canonical copy is already the durable half of every attachment;
