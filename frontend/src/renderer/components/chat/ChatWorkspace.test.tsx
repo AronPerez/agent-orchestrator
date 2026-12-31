@@ -5016,6 +5016,7 @@ describe("ChatWorkspace timeline", () => {
 		const request = { id: "search:pending", text: "line", messageId };
 		const pending = { ...chatFixtureSettled, items: [], turns: [] };
 		const { rerender } = render(<ChatWorkspace snapshot={pending} historyPending annotationNavigationRequest={request} />);
+		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
 		rerender(<ChatWorkspace snapshot={chatFixtureSettled} />);
 		expect(screen.queryByText(/referenced message is no longer available/)).not.toBeInTheDocument();
 		await waitFor(() => expect(document.querySelector(`[data-chat-message-id="${messageId}"] [data-chat-message-body]`)).toHaveClass("chat-annotation-target"));
