@@ -107,7 +107,9 @@ func stopFailure(who string, err error) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, context.DeadlineExceeded):
-		return errors.Errorf("%s did not stop in time: its process may still be running, and if it is a chat it stays blocked until that process wakes or the computer restarts: %w", who, err)
+		// Also the shared limit running out before this one was asked, or
+		// looked for, so the text must hold without a hung process.
+		return errors.Errorf("%s was not confirmed stopped in time: any process it has may still be running, and a chat whose process is frozen stays blocked until that process wakes or the computer restarts: %w", who, err)
 	default:
 		return errors.Errorf("stop %s: %w", who, err)
 	}

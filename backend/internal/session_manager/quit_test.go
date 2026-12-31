@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -148,30 +149,42 @@ func TestStopOrchestratorsForQuitSkipsWorkers(t *testing.T) {
 	}
 }
 
+// reviewerNotReached is the review engine while chats are still being recovered:
+// a teardown waits for that, and gives up at the limit before it lists reviewers.
+type reviewerNotReached struct{ fakeReviewerTerminator }
+
+func (*reviewerNotReached) TeardownReviewerTerminal(ctx context.Context, _ domain.SessionID) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
 // The service log is the only sign that a process stayed behind, so it must
 // name the one that hung: a hung reviewer once read as its worker (AO-805).
 func TestStopNamesWhoDidNotStop(t *testing.T) {
 	const (
 		reviewer = "reviewer of session mer-1"
 		worker   = "worker mer-1"
-		hung     = " did not stop in time: its process may still be running, and if it is a chat it stays blocked until that process wakes or the computer restarts"
+		hung     = " was not confirmed stopped in time: any process it has may still be running, and a chat whose process is frozen stays blocked until that process wakes or the computer restarts"
 	)
 	timeout := errors.Errorf("chat host: %w", context.DeadlineExceeded)
 	refused := errors.New("host refused")
 	cases := []struct {
-		name                   string
-		reviewerErr, workerErr error
-		want, not              []string
+		name      string
+		reviewer  ReviewerTerminator
+		workerErr error
+		want, not []string
 	}{
-		{"reviewer hangs", timeout, nil, []string{reviewer + hung}, []string{worker + hung}},
-		{"worker hangs", nil, timeout, []string{worker + hung}, []string{reviewer}},
-		{"both hang", timeout, timeout, []string{reviewer + hung, worker + hung}, nil},
-		{"reviewer fails at once", refused, nil, []string{"stop " + reviewer + ": host refused"}, []string{hung}},
+		{"reviewer hangs", &fakeReviewerTerminator{teardownErr: timeout}, nil, []string{reviewer + hung}, []string{worker + hung}},
+		{"worker hangs", &fakeReviewerTerminator{}, timeout, []string{worker + hung}, []string{reviewer}},
+		{"both hang", &fakeReviewerTerminator{teardownErr: timeout}, timeout, []string{reviewer + hung, worker + hung}, nil},
+		{"reviewer fails at once", &fakeReviewerTerminator{teardownErr: refused}, nil, []string{"stop " + reviewer + ": host refused"}, []string{hung}},
+		// The limit ran out before anyone looked for a reviewer: there may be none.
+		{"limit runs out, no reviewer", &reviewerNotReached{}, nil, []string{reviewer}, []string{"did not stop", "its process may"}},
 	}
-	stops := map[string]func(*Manager, string) error{
-		"quit": func(m *Manager, _ string) error { return m.StopAgentsForQuit(context.Background()) },
-		"force stop": func(m *Manager, dataDir string) error {
-			_, err := m.ForceStopWorkersForShutdown(context.Background(), dataDir, nil)
+	stops := map[string]func(context.Context, *Manager, string) error{
+		"quit": func(ctx context.Context, m *Manager, _ string) error { return m.StopAgentsForQuit(ctx) },
+		"force stop": func(ctx context.Context, m *Manager, dataDir string) error {
+			_, err := m.ForceStopWorkersForShutdown(ctx, dataDir, nil)
 			return err
 		},
 	}
@@ -192,9 +205,14 @@ func TestStopNamesWhoDidNotStop(t *testing.T) {
 					DataDir:  dataDir,
 					LookPath: func(string) (string, error) { return "/bin/true", nil },
 				})
-				manager.SetReviewerTerminator(&fakeReviewerTerminator{teardownErr: tc.reviewerErr})
+				manager.SetReviewerTerminator(tc.reviewer)
 
-				err := stop(manager, dataDir)
+				var err error
+				synctest.Test(t, func(*testing.T) { // the limit passes on a fake clock
+					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+					defer cancel()
+					err = stop(ctx, manager, dataDir)
+				})
 				if err == nil {
 					t.Fatal("a failed stop was not reported")
 				}
