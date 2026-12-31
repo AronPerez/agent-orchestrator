@@ -392,7 +392,7 @@ func TestOpenUnderLockReclaimsPreviousBuildStaging(t *testing.T) {
 }
 
 func TestTrackedUpdateCopyExpiry(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if !updateCopyIdentitySupported {
 		t.Skip("durable file identity unavailable on this platform")
 	}
 	const build = "fixture 1"
@@ -419,6 +419,9 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		{name: "unfinished managed update", age: 8 * 24 * time.Hour, managed: true, unfinished: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.managed && !tc.unfinished && !hostUpdateRestoreSupported {
+				t.Skip("managed updates cannot finish on this platform")
+			}
 			dataDir := t.TempDir()
 			db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
 			seedArtifactVersionsByPath(t, db)
@@ -693,7 +696,7 @@ func TestOpenChangesNothingWhenTheDatabaseCopyFails(t *testing.T) {
 }
 
 func TestHostUpdateRestoreKeepsConvertedDatabase(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("durable file identity unavailable on this platform")
 	}
 	dataDir := t.TempDir()
@@ -752,7 +755,7 @@ func TestHostUpdateRestoreKeepsConvertedDatabase(t *testing.T) {
 }
 
 func TestManagedUpdateSnapshotRetention(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("durable file identity unavailable on this platform")
 	}
 	for _, scenario := range []string{"second ready", "second receipt fails", "second restored", "cleanup interrupted", "prior unresolved", "prior restore in progress"} {
@@ -903,7 +906,7 @@ func TestManagedUpdateSnapshotRetention(t *testing.T) {
 }
 
 func TestCompletedHostUpdatePermitsOrdinaryStartup(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("requires host update file identity")
 	}
 	root, err := filepath.EvalSymlinks(t.TempDir())
@@ -958,7 +961,7 @@ func TestHostUpdatePreviousProcessIdentity(t *testing.T) {
 }
 
 func TestHostUpdatePreWriterOnlyAllowsEmptyWAL(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("requires host update file identity")
 	}
 	dir := t.TempDir()
@@ -1023,7 +1026,7 @@ func TestHostUpdateExitBeforeStartupReceipt(t *testing.T) {
 }
 
 func TestStoppedSelectedHostRecoversBeforeWriter(t *testing.T) {
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("requires host update file identity")
 	}
 	if daemonmeta.BuildIdentity() == "" {
@@ -1126,7 +1129,7 @@ func TestHostUpdateRecoversAbruptWriterExit(t *testing.T) {
 		runAbruptHostWriter(t, root)
 		return
 	}
-	if !updateCopyIdentitySupported {
+	if !hostUpdateRestoreSupported {
 		t.Skip("requires host update file identity")
 	}
 	if daemonmeta.BuildIdentity() == "" {
