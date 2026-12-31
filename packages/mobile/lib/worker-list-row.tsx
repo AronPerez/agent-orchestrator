@@ -1,5 +1,5 @@
 import { useRouter } from "expo-router";
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import type { DashboardSession } from "./api";
 import { canRestore } from "./sessionStatus";
@@ -37,6 +37,7 @@ import { SessionPeopleStack } from "./cloud/SessionPeopleStack";
 import { isCloudHost } from "./cloud/mapping";
 import { MachineAvatar } from "./MachineIdentity";
 import { sharedAccessLabel } from "./cloud/shared";
+import { previewLine } from "./orchestrator/orchestratorList";
 import type { MachineAppearance } from "./machineAppearance";
 
 export const WorkerListRow = memo(
@@ -118,6 +119,7 @@ export const WorkerListRow = memo(
 	// Starts at the title the effect below keeps it at, so a new row does not
 	// render twice: choosing a machine on the board builds every row again.
 	const [renameTitle, setRenameTitle] = useState(row.title);
+	const preview = useMemo(() => session.latestMessage ? previewLine(session.latestMessage) : "", [session.latestMessage]);
 	const visual = statusVisual(t, session.status);
 	const indicator = workerRowIndicator(session);
 	// The subtitle is project and machine alone (no branch: a long worktree path
@@ -273,6 +275,7 @@ export const WorkerListRow = memo(
 				updated,
 				unreachable,
 				unread: workerUnread(session),
+				preview,
 			})}
 			additionalAccessibilityAction={onTreeToggle ? {
 				name: "toggleBranch",
@@ -290,6 +293,7 @@ export const WorkerListRow = memo(
 				<WorkerRowContents
 					row={row}
 					counts={counts}
+					preview={preview}
 					indicator={indicator}
 					rowKey={rowKey}
 					readState={session.unread}
@@ -315,6 +319,7 @@ export const WorkerListRow = memo(
 				<WorkerRowContents
 					row={row}
 					counts={counts}
+					preview={preview}
 					indicator={indicator}
 					rowKey={rowKey}
 					readState={session.unread}
@@ -414,6 +419,7 @@ function WorkerRowContents({
 	rowKey,
 	row,
 	counts,
+	preview = "",
 	indicator,
 	readState,
 	pr,
@@ -440,6 +446,8 @@ function WorkerRowContents({
 	rowKey?: string;
 	row: ReturnType<typeof workerRowPresentation>;
 	counts?: string;
+	/** The chat's latest message on one line; it takes the place of "Standalone", which says less. */
+	preview?: string;
 	indicator: WorkerRowIndicator;
 	/** The machine's read state: true while a reply waits, false once read, absent where none is kept (Cloud, older machines). */
 	readState?: boolean;
@@ -492,9 +500,10 @@ function WorkerRowContents({
 			{beside(<AgentLogo harness={harness} size={12} />)}
 			{ownerLook ? beside(<OrchestratorFace look={ownerLook} size={14} />) : null}
 			{/* Shrinks after the machine, before the pill. */}
-			<Text style={[styles.meta, styles.project]} numberOfLines={wraps ? undefined : 1}>{wraps ? breakAfterDots(row.project) : row.project}</Text>
+			{preview && row.standalone && !wraps ? null : <Text style={[styles.meta, styles.project]} numberOfLines={wraps ? undefined : 1}>{wraps ? breakAfterDots(row.project) : row.project}</Text>}
 			{/* The pull request right after its project: number, glyph and colour. */}
 			{pr ? beside(<PullRequestPill pr={pr} t={t} styles={styles} />) : null}
+			{preview && !wraps ? <Text testID="worker-preview" style={[styles.meta, styles.preview]} numberOfLines={1}>{row.standalone || pr ? preview : `· ${preview}`}</Text> : null}
 			{access ? beside(<SharedAccessTag access={access} t={t} styles={styles} />) : null}
 			{peopleSessionId ? beside(<RowPeople sessionId={peopleSessionId} styles={styles} />) : null}
 			{/* The machine, its glyph leading, at the line's far end, as the age
@@ -736,7 +745,10 @@ const makeStyles = (t: Theme) =>
 		meta: { fontFamily: "DMSans_400Regular", flexShrink: 0, color: t.textTertiary, fontSize: type.subheadline.fontSize, lineHeight: type.subheadline.lineHeight, fontVariant: ["tabular-nums"] },
 		machineChip: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, flexShrink: 1000, minWidth: 72, marginLeft: "auto", paddingLeft: space.sm },
 		machineChipWhole: { flexShrink: 0 },
+		machineChipBesidePreview: { flexShrink: 0, minWidth: 0, maxWidth: "35%" },
 		project: { flexShrink: 1, minWidth: 0 },
+		// Gives way before the project and the machine: it is the longest and the least exact.
+		preview: { flexShrink: 1000, minWidth: 0 },
 		shrink: { flexShrink: 1 },
 		pill: { flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0, height: 20, paddingHorizontal: 7, borderRadius: 10 },
 		// Quiet, as the desktop's muted pill; a square of its height around the symbol.

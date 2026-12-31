@@ -436,6 +436,7 @@ var shippedMigrations = map[int64]string{
 	20261230094253563: "20261230094253563_review_idle_stopped_at.sql",
 	20261231080914620: "20261231080914620_swarm_deleted_subagent_starts.sql",
 	20261231081214164: "20261231081214164_first_prompt_losses.sql",
+	20261230195522143: "20261230195522143_conversation_turns_auth_completed.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they
