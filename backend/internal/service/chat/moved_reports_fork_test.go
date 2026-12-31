@@ -128,7 +128,8 @@ func (m *movingReports) giveUp() string {
 
 // stopped has the agent confirm that the turn the move stopped is over.
 func (m *movingReports) stopped() {
-	m.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateInterrupted})
+	m.t.Helper()
+	m.endRunningTurn(domain.TurnStateInterrupted)
 }
 
 // once sends one more message, lets the agent finish everything and checks that
@@ -421,19 +422,17 @@ func TestALateAcknowledgementLeavesAMovedReportHeld(t *testing.T) {
 	if claimed, err := q.st.ClaimPendingReportBatch(ctx, domain.ReportLane{ProjectID: testProject}, "claim", now); err != nil || len(claimed) != 1 {
 		t.Fatalf("claimed %+v, %v", claimed, err)
 	}
-	if _, err := q.svc.RelaySessionChatTurn(ports.WithReportClaim(ctx, "claim"), testSession, "Reports: tests pass", "wake", ports.MessageDeliveryOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	before, _, err := q.st.GetReport(ctx, "tests pass")
-	if err != nil || before.DeliveryState != domain.ReportClaimed || before.DeliveredTurnID == "" {
-		t.Fatalf("report %+v, %v; want it saved in the chat and not marked", before, err)
+	turnID, err := q.svc.RelaySessionChatTurn(ports.WithReportClaim(ctx, "claim"), testSession, "Reports: tests pass", "wake", ports.MessageDeliveryOptions{})
+	if err != nil || turnID == "" {
+		t.Fatalf("queued as %q, %v", turnID, err)
 	}
 	m := &movingReports{queuedReports: q, dataDir: t.TempDir()}
+	m.state(domain.ReportClaimed)
 	m.open()
-	if n, err := q.st.AcknowledgeReportBatch(ctx, testProject, before.ClaimToken, time.Now().UTC(), before.DeliveredTurnID); err != nil || n != 0 {
+	if n, err := q.st.AcknowledgeReportBatch(ctx, testProject, "claim", time.Now().UTC(), turnID); err != nil || n != 0 {
 		t.Fatalf("acknowledged %d, %v", n, err)
 	}
-	if n, err := q.st.ReleaseReportBatch(ctx, testProject, before.ClaimToken, time.Now().UTC(), "late"); err != nil || n != 0 {
+	if n, err := q.st.ReleaseReportBatch(ctx, testProject, "claim", time.Now().UTC(), "late"); err != nil || n != 0 {
 		t.Fatalf("released %d, %v", n, err)
 	}
 	m.state(domain.ReportClaimed)
