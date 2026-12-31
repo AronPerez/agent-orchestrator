@@ -1,12 +1,15 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +19,7 @@ import (
 func testStartupStatus(t *testing.T) (*startupStatus, string) {
 	t.Helper()
 	dir := t.TempDir()
-	s := newStartupStatus(filepath.Join(dir, "running.json"))
+	s := newStartupStatus(filepath.Join(dir, "running.json"), nil)
 	s.now = func() time.Time {
 		return time.Date(2026, 12, 31, 12, 40, 37, 5e8, time.FixedZone("PDT", -7*60*60))
 	}
@@ -93,7 +96,7 @@ func TestStartupStatusWithoutARunFileDoesNothing(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
 	var unset *startupStatus
-	for _, s := range []*startupStatus{newStartupStatus(""), unset} {
+	for _, s := range []*startupStatus{newStartupStatus("", nil), unset} {
 		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 1, Total: 2})
 		s.clear()
 	}
@@ -103,5 +106,33 @@ func TestStartupStatusWithoutARunFileDoesNothing(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("a disabled status created %v", entries)
+	}
+}
+
+func TestStartupStatusClampsThePercent(t *testing.T) {
+	s, path := testStartupStatus(t)
+	for done, want := range map[int64]float64{150: 100, -5: 0} {
+		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: done, Total: 100})
+		if got := readStartupStatus(t, path); got["percent"] != want {
+			t.Fatalf("percent for %d of 100 pages = %v, want %v", done, got["percent"], want)
+		}
+	}
+}
+
+func TestStartupStatusLogsAFailedWriteOnce(t *testing.T) {
+	var logs bytes.Buffer
+	dir := filepath.Join(t.TempDir(), "missing")
+	s := newStartupStatus(filepath.Join(dir, "running.json"), slog.New(slog.NewTextHandler(&logs, nil)))
+
+	for done := range int64(3) {
+		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: done, Total: 3})
+	}
+
+	got := logs.String()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "level=WARN") || !strings.Contains(got, "starting.json") {
+		t.Fatalf("want one warning naming the status file, log:\n%s", got)
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a failed write created %s: stat error = %v", dir, err)
 	}
 }

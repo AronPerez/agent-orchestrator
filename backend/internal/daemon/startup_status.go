@@ -2,11 +2,14 @@ package daemon
 
 import (
 	"encoding/json"
+	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/hookutil"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
@@ -16,6 +19,12 @@ type startupStatus struct {
 	path string // "" disables it
 	pid  int
 	now  func() time.Time
+	log  *slog.Logger // nil disables logging
+
+	// Set by the first failure of each kind, so reports that arrive every
+	// second do not repeat the line.
+	writeFailed  bool
+	removeFailed bool
 }
 
 type startupStatusFile struct {
@@ -25,8 +34,8 @@ type startupStatusFile struct {
 	UpdatedAt string `json:"updatedAt"`
 }
 
-func newStartupStatus(runFilePath string) *startupStatus {
-	s := &startupStatus{pid: os.Getpid(), now: time.Now}
+func newStartupStatus(runFilePath string, log *slog.Logger) *startupStatus {
+	s := &startupStatus{pid: os.Getpid(), now: time.Now, log: log}
 	if runFilePath != "" {
 		s.path = filepath.Join(filepath.Dir(runFilePath), "starting.json")
 	}
@@ -35,7 +44,7 @@ func newStartupStatus(runFilePath string) *startupStatus {
 
 // reportCopy records the progress of the pre-update database copy. A finished
 // copy removes the file, so the app stops saying a backup runs while migrations
-// do. Write errors are ignored: a status file must never fail startup.
+// do. A status file must never fail startup, so a failure is only logged, once.
 func (s *startupStatus) reportCopy(p sqlite.UpdateCopyProgress) {
 	if s == nil || s.path == "" {
 		return
@@ -50,10 +59,12 @@ func (s *startupStatus) reportCopy(p sqlite.UpdateCopyProgress) {
 		status.Percent = &percent
 	}
 	data, err := json.Marshal(status)
-	if err != nil {
-		return
+	if err == nil {
+		err = hookutil.AtomicWriteFile(s.path, data, 0o600)
 	}
-	_ = hookutil.AtomicWriteFile(s.path, data, 0o600)
+	if err != nil {
+		s.warnOnce(&s.writeFailed, "could not write the startup status file; the app will show its generic startup message", err)
+	}
 }
 
 // clear removes the status file if this process wrote it.
@@ -69,5 +80,15 @@ func (s *startupStatus) clear() {
 	if json.Unmarshal(data, &status) != nil || status.PID != s.pid {
 		return
 	}
-	_ = os.Remove(s.path)
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.warnOnce(&s.removeFailed, "could not remove the startup status file", err)
+	}
+}
+
+func (s *startupStatus) warnOnce(logged *bool, msg string, err error) {
+	if *logged || s.log == nil {
+		return
+	}
+	*logged = true
+	s.log.Warn(msg, "path", s.path, "err", err)
 }
