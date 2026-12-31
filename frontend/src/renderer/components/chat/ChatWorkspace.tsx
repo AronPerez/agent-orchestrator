@@ -8816,7 +8816,9 @@ const TurnGroup = memo(function TurnGroup({
 	// The reply drawn last can come before a question the turn then ended on.
 	const askedAfterReply = finalRun ? noticeRuns.filter((run) => {
 		const item = run.items[0];
-		return item?.kind === "activity" && item.activityKind === "user_input" && runs.indexOf(run) > finalAssistantRunIndex;
+		const nativeQuestion = item?.kind === "activity" && item.activityKind === "user_input" &&
+			item.turnId && item.status !== "pending" && !outlivesTurn(item);
+		return (isTurnlessQuestion(item) || nativeQuestion) && runs.indexOf(run) > finalAssistantRunIndex;
 	}) : [];
 	// A worker turn the orchestrator only read has nothing to unfold; its duration alone is noise.
 	const onlyRead = workerUpdates && foldedRuns.length === 0 && !finalRun && (group.leadless || isWorkerLead(group.items[0]));
