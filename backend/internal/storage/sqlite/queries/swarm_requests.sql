@@ -264,14 +264,14 @@ WHERE (state IN ('failed', 'stopped')
        SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
        CROSS JOIN reports AS r ON r.session_id = json_extract(w.value, '$.sessionId')
        JOIN conversation_turns AS t ON t.id = r.delivered_turn_id
-       JOIN conversation_messages AS m ON m.turn_id = COALESCE(t.promoted_to_turn_id, t.id)
        WHERE json_extract(w.value, '$.reused') IS NULL
          AND r.delivery_state = 'acknowledged'
          AND r.created_at BETWEEN swarm_requests.requested_at AND swarm_requests.ended_at
          AND t.handled_by_session_id = swarm_requests.recipient_session_id
          AND (t.promoted_to_turn_id IS NULL OR t.batch_delivery_kind = 'drain')
-         AND m.turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j)
-         AND m.role = 'user' AND m.authored_by_user = 0 AND (m.origin <> 'human' OR m.sender_session_id <> '')));
+         AND COALESCE(t.promoted_to_turn_id, t.id) IN (
+             SELECT CAST(j.value AS TEXT) FROM json_each(CAST(sqlc.arg(turn_ids) AS TEXT)) AS j
+         )));
 
 -- name: SelectSwarmStartingTurns :many
 -- The turns that started a session: the one whose entry records the spawn, or
