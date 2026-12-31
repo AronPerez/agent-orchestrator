@@ -281,6 +281,7 @@ func TestAnEditDoesNotRepeatAReportAnotherMessageBrought(t *testing.T) {
 			next := e.send("go on")
 			e.owes("tests pass", next)
 			e.finishTurn("provider-turn-2", 2)
+			e.atWork("provider-turn-2")
 
 			e.mustEdit(refused, withBlock)
 			e.comesOnce("tests pass", []string{"provider-turn-101", "provider-turn-102"}, e.source)
