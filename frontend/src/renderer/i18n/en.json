@@ -9475,6 +9475,7 @@
 	"splitPane.sessionEnded": "{{name}} ended, so its pane closed",
 	"tray.open": "Open Orchestrator",
 	"files.showFoldedLines": "Show more unchanged lines",
+	"chat.request.sendSkipsQuestion": "Sending a message skips this question.",
 	"chat.request.waiting": "The agent is waiting for your decision. {{request}}",
 	"chat.input.queued": "Queued",
 	"chat.plan.earlier": "Earlier plan",
