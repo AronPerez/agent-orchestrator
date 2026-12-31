@@ -937,7 +937,7 @@ func (s *Service) copyWorker(ctx context.Context, worker *domain.SwarmWorker, go
 	for _, pr := range prs {
 		worker.PullRequests = withPR(worker.PullRequests, pr)
 	}
-	usage, err := s.usage(ctx, rec, goal, members, nil)
+	usage, _, err := s.usage(ctx, rec, goal, members, nil)
 	if err != nil {
 		return err
 	}
@@ -984,11 +984,11 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 		if !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
 			continue
 		}
-		usage, err := s.usage(ctx, rec, goal, members, worker.EndedAt)
+		usage, unplaced, err := s.usage(ctx, rec, goal, members, worker.EndedAt)
 		if err != nil {
 			return gained, err
 		}
-		short := keepShown(usage, worker.Usage)
+		short := keepShown(usage, worker.Usage, unplaced)
 		if rises(usage, worker.Usage) {
 			if short && !lacksCounts(usage) {
 				usage.Exact, usage.InexactReasons = false, append(usage.InexactReasons, domain.SwarmInexactMissingCounts)
@@ -1004,7 +1004,7 @@ func (s *Service) recount(ctx context.Context, swarm *domain.Swarm, only domain.
 // without a price or one of its counts makes that sum unknown for all of them. short
 // reports that usage has less of some count: work the saved count has is missing from it,
 // so its price and models are too.
-func keepShown(usage, saved *domain.SwarmUsage) (short bool) {
+func keepShown(usage, saved *domain.SwarmUsage, unplaced bool) (short bool) {
 	if usage == nil || saved == nil {
 		return false
 	}
@@ -1018,19 +1018,24 @@ func keepShown(usage, saved *domain.SwarmUsage) (short bool) {
 	usage.InputTokens = higher(usage.InputTokens, saved.InputTokens)
 	usage.CachedInputTokens = higher(usage.CachedInputTokens, saved.CachedInputTokens)
 	usage.OutputTokens = higher(usage.OutputTokens, saved.OutputTokens)
-	if !short {
+	if !short && !unplaced {
 		usage.CostUSD = cmp.Or(usage.CostUSD, saved.CostUSD)
 		return false
 	}
-	if usage.CostUSD == nil || saved.CostUSD == nil || *usage.CostUSD < *saved.CostUSD {
+	if saved.CostUSD != nil && (usage.CostUSD == nil || *usage.CostUSD < *saved.CostUSD) {
 		usage.CostUSD = saved.CostUSD
+	} else if short && saved.CostUSD == nil {
+		usage.CostUSD = nil
+	}
+	if saved.Model == "" {
+		return short
 	}
 	models := strings.Split(saved.Model, ", ")
 	for _, model := range strings.Split(usage.Model, ", ") {
 		models = appendNew(models, model)
 	}
 	usage.Model = strings.Join(models, ", ")
-	return true
+	return short
 }
 
 func lacksCounts(usage *domain.SwarmUsage) bool {
@@ -1082,14 +1087,14 @@ func (s *Service) usedBy(ctx context.Context, id domain.SessionID, before time.T
 }
 
 // usage counts what a session used, all of it or up to its first work after ended.
-func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, error) {
+func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goalRead, members map[domain.SessionID]bool, ended *time.Time) (*domain.SwarmUsage, bool, error) {
 	next, err := s.wentOn(ctx, rec.ID, ended)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	rows, unplaced, err := s.usedBy(ctx, rec.ID, next)
 	if err != nil || len(rows) == 0 && !unplaced {
-		return nil, err
+		return nil, false, err
 	}
 	total := &domain.SwarmUsage{}
 	var input, cached, output tally
@@ -1116,7 +1121,7 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	}
 	outside, err := s.sentOtherWork(ctx, rec.ID, goal, members, ended)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	switch {
 	case domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat:
@@ -1126,13 +1131,13 @@ func (s *Service) usage(ctx context.Context, rec domain.SessionRecord, goal goal
 	}
 	subagents, err := s.store.SwarmSubagentCount(ctx, rec.ID, next)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if subagents > 0 {
 		reasons = append(reasons, domain.SwarmInexactSubagents)
 	}
 	total.Exact, total.InexactReasons = len(reasons) == 0, reasons
-	return total, nil
+	return total, unplaced, nil
 }
 
 // sentOtherWork reports a message from a session outside this goal. A person's
