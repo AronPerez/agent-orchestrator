@@ -611,6 +611,8 @@ func (s *Store) Exists(ctx context.Context, id domain.SessionID, name string) (b
 	return true, nil
 }
 
+// RemovePreparation deletes the attachment copies staged for an abandoned
+// preparation, except those that owned names.
 func (s *Store) RemovePreparation(ctx context.Context, id domain.SessionID, owned map[string]bool) error {
 	if s == nil || s.dataDir == "" {
 		return nil

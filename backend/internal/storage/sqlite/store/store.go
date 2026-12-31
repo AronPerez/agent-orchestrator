@@ -63,6 +63,8 @@ type Store struct {
 	searchErr error
 }
 
+// SetAttachmentStore installs the store that holds the attachment copies a
+// deleted preparation leaves behind.
 func (s *Store) SetAttachmentStore(attachments *attachmentstore.Store) {
 	s.attachments = attachments
 }
