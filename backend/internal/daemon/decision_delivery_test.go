@@ -4,15 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 	decisionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/decision"
+	"github.com/aoagents/agent-orchestrator/backend/internal/service/decisionsync"
 	sessionsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/session"
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
@@ -25,6 +33,74 @@ type fakeDecisionSessionSender struct {
 	deliveryID string
 	at         time.Time
 	err        error
+}
+
+func TestDecisionSyncStartupLocalOnly(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	store := sqlitetest.MustOpen(t)
+	dir := t.TempDir()
+	secrets, err := decisionsync.LoadPeerSecrets(decisionsync.PeerSecretsPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := secrets.Put(decisionsync.StoredPeer{HostID: "h_saved", URL: "http://saved.invalid", DeviceID: "dev_saved", Token: "synthetic"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertDecisionSyncPeer(context.Background(), domain.DecisionSyncPeer{HostID: "h_saved", URL: "http://saved.invalid", Direction: domain.DecisionSyncOutbound, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	service := decisionsvc.New(decisionsvc.Deps{Store: store, HostID: "h_test"})
+	local := startDecisionSync(context.Background(), dir, true, store, service, "h_test", nil, log)
+	if local == nil || local.peers == nil || local.server != nil || local.scheduler != nil || local.repairer != nil {
+		t.Fatal("Local only must keep peer management without decision exchange")
+	}
+	local.changed()
+	router := chi.NewRouter()
+	router.Route("/api/v1", (&controllers.DecisionPeersController{Svc: decisionsync.PeerService{Peers: local.peers}}).Register)
+	request := func(method, path, body string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec
+	}
+	if rec := request(http.MethodGet, "/api/v1/decision-peers", ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "h_saved") {
+		t.Fatalf("list: %d %s", rec.Code, rec.Body)
+	}
+	for path, body := range map[string]string{
+		"/api/v1/decision-peers":      `{"url":"http://saved.invalid","credential":"synthetic"}`,
+		"/api/v1/decision-peers/sync": `{"hostId":"h_saved"}`,
+	} {
+		if rec := request(http.MethodPost, path, body); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "LOCAL_ONLY") {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	if rec := request(http.MethodDelete, "/api/v1/decision-peers/h_saved", ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("unlink saved: %d %s", rec.Code, rec.Body)
+	}
+	if rec := request(http.MethodDelete, "/api/v1/decision-peers/h_saved", ""); rec.Code != http.StatusNotFound {
+		t.Fatalf("unlink missing: %d %s", rec.Code, rec.Body)
+	}
+	remaining, err := decisionsync.LoadPeerSecrets(decisionsync.PeerSecretsPath(dir))
+	if err != nil || len(remaining.List()) != 0 {
+		t.Fatalf("unlinked token persisted: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt := startDecisionSync(ctx, t.TempDir(), false, store, service, "h_test", nil, log)
+	if rt == nil || rt.server == nil || rt.scheduler == nil {
+		t.Fatal("normal startup did not start decision sync")
+	}
+	t.Cleanup(func() { cancel(); <-rt.done })
+	select {
+	case <-rt.done:
+		t.Fatal("normal decision sync stopped before shutdown")
+	default:
+	}
+	cancel()
+	select {
+	case <-rt.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("decision sync did not stop")
+	}
 }
 
 func (s *fakeDecisionSessionSender) DeliverDecisionAnswer(_ context.Context, id domain.SessionID, message, deliveryID string, at time.Time) error {

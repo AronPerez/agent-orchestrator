@@ -785,6 +785,7 @@ func (c *conversation) ActivateLiveReconnect(ctx context.Context, providerTurnID
 		c.emit(ports.ChatEvent{
 			Kind: ports.ChatEventTurnCompleted, ProviderTurnID: providerTurnID,
 			TurnState: domain.TurnStateFailed, Err: errTurnNotOnHost,
+			FirstPromptNotReceived: c.liveState.AwaitsFirstPrompt,
 		})
 		c.emit(ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerReady})
 		durableBusy = false

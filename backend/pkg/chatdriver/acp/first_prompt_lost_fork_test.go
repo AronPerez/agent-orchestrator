@@ -15,6 +15,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 const standingText = "Always answer in English."
@@ -75,8 +76,11 @@ func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
 	for name, tc := range map[string]struct {
 		arrived  int // messages the agent answers before one is lost
 		restarts int // more restarts after the lost one
+		reopen   bool
 		want     []bool
 	}{
+		"first message lost, then the chat reopened":       {reopen: true, want: []bool{true, false}},
+		"later message lost, then the chat reopened":       {arrived: 1, reopen: true, want: []bool{true, false, false}},
 		"the first message was lost":                       {want: []bool{true, false}},
 		"the first message was lost, then more restarts":   {restarts: 2, want: []bool{true, false}},
 		"a later message was lost":                         {arrived: 1, want: []bool{true, false, false}},
@@ -105,6 +109,16 @@ func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
 				turns := chat.turns()
 				return turns[len(turns)-1].State == domain.TurnStateFailed
 			})
+			if tc.reopen {
+				chat.stop()
+				if err := persistenthost.Shutdown(t.Context(), chat.folder, string(chat.session)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(filepath.Join(chat.agent, "outbox")); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				chat.start()
+			}
 			for range tc.restarts {
 				chat.stop()
 				chat.start()
@@ -115,5 +129,21 @@ func TestStandingInstructionsComeWithTheFirstMessageThatArrives(t *testing.T) {
 				t.Fatalf("the messages brought the instructions: %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestFirstPromptLossStaysOutOfChatEventJSON(t *testing.T) {
+	event := ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, TurnState: domain.TurnStateFailed}
+	before, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event.FirstPromptNotReceived = true
+	after, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) || bytes.Contains(after, []byte("FirstPromptNotReceived")) {
+		t.Fatal("first prompt delivery state leaked into the event")
 	}
 }

@@ -852,6 +852,13 @@ UPDATE conversation_turns
 SET model = ?, reasoning_effort = ?
 WHERE id = ? AND conversation_id = ?;
 
+-- name: RecordFirstPromptLoss :exec
+INSERT INTO first_prompt_losses (turn_id)
+SELECT id FROM conversation_turns
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND state = 'failed' AND provider_delivery_state <> 'accepted'
+ON CONFLICT(turn_id) DO NOTHING;
+
 -- name: SettleConversationTurn :exec
 UPDATE conversation_turns
 SET state = sqlc.arg(state), error_message = sqlc.arg(error_message), failure_code = sqlc.arg(failure_code),
@@ -1565,6 +1572,9 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.promoted_to_turn_id IS NULL
   AND conversation_turns.rolled_back_at IS NULL
   AND conversation_turns.provider_turn_id != ''
+  AND NOT (conversation_turns.state = 'failed'
+      AND conversation_turns.provider_delivery_state <> 'accepted'
+      AND EXISTS (SELECT 1 FROM first_prompt_losses WHERE turn_id = conversation_turns.id))
   AND (path.max_sequence IS NULL OR EXISTS (
       SELECT 1 FROM conversation_messages AS lineage_message
       WHERE lineage_message.turn_id = conversation_turns.id
@@ -2906,6 +2916,36 @@ WHERE id IN (
           SELECT 1 FROM session_version_moves move WHERE move.session_id = owner.id
       )
 );
+-- name: SelectProviderEventWindowEnd :one
+SELECT id FROM (
+    SELECT id, received_at FROM conversation_provider_events
+    WHERE id > sqlc.arg(after_id)
+    ORDER BY id
+    LIMIT sqlc.arg(window_rows)
+)
+WHERE received_at < sqlc.arg(before)
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: DeleteSettledProviderEvents :execrows
+DELETE FROM conversation_provider_events
+WHERE conversation_provider_events.id > sqlc.arg(after_id)
+  AND conversation_provider_events.id <= sqlc.arg(through_id)
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.provider_event_id = ''
+  AND conversation_provider_events.received_at < sqlc.arg(before);
+
+-- name: ClearSettledProviderEventPayloads :execrows
+UPDATE conversation_provider_events SET payload_json = '{}'
+WHERE conversation_provider_events.id > sqlc.arg(after_id)
+  AND conversation_provider_events.id <= sqlc.arg(through_id)
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.payload_json <> '{}'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.received_at < sqlc.arg(before);
 
 -- A retry re-dispatches a failed turn's durable prompt as a NEW turn. Content is
 -- loaded from AO's own rows, never from the caller, so the daemon owns what gets
@@ -3197,12 +3237,14 @@ WHERE t.conversation_id = sqlc.arg(conversation_id)
   AND t.branch_id = c.active_branch_id
   AND t.state = 'completed' AND t.rolled_back_at IS NULL
   AND t.provider_turn_id <> ''
-  AND EXISTS (
-    SELECT 1 FROM conversation_provider_events e
-    JOIN conversation_branches b ON b.id = c.active_branch_id
-    WHERE e.conversation_id = c.id AND e.branch_id = c.active_branch_id
+  AND t.provider_turn_id IN (
+    SELECT json_extract(e.payload_json, '$.providerTurnId')
+    FROM conversations owner
+    JOIN conversation_branches b ON b.id = owner.active_branch_id
+    JOIN conversation_provider_events e ON e.branch_id = b.id AND e.conversation_id = owner.id
+    WHERE owner.id = sqlc.arg(conversation_id)
       AND e.method = 'turn.completed'
-      AND json_extract(e.payload_json, '$.providerTurnId') = t.provider_turn_id
+      AND (sqlc.arg(provider_turn_id) = '' OR json_extract(e.payload_json, '$.providerTurnId') = sqlc.arg(provider_turn_id))
       AND json_extract(e.payload_json, '$.turnState') = 'completed'
       AND json_extract(e.payload_json, '$.error') IS NULL
       AND COALESCE(json_extract(e.payload_json, '$.providerConversationId'), '') IN ('', b.provider_conversation_id)

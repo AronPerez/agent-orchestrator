@@ -20,6 +20,8 @@ The machine you link **to** needs remote access turned on (**Settings → Connec
 
 Link every machine to your always-on machine and they all converge: a machine passes on decisions it received from others.
 
+With **Local only** on, decision exchange does not start and new links and sync requests are refused. You can still list and remove saved links. Removing a link clears its token here and revokes credentials issued here; it asks the peer to revoke its token only at a loopback or Tailscale address, without an environment proxy. Other links and decisions stay saved; syncing resumes after you turn Local only off and restart Orchestrator.
+
 ## Link a machine
 
 From the desktop, a later version adds a **Sync decisions** switch for each machine saved in **Settings → Remote hosts**.

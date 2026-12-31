@@ -99,7 +99,7 @@ var toolOutputs = map[string]map[string]any{
 	"automation_update":   object(map[string]any{"automation": anyOut}),
 	"decision_search":     object(map[string]any{"calls": listOf(decisionOut)}),
 	"decision_raise":      decisionOut,
-	"report":              object(map[string]any{"id": textOut}),
+	"report":              object(map[string]any{"id": textOut, "reminder": textOut}),
 	"connector_list": object(map[string]any{
 		"connectors": listOf(object(map[string]any{
 			"key": textOut, "name": textOut, "transport": textOut, "status": textOut, "enabled": boolOut, "projectId": textOut, "inThisSession": boolOut,

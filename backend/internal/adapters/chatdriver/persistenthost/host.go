@@ -891,6 +891,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	if cfg.Protocol == protocolCodexPool || cfg.Protocol == protocolClaudePool {
 		h.pool = newProviderPool(h, filepath.Dir(cfg.DataDir), d)
+		h.pool.log = child.Stderr
 		defer h.pool.close()
 	}
 	h.cond = sync.NewCond(&h.mu)

@@ -661,6 +661,31 @@ func (q *Queries) CarryOpenReviewTurns(ctx context.Context, arg CarryOpenReviewT
 	return err
 }
 
+const clearSettledProviderEventPayloads = `-- name: ClearSettledProviderEventPayloads :execrows
+UPDATE conversation_provider_events SET payload_json = '{}'
+WHERE conversation_provider_events.id > ?1
+  AND conversation_provider_events.id <= ?2
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.payload_json <> '{}'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.received_at < ?3
+`
+
+type ClearSettledProviderEventPayloadsParams struct {
+	AfterID   int64
+	ThroughID int64
+	Before    time.Time
+}
+
+func (q *Queries) ClearSettledProviderEventPayloads(ctx context.Context, arg ClearSettledProviderEventPayloadsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearSettledProviderEventPayloads, arg.AfterID, arg.ThroughID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const completeQueuedConversationBatchMember = `-- name: CompleteQueuedConversationBatchMember :execrows
 UPDATE conversation_turns
 SET state = 'completed',
@@ -793,6 +818,31 @@ func (q *Queries) ConversationActivityExistsForProviderItem(ctx context.Context,
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const deleteSettledProviderEvents = `-- name: DeleteSettledProviderEvents :execrows
+DELETE FROM conversation_provider_events
+WHERE conversation_provider_events.id > ?1
+  AND conversation_provider_events.id <= ?2
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.provider_event_id = ''
+  AND conversation_provider_events.received_at < ?3
+`
+
+type DeleteSettledProviderEventsParams struct {
+	AfterID   int64
+	ThroughID int64
+	Before    time.Time
+}
+
+func (q *Queries) DeleteSettledProviderEvents(ctx context.Context, arg DeleteSettledProviderEventsParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSettledProviderEvents, arg.AfterID, arg.ThroughID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const detachSessionConversation = `-- name: DetachSessionConversation :exec
@@ -1414,6 +1464,9 @@ WHERE conversation_turns.conversation_id = ?1
   AND conversation_turns.promoted_to_turn_id IS NULL
   AND conversation_turns.rolled_back_at IS NULL
   AND conversation_turns.provider_turn_id != ''
+  AND NOT (conversation_turns.state = 'failed'
+      AND conversation_turns.provider_delivery_state <> 'accepted'
+      AND EXISTS (SELECT 1 FROM first_prompt_losses WHERE turn_id = conversation_turns.id))
   AND (path.max_sequence IS NULL OR EXISTS (
       SELECT 1 FROM conversation_messages AS lineage_message
       WHERE lineage_message.turn_id = conversation_turns.id
@@ -4009,6 +4062,24 @@ type RecomputeConversationCompactedAtParams struct {
 // provider history after rollback, not the latest one AO ever observed.
 func (q *Queries) RecomputeConversationCompactedAt(ctx context.Context, arg RecomputeConversationCompactedAtParams) error {
 	_, err := q.db.ExecContext(ctx, recomputeConversationCompactedAt, arg.UpdatedAt, arg.TargetConversationID)
+	return err
+}
+
+const recordFirstPromptLoss = `-- name: RecordFirstPromptLoss :exec
+INSERT INTO first_prompt_losses (turn_id)
+SELECT id FROM conversation_turns
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND state = 'failed' AND provider_delivery_state <> 'accepted'
+ON CONFLICT(turn_id) DO NOTHING
+`
+
+type RecordFirstPromptLossParams struct {
+	ConversationID string
+	ProviderTurnID string
+}
+
+func (q *Queries) RecordFirstPromptLoss(ctx context.Context, arg RecordFirstPromptLossParams) error {
+	_, err := q.db.ExecContext(ctx, recordFirstPromptLoss, arg.ConversationID, arg.ProviderTurnID)
 	return err
 }
 
@@ -7392,6 +7463,31 @@ func (q *Queries) SelectPromotedTurnSteer(ctx context.Context, arg SelectPromote
 	return i, err
 }
 
+const selectProviderEventWindowEnd = `-- name: SelectProviderEventWindowEnd :one
+SELECT id FROM (
+    SELECT id, received_at FROM conversation_provider_events
+    WHERE id > ?1
+    ORDER BY id
+    LIMIT ?2
+)
+WHERE received_at < ?3
+ORDER BY id DESC
+LIMIT 1
+`
+
+type SelectProviderEventWindowEndParams struct {
+	AfterID    int64
+	WindowRows int64
+	Before     time.Time
+}
+
+func (q *Queries) SelectProviderEventWindowEnd(ctx context.Context, arg SelectProviderEventWindowEndParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, selectProviderEventWindowEnd, arg.AfterID, arg.WindowRows, arg.Before)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const selectProvisioningConversationsForSession = `-- name: SelectProvisioningConversationsForSession :many
 SELECT id, latest_sequence FROM conversations
 WHERE current_session_id = ? AND scope = 'session' AND id <> ?
@@ -8209,12 +8305,14 @@ WHERE t.conversation_id = ?1
   AND t.branch_id = c.active_branch_id
   AND t.state = 'completed' AND t.rolled_back_at IS NULL
   AND t.provider_turn_id <> ''
-  AND EXISTS (
-    SELECT 1 FROM conversation_provider_events e
-    JOIN conversation_branches b ON b.id = c.active_branch_id
-    WHERE e.conversation_id = c.id AND e.branch_id = c.active_branch_id
+  AND t.provider_turn_id IN (
+    SELECT json_extract(e.payload_json, '$.providerTurnId')
+    FROM conversations owner
+    JOIN conversation_branches b ON b.id = owner.active_branch_id
+    JOIN conversation_provider_events e ON e.branch_id = b.id AND e.conversation_id = owner.id
+    WHERE owner.id = ?1
       AND e.method = 'turn.completed'
-      AND json_extract(e.payload_json, '$.providerTurnId') = t.provider_turn_id
+      AND (?3 = '' OR json_extract(e.payload_json, '$.providerTurnId') = ?3)
       AND json_extract(e.payload_json, '$.turnState') = 'completed'
       AND json_extract(e.payload_json, '$.error') IS NULL
       AND COALESCE(json_extract(e.payload_json, '$.providerConversationId'), '') IN ('', b.provider_conversation_id)
