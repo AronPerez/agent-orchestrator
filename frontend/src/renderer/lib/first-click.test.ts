@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { dropRestOfDoubleClick } from "./first-click";
 
-const at = { button: 0, clientX: 100, clientY: 100 };
+const at = { button: 0, clientX: 100, clientY: 100, get timeStamp() { return Date.now(); } };
 let heard: string[];
 let target: HTMLButtonElement;
 
@@ -54,6 +54,18 @@ it("drops the second press of a double-click and leaves the caret where it is", 
 	expect(heard).toEqual([]);
 });
 
+it("uses the time of the second press even when dispatch is delayed", () => {
+	dropRestOfDoubleClick({ ...at, detail: 1 }, gone);
+	vi.advanceTimersByTime(180);
+	const down = new MouseEvent("pointerdown", { ...at, bubbles: true });
+	vi.advanceTimersByTime(450);
+	target.dispatchEvent(down);
+	send("mousedown", { detail: 2 });
+	send("pointerup", {});
+	send("mouseup", { detail: 2 });
+	expect(heard).toEqual([]);
+});
+
 it("drops the click of a slower double-click, as a system may be set to", () => {
 	dropRestOfDoubleClick({ ...at, detail: 1 }, gone);
 	vi.advanceTimersByTime(900);
@@ -89,7 +101,10 @@ it("still drops the second press when the hand trembles or drags it", () => {
 	send("pointermove", { clientX: 103 });
 	send("pointerdown", { detail: 0 });
 	send("mousedown", { detail: 2 });
+	vi.advanceTimersByTime(1150);
 	send("pointermove", { clientX: 160, buttons: 1 });
+	send("pointerup", { clientX: 160 });
+	send("mouseup", { clientX: 160, detail: 2 });
 	send("click", { clientX: 160, detail: 2 });
 	expect(heard).toEqual([]);
 });
@@ -128,6 +143,11 @@ it.each([
 		send("pointerdown", { detail: 0 });
 		send("mousedown", { detail: 2 });
 		window.dispatchEvent(new Event("blur"));
+	}],
+	["a cancelled second press", () => {
+		send("pointerdown", {});
+		send("mousedown", { detail: 2 });
+		send("pointercancel", {});
 	}],
 	["a dropped press", () => press(2)],
 ])("leaves no listener and no frame block behind after %s", (_, happen) => {
