@@ -131,10 +131,14 @@ const interruptedFor = 24 * time.Hour
 // sweep gives up on: one over interruptedFor old, or one tried for
 // resumeAfterQuitFor since the later of its writing and this launch. A marker
 // keeps the quit's time, so relaunching again and again does not keep it alive.
-func (m *Manager) markerExpired(written time.Time) bool {
+// The hour does not count while only a computer restart can bring it back.
+func (m *Manager) markerExpired(id domain.SessionID, written time.Time) bool {
 	now := m.clock()
 	if now.Sub(written) > interruptedFor {
 		return true
+	}
+	if m.needsComputerRestart(id) {
+		return false
 	}
 	since := written
 	if at := m.launchedAt.Load(); at != 0 && time.Unix(0, at).After(since) {
@@ -242,7 +246,7 @@ func (m *Manager) ResumeAfterQuit(ctx context.Context) error {
 		if entry.IsDir() || m.resumeAfterQuitPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime()) {
 			m.logResume("skipped: session not resumed within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearResumeAfterQuit(id)
 			continue
@@ -270,6 +274,9 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 	}
 	switch rec.Activity.State {
 	case domain.ActivityExited:
+		if m.needsComputerRestart(id) {
+			return nil
+		}
 		// A move to AO Cloud that is still pending is a person's to finish or
 		// roll back; resuming here would end it.
 		if rec.MoveStarted != "" {
@@ -378,7 +385,7 @@ func (m *Manager) startOrchestratorsAfterRestart(ctx context.Context) error {
 		if entry.IsDir() || m.startAfterRestartPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime()) {
 			m.logResume("skipped: orchestrator not started within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearStartAfterRestart(id)
 			continue
@@ -422,6 +429,9 @@ func (m *Manager) startOrchestratorAfterRestart(ctx context.Context, id domain.S
 		m.logResume("skipped: orchestrator asleep; a message wakes it", "sessionID", id)
 		m.clearStartAfterRestart(id)
 		return nil
+	case m.needsComputerRestart(id):
+		// Noted again, as at each start while it still read as running.
+		return m.noteStartAfterRestart(id)
 	}
 	if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
 		if restartHistoryMismatch(ctx, err) {
