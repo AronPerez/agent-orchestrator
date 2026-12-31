@@ -1,6 +1,8 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
+import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
 
 test("resizing a focused goal keeps Escape in Fleet details @T0", async ({ page }) => {
 	await page.setViewportSize({ width: 1280, height: 900 });
@@ -549,7 +551,7 @@ test("details over a narrow map hold the keyboard until they close or the map is
 	await page.keyboard.press("Space");
 	await expect(panel).toHaveCSS("position", "absolute");
 	await expect(title).toBeFocused();
-	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+	await expect(panel.getByText("Reports to Checkout release", { exact: true })).toBeVisible();
 	await page.keyboard.press("ArrowLeft");
 	await expect(title).toBeFocused();
 	for (const key of ["Tab", "Shift+Tab"]) {
@@ -569,14 +571,13 @@ test("details over a narrow map hold the keyboard until they close or the map is
 	await page.keyboard.press("Space");
 	await expect(panel).toHaveCSS("position", "static");
 	await expect(worker).toBeFocused();
-	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
 	await page.setViewportSize({ width: 960, height: 720 });
 	await expect(title).toBeFocused();
 	await page.setViewportSize({ width: 1280, height: 720 });
 	await expect(panel).toHaveCSS("position", "static");
 	await expect(title).toBeFocused();
-	// The stylesheet uncovers the map a moment before the map takes focus again; this line leaves with the latter.
-	await expect(panel.getByText(/^Spawned by/)).toHaveCount(0);
+	// The stylesheet uncovers the map a moment before the map takes focus again.
+	await expect(page.locator("[inert]").filter({ has: tree })).toHaveCount(0);
 	await worker.focus();
 	await page.keyboard.press("ArrowLeft");
 	await expect(tree.locator('[role="treeitem"][title="Covered worker 2"]')).toBeFocused();
@@ -878,6 +879,89 @@ for (const { name, platform, userAgent, rightHandWorker } of [
 		expect(shed.lines.length).toBeGreaterThan(1);
 		expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
 		expect(shed).toMatchObject({ cut: true, past: 0 });
+	});
+
+	test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
+		const asked: unknown[] = [];
+		await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
+			asked.push(route.request().postDataJSON());
+			return route.fulfill({ json: { allowed: true } });
+		});
+		await storeManagers(page);
+		const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo, { install });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const picker = page.getByRole("dialog", { name: "Change manager" });
+		const field = picker.getByRole("combobox", { name: "Search fleet" });
+		const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
+		const release = async () => {
+			const all = await titles();
+			return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
+		};
+		const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+		const inView = async (title: string) => {
+			const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
+			return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
+		};
+		await expect(card("Confirm tax rounding")).toBeVisible();
+		await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
+
+		// One session, by pointer.
+		for (const value of [700, 1280]) {
+			await width(value);
+			await card("Confirm tax rounding").click({ button: "right" });
+			await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
+			await picture(`change-manager-menu-${value}`);
+			await menu.getByRole("menuitem", { name: "Change manager" }).click();
+			await expect(field).toBeFocused();
+			await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
+			await picture(`change-manager-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(picker).toHaveCount(0);
+			await expect(card("Confirm tax rounding")).toBeFocused();
+		}
+		await page.keyboard.press("Shift+F10");
+		await page.keyboard.press("Enter");
+		await expect(field).toBeFocused();
+		await page.keyboard.type("search team");
+		await page.keyboard.press("Enter");
+		await expect(picker).toHaveCount(0);
+		await expect(page.getByText("Moved to Search team")).toBeVisible();
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
+		await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+		await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-moved-1280");
+		await width(700);
+		await picture("change-manager-moved-700");
+		await width(1280);
+		await page.getByRole("button", { name: "Undo" }).click();
+		await expect.poll(release).toEqual(before);
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+
+		// A whole team, from its details.
+		await card("Checkout release").click();
+		const button = panel.getByRole("button", { name: "Change manager" });
+		for (const value of [700, 1280]) {
+			await width(value);
+			await button.click();
+			await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
+			await picture(`change-manager-team-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(button).toBeFocused();
+		}
+		await button.click();
+		await picker.getByRole("option", { name: /^Mobile team/ }).click();
+		await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+		await expect(card("Checkout release")).toBeFocused();
+		expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
+		await expect.poll(() => inView("Checkout release")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-team-moved-1280");
+		await width(700);
+		await picture("change-manager-team-moved-700");
 	});
 });
 
@@ -1778,4 +1862,426 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 			await expect(waitingWorker(page)).toBeVisible();
 		});
 	}
+});
+
+/** One project with five teams side by side, one of them under a closed manager. */
+async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team", install = installFakeAgent } = {}) {
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
+	await install(page, { projectId: "store", projectName: "Storefront" });
+	await page.addInitScript((accounts) => {
+		const started = (day: number) => ({ createdAt: `2026-12-${day}T09:00:00Z`, updatedAt: `2026-12-${day}T09:00:00Z` });
+		const session = (id: string, title: string, parentSessionId: string | undefined, more: Record<string, unknown> = {}) => ({
+			id, title, parentSessionId, workspaceId: "store", workspaceName: "Storefront", provider: "codex", kind: "worker", mode: "chat", status: "working", prs: [], ...started(24), ...more,
+		});
+		const team = (id: string, title: string, workers: readonly string[], more: Record<string, unknown> = {}) => [
+			session(id, title, "store-26", more),
+			...workers.map((worker, index) => session(`${id}-${index}`, worker, id)),
+		];
+		const closed = { status: "terminated", isTerminated: true };
+		const sessions: Record<string, unknown>[] = [
+			session("store-5", "store-5", undefined, { kind: "orchestrator", ...started(20), ...closed }),
+			session("store-26", "store-26", undefined, { kind: "orchestrator" }),
+			...team("release", "Checkout release", ["Confirm tax rounding", "Check payment retries"], { parentSessionId: "store-5" }),
+			...team("receipts", "Receipts team", ["Update receipt copy", "Rebuild invoice PDF"], closed),
+			...team("search", "Search team", ["Rank exact matches", "Index new products"]),
+			...team("accounts", accounts, ["Shorten the sign-up form", "Merge duplicate accounts"]),
+			...team("mobile", "Mobile team", ["Fix the cart badge", "Load pictures sooner"]),
+		];
+		const controller = window.__aoFakeAgent!;
+		const { snapshot } = controller;
+		controller.snapshot = () => snapshot().map((project) => ({ ...(project as object), sessions: structuredClone(sessions) }));
+		Object.assign(window, { giveManager: (id: string, managerSessionId: string | null, tell: boolean) => {
+			const item = sessions.find((each) => each.id === id)!;
+			const previous = item.managerSessionId ?? null;
+			Object.assign(item, { managerSessionId: managerSessionId ?? undefined });
+			if (tell) controller.emitCdc("session_updated", { sessionId: id });
+			return previous;
+		}, changeSession: (id: string, change: Record<string, unknown>) => {
+			const item = sessions.find((each) => each.id === id);
+			if (item) Object.assign(item, change);
+			else sessions.push(session(id, id, undefined, change));
+			controller.emitCdc(item ? "session_updated" : "session_created", { sessionId: id });
+		} });
+	}, accounts);
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = (title: string) => tree.locator(`[role="treeitem"][title="${title}"]`);
+	const panel = page.getByRole("complementary", { name: "Session details" });
+	const picture = async (name: string) => {
+		// At the window's edge, so that no card is drawn as pointed at.
+		await page.mouse.move(2, 798);
+		for (const colorScheme of ["light", "dark"] as const) {
+			await page.emulateMedia({ reducedMotion: "reduce", colorScheme });
+			await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
+			await page.screenshot({ path: testInfo.outputPath(`${name}-${colorScheme}.png`) });
+		}
+	};
+
+	const titles = () => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => element.getAttribute("title")));
+	const overlaps = () => tree.getByRole("treeitem").evaluateAll((cards) => {
+		const boxes = cards.map((element) => element.getBoundingClientRect());
+		return boxes.some((a, index) => boxes.slice(index + 1).some((b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom));
+	});
+	return { tree, card, panel, picture, titles, overlaps };
+}
+
+/** Changes a manager as the service stores it; the page hears of it when told to. */
+const giveManager = (page: Page, id: string, manager: string | null, tell: boolean) => page.evaluate(([id, manager, tell]) =>
+	(window as unknown as { giveManager: (id: string, manager: string | null, tell: boolean) => string | null }).giveManager(id, manager, tell), [id, manager, tell] as const);
+
+/** The service's answer to Change manager. */
+const storeManagers = (page: Page) => page.route("http://127.0.0.1:8080/api/v1/sessions/*/manager", async (route) => {
+	const { managerSessionId } = route.request().postDataJSON() as { managerSessionId: string | null };
+	const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+	await route.fulfill({ json: { managerSessionId, previousManagerSessionId: await giveManager(page, id, managerSessionId, false) } });
+});
+
+/** Changes a session as the service stores it, or starts it, and tells the page. */
+const changeSession = (page: Page, id: string, change: Record<string, unknown>) => page.evaluate(([id, change]) =>
+	(window as unknown as { changeSession: (id: string, change: Record<string, unknown>) => void }).changeSession(id, change), [id, change] as const);
+
+/** A service that starts a task for a manager, as long as that manager is open. */
+async function startsForManagers(page: Page, isClosed: (id: string) => boolean) {
+	const early: (string | undefined)[] = [];
+	const starts: Record<string, unknown>[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/**", async (route) => {
+		const { pathname } = new URL(route.request().url());
+		const path = pathname.replace("/api/v1", "");
+		const body = () => route.request().postDataJSON() as Record<string, unknown>;
+		if (path === "/coordination/capabilities") return route.fulfill({ json: { capabilities: ["spawn-manager"] } });
+		if (path === "/access/check") return route.fulfill({ json: { allowed: true } });
+		if (path === "/settings") return route.fulfill({ json: { defaultSessionMode: "chat", chatHarnesses: ["codex"] } });
+		if (path === "/agents/chat/permission-modes") return route.fulfill({ json: { agents: [{ agent: "codex", modes: ["default", "accept-edits", "auto", "bypass-permissions"] }] } });
+		if (path.startsWith("/agents/readiness")) return route.fulfill({ json: { agents: [agentReadiness("codex", "Codex")] } });
+		if (path === "/agents/codex/models") return route.fulfill({ json: { agent: "codex", selectionMode: "catalog", models: [{ id: "default", label: "Default", isDefault: true }], allowCustom: false } });
+		if (path === "/projects/store") return route.fulfill({ json: { status: "ok", project: { id: "store", agent: "codex", config: { worker: { agent: "codex" } } } } });
+		if (path === "/projects/store/tasks/prepare") return route.fulfill({ json: { taskPreparation: "prepared-1" } });
+		if (path === "/sessions/prepared-1/attachments") return route.fulfill({ json: { paths: [".ao/attachments/totals.txt"] } });
+		if (/^\/sessions\/[^/]+\/workspace\/paths$/.test(path)) return route.fulfill({ json: { paths: [], truncated: false } });
+		if (path.endsWith("/agent") && route.request().method() === "PUT") {
+			early.push(body().managerSessionId as string | undefined);
+			return route.fulfill({ status: 204 });
+		}
+		if (path === "/orchestrators/delegate") {
+			const start = body();
+			starts.push(start);
+			const manager = start.managerSessionId as string | undefined;
+			if (manager && isClosed(manager)) return route.fulfill({ status: 409, json: { error: "conflict", code: "MANAGER_CLOSED", message: `Session ${manager} is closed. Name an open manager.` } });
+			const workerId = `started-${starts.length}`;
+			await changeSession(page, workerId, { title: String(start.brief).split("\n")[0], managerSessionId: manager });
+			return route.fulfill({ status: 202, json: { ok: true, workerId } });
+		}
+		if (path.endsWith("/conversation")) {
+			const at = "2026-12-24T09:00:00Z";
+			return route.fulfill({ json: {
+				conversationId: "started", sessionId: path.split("/")[2], harness: "codex", mode: "chat", controller: "ready", latestSequence: 1, oldestSequence: 1, hasMoreBefore: false,
+				turns: [{ id: "t1", state: "completed", requestedAt: at, startedAt: at, completedAt: "2026-12-24T09:00:04Z" }],
+				messages: [{ kind: "message", id: "m1", turnId: "t1", sequence: 1, revision: 0, role: "user", origin: "human", text: String(starts.at(-1)?.brief), streaming: false, createdAt: at }],
+				activities: [], settings: {},
+			} });
+		}
+		return route.fulfill({ json: { status: "ok" } });
+	});
+	return { early, starts };
+}
+
+test("New task for this manager starts a worker in that team, and says so when the manager has closed @T0", async ({ page }, testInfo) => {
+	const closed = new Set<string>();
+	const { early, starts } = await startsForManagers(page, (id) => closed.has(id));
+	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const entry = menu.getByRole("menuitem", { name: "New task for this manager" });
+	const chip = page.getByRole("button", { name: /^Manager: .*\. Clear manager$/ });
+	const task = page.getByRole("combobox", { name: "Message the agent" });
+	const sendButton = page.getByRole("button", { name: "Send message", exact: true });
+	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+	const pictures = async (name: string) => {
+		for (const value of [700, 1280]) {
+			await width(value);
+			await picture(`${name}-${value}`);
+		}
+	};
+
+	for (const value of [700, 1280]) {
+		await width(value);
+		await card("Checkout release").click({ button: "right" });
+		await expect(entry).toBeVisible();
+		await picture(`start-for-manager-menu-${value}`);
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+	}
+	for (const title of ["Confirm tax rounding", "store-26"]) {
+		await card(title).click({ button: "right" });
+		await expect(menu).toBeVisible();
+		await expect(entry).toHaveCount(0);
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+	}
+
+	// By keyboard, for a manager that closes while New task is open.
+	await card("Checkout release").focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(entry).toBeVisible();
+	await page.keyboard.press("ArrowDown");
+	// The menu moves the keyboard a moment after the key.
+	await expect(entry).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(chip).toHaveAccessibleName("Manager: Checkout release. Clear manager");
+	await expect.poll(() => early).toEqual(["release"]);
+	await pictures("start-for-manager-chip");
+	await page.getByRole("button", { name: "Goal", exact: true }).click();
+	await page.getByRole("textbox", { name: "Goal" }).fill("Totals match the receipt");
+	await page.getByRole("combobox", { name: "Time limit" }).click();
+	await page.getByRole("option", { name: "2 hours" }).click();
+	await page.locator('input[type="file"]').first().setInputFiles({ name: "totals.txt", mimeType: "text/plain", buffer: Buffer.from("12.50") });
+	await task.fill("Round the cart total");
+	closed.add("release");
+	await changeSession(page, "release", { status: "terminated", isTerminated: true });
+	await expect(chip).toBeVisible();
+	await sendButton.click();
+	await expect(page.getByText("Checkout release is closed. Clear the manager to start this task without one.")).toHaveCount(1);
+	await expect(page.getByText("Name an open manager")).toHaveCount(0);
+	await expect(chip).toBeEnabled();
+	await expect(task).toContainText("Round the cart total");
+	await expect(page.getByRole("textbox", { name: "Goal" })).toHaveValue("Totals match the receipt");
+	await expect(page.getByText("totals.txt", { exact: true }).first()).toBeVisible();
+	await pictures("start-for-manager-refused");
+
+	// Without a manager it starts, on the same prepared workspace.
+	await chip.click();
+	await expect(chip).toHaveCount(0);
+	await expect(task).toContainText("Round the cart total");
+	await expect.poll(() => early.at(-1)).toBeUndefined();
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page).toHaveURL(/started-2/);
+	expect(starts).toHaveLength(2);
+	expect(starts[0]).toMatchObject({ managerSessionId: "release", taskPreparation: "prepared-1", goal: "Totals match the receipt", timeboxSeconds: 7200 });
+	expect(starts[1]).toMatchObject({ taskPreparation: "prepared-1", goal: "Totals match the receipt", timeboxSeconds: 7200 });
+	expect(starts[1]).not.toHaveProperty("managerSessionId");
+	expect(starts[0]!.brief).toContain("Round the cart total");
+	expect(starts[0]!.brief).toContain(".ao/attachments/totals.txt");
+	expect(starts[1]!.brief).toBe(starts[0]!.brief);
+
+	// For an open manager, and back to Fleet from the sidebar.
+	const fleet = page.getByRole("button", { name: "Session fleet", exact: true });
+	await fleet.click();
+	await card("Search team").click({ button: "right" });
+	await entry.click();
+	await task.fill("Rank new products first");
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page).toHaveURL(/started-3/);
+	expect(starts[2]).toMatchObject({ managerSessionId: "search" });
+	await fleet.click();
+	await expect(card("Rank new products first")).toHaveCount(1);
+	const all = await titles();
+	expect(all.slice(all.indexOf("Search team"), all.indexOf("Search team") + 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Rank new products first"]);
+	await card("Rank new products first").click();
+	await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+	await expect(tree).toBeVisible();
+	expect(await overlaps()).toBe(false);
+	await pictures("start-for-manager-back");
+});
+
+for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager name with quotes breaks no line in New task${folder ? ", beside a sidebar folder" : ""} @T0`, async ({ page }, testInfo) => {
+	const name = 'The "print & <export>" team that also looks after invoices, receipts and refunds';
+	expect(name).toHaveLength(80);
+	const { starts } = await startsForManagers(page, () => true);
+	if (folder) await showNewSidebar(page);
+	const { picture } = await openTeams(page, testInfo);
+	await changeSession(page, "search", { title: name });
+	await expect(page.locator(`[role="treeitem"][title='${name}']`)).toHaveCount(1);
+	await page.locator(`[role="treeitem"][title='${name}']`).click({ button: "right" });
+	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
+	const chip = page.getByRole("button", { name: `Manager: ${name}. Clear manager`, exact: true });
+	const task = page.getByRole("combobox", { name: "Message the agent" });
+	if (folder) await startInNewFolder(page, folder);
+	await task.fill("Rank new products first");
+	await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
+	await page.getByRole("button", { name: "Send message", exact: true }).click();
+	const sentence = page.getByText(`${name} is closed. Clear the manager to start this task without one.`, { exact: true });
+	await expect(sentence).toBeVisible();
+	expect(starts).toHaveLength(1);
+	const project = page.getByRole("button", { name: "Project: Storefront" });
+	const folderPicker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	await expect(folderPicker).toHaveCount(folder ? 1 : 0);
+	for (const width of [700, 1280]) {
+		await page.setViewportSize({ width, height: 800 });
+		// Measured only once the sidebar has stopped sliding.
+		const measure = async () => Promise.all([chip, sentence, folder ? folderPicker : project].map((each) => each.boundingBox()));
+		let last = await measure();
+		await expect.poll(async () => {
+			const before = JSON.stringify(last);
+			last = await measure();
+			return JSON.stringify(last) === before;
+		}, { intervals: [150] }).toBe(true);
+		const [box, line, beside] = last;
+		expect(box!.height).toBeLessThanOrEqual(24);
+		expect(Math.abs(box!.y + box!.height / 2 - (beside!.y + beside!.height / 2))).toBeLessThanOrEqual(2);
+		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
+		for (const each of [box!, line!]) expect(each.x + each.width).toBeLessThanOrEqual(width);
+		expect(await sentence.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+		// The last thing in the row under the box, which the others would push out.
+		await expect(page.getByRole("button", { name: "Phone connected" })).toBeVisible();
+		expect(await chip.evaluate((element) => {
+			const row = element.closest(".chat-composer-tray")!;
+			return row.scrollWidth - row.clientWidth;
+		})).toBe(0);
+		await picture(`start-for-manager-long-name${folder ? "-folder" : ""}-${width}`);
+	}
+});
+
+test("Fleet draws each session under its manager and says who gets a closed manager's reports @T0", async ({ page }, testInfo) => {
+	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
+	// The old orchestrator has left the map; the team it started stands under the current one.
+	await expect(card("Checkout release")).toHaveAttribute("aria-level", "4");
+	await expect(card("store-5")).toHaveCount(0);
+	// Without the ID, which does not fit; the spoken label has it.
+	const goTo = card("Receipts team").getByText("Reports go to Orchestrator", { exact: true });
+	const isWhole = () => goTo.evaluate((line) => line.scrollWidth <= line.clientWidth);
+	await expect(goTo).toBeVisible();
+	expect(await isWhole()).toBe(true);
+	await expect(card("Receipts team")).toHaveAccessibleName(/, Reports go to Orchestrator · store-26/);
+	await picture("closed-manager-map-1280");
+	await expect(tree.getByRole("treeitem")).toHaveCount(18);
+	expect(await overlaps()).toBe(false);
+
+	for (const [name, title, lines] of [
+		["old-orchestrator", "Checkout release", ["Reports to Orchestrator · store-26", "Spawned by Orchestrator · store-5 · Archived"]],
+		["closed-manager", "Update receipt copy", ["Reports to Orchestrator · store-26", "Spawned by Receipts team · Archived"]],
+	] as const) {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await card(title).click();
+		for (const line of lines) await expect(panel.getByText(line, { exact: true })).toBeVisible();
+		for (const width of [1280, 700]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(panel).toHaveCSS("position", width === 700 ? "absolute" : "static");
+			await picture(`${name}-${width}`);
+		}
+		await page.keyboard.press("Escape");
+		await expect(panel).toHaveCount(0);
+		expect(await isWhole()).toBe(true);
+		await picture(`${name}-map-700`);
+	}
+
+	// A manager changed elsewhere is drawn without a click, at the end of the new team.
+	await giveManager(page, "search-0", "mobile", true);
+	await expect.poll(async () => (await titles()).slice(-4)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
+});
+
+test("Change manager works from Team list, tells two managers with one name apart, and moves no card in My layout @T0", async ({ page }, testInfo) => {
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
+	await storeManagers(page);
+	const { tree, card, panel, picture } = await openTeams(page, testInfo, { accounts: "Search team" });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const picker = page.getByRole("dialog", { name: "Change manager" });
+	const open = async (on: Locator) => {
+		await on.click({ button: "right" });
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await expect(picker.getByRole("combobox", { name: "Search fleet" })).toBeFocused();
+	};
+	const groupAs = async (from: Locator, name: string) => {
+		await from.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: /^Group sessions/ }).click();
+		await page.getByRole("menuitemradio", { name }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	await expect(card("Confirm tax rounding")).toBeVisible();
+	const resting = (await tree.getAttribute("data-zoom"))!;
+
+	// Two managers have one name, so the list adds their IDs, and the choice goes to the right one.
+	await open(card("Confirm tax rounding"));
+	await expect(picker.getByRole("option", { name: /^Search team/ })).toHaveText([/Manager · Working · search$/, /Manager · Working · accounts$/]);
+	await picture("change-manager-same-name-1280");
+	await page.keyboard.press("Escape");
+
+	// From Team list, which stays open.
+	await groupAs(tree, "Team list");
+	const row = (title: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${title}`) });
+	await open(row("Confirm tax rounding"));
+	await picture("change-manager-in-team-list-1280");
+	await picker.getByRole("option", { name: /^Search team.*accounts$/ }).click();
+	await expect(page.getByText("Moved to Search team")).toBeVisible();
+	await expect(row("Confirm tax rounding")).toBeFocused();
+	await expect(row("Confirm tax rounding")).toHaveAttribute("aria-pressed", "true");
+	await expect(panel.getByText(/^Reports to Search team/)).toBeVisible();
+	const rows = await page.locator("button[aria-pressed]").evaluateAll((items) => items.map((item) => item.textContent ?? ""));
+	const at = (title: string) => rows.findIndex((text) => text.startsWith(title));
+	expect(at("Confirm tax rounding")).toBe(at("Merge duplicate accounts") + 1);
+	await picture("change-manager-in-team-list-moved-1280");
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expect(panel.getByText("Reports to Checkout release", { exact: true })).toBeVisible();
+
+	// In My layout the person has placed the cards: only the line goes to the new manager.
+	await groupAs(page.getByRole("region", { name: "Session fleet" }), "By manager");
+	// Escape needs the keyboard back on the map, and a card moved before the wider map has settled keeps the wrong zoom.
+	await expect(card("Confirm tax rounding")).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(tree).toHaveAttribute("data-zoom", resting);
+	await card("Check payment retries").focus();
+	await page.keyboard.press("Shift+ArrowDown");
+	const places = () => tree.getByRole("treeitem").evaluateAll((items) =>
+		Object.fromEntries(items.map((item) => [item.getAttribute("aria-label")?.split(",")[0], `${(item as HTMLElement).style.left} ${(item as HTMLElement).style.top}`])));
+	const placed = await places();
+	await open(card("Confirm tax rounding"));
+	await picker.getByRole("option", { name: /^Mobile team/ }).click();
+	await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+	await expect(panel.getByText("Reports to Mobile team", { exact: true })).toBeVisible();
+	expect(await places()).toEqual(placed);
+	await picture("change-manager-my-layout-1280");
+});
+
+for (const list of ["Team list", "By status"]) test(`after Change manager from ${list} the worker stays selected and in view, and Back returns to its new team @T0`, async ({ page }, testInfo) => {
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
+	await storeManagers(page);
+	const { tree, panel } = await openTeams(page, testInfo);
+	// Low enough that the list has to scroll.
+	await page.setViewportSize({ width: 1280, height: 420 });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const row = (title: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${title}`) });
+	const worker = row("Confirm tax rounding");
+	const choose = async (from: Locator, submenu: RegExp, choice: RegExp) => {
+		await from.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name: choice }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	const moveToMobileTeam = async () => {
+		await worker.click({ button: "right" });
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await page.getByRole("dialog", { name: "Change manager" }).getByRole("option", { name: /^Mobile team/ }).click();
+	};
+	const expectUnder = async (manager: string) => {
+		await expect(panel.getByText(`Reports to ${manager}`, { exact: true })).toBeVisible();
+		await expect(worker).toHaveAttribute("aria-pressed", "true");
+		await expect(worker).toBeFocused();
+		await expect(worker).toBeInViewport({ ratio: 1 });
+	};
+	await choose(tree, /^Group sessions/, new RegExp(`^${list}`));
+
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expectUnder("Checkout release");
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+
+	await choose(worker, /^Focus a team/, /^Mobile team/);
+	const expectOnlyMobileTeam = async () => {
+		await expect(page.getByRole("button", { name: "All teams" })).toBeVisible();
+		await expect(row("Load pictures sooner")).toHaveCount(1);
+		for (const other of ["Check payment retries", "Rank exact matches"]) await expect(row(other)).toHaveCount(0);
+	};
+	await expectOnlyMobileTeam();
+	await worker.dblclick();
+	await expect(page).toHaveURL(/sessions\/release-0/);
+	// Until it has left, Back only shows the same page again.
+	await expect(worker).toHaveCount(0);
+	await page.goBack();
+	await expectOnlyMobileTeam();
+	await expectUnder("Mobile team");
+	await page.screenshot({ path: testInfo.outputPath("back-in-the-new-team.png") });
 });

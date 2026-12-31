@@ -26,7 +26,7 @@ vi.mock("./account", () => ({ loadAccount: async () => null }));
 vi.mock("./accountHosts", () => ({ shareHostName: vi.fn(), unignoreAccountHost: vi.fn() }));
 vi.mock("./backNavigation", () => ({ backOr: fixtures.backOr }));
 vi.mock("./push", () => ({ registerForPush: vi.fn(async () => {}) }));
-vi.mock("./Spinner", () => ({ Spinner: "Spinner" }));
+vi.mock("./LoadingState", () => ({ LoadingState: "LoadingState" }));
 vi.mock("./store", () => ({ useApp: () => ({ config: null, currentHostId: null, reloadConfig: fixtures.reloadConfig }) }));
 vi.mock("./telemetry/runtime", () => ({ mobileTelemetry: () => null }));
 vi.mock("./ui", () => ({ EmptyState: "EmptyState" }));

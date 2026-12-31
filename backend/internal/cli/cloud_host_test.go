@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/pkg/messagefiles"
 )
 
 type cloudFakeEvent struct {
@@ -124,7 +126,23 @@ func (f *cloudFake) cloud(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := cloudFakeRequest{method: r.Method, path: path, key: r.Header.Get("Idempotency-Key")}
-	_ = json.NewDecoder(r.Body).Decode(&req.body)
+	if messagefiles.IsUpload(r) {
+		files, err := messagefiles.Open(r)
+		if err != nil || json.Unmarshal(files.Request, &req.body) != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if err := files.Receive(r.Context(), func(f messagefiles.File, src io.Reader) error {
+			data, err := io.ReadAll(src)
+			req.body[f.Name] = string(data)
+			return err
+		}); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	} else {
+		_ = json.NewDecoder(r.Body).Decode(&req.body)
+	}
 	f.requests = append(f.requests, req)
 	if f.extra != nil && f.extra(w, r, path, req.body) {
 		return
@@ -794,6 +812,23 @@ func TestCloudSendFromASessionIsUnchanged(t *testing.T) {
 	}
 }
 
+func TestCloudSendFiles(t *testing.T) {
+	f := newCloudFake(t)
+	f.sessions["s1"] = cloudSessionJSON("s1", "p1", "worker", nil)
+	f.reject401 = 1
+	path := filepath.Join(t.TempDir(), "notes.txt")
+	if err := os.WriteFile(path, []byte("launch"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.run(t, "send", "s1", "--attach", path, "--client-message-id", "launch-notes"); err != nil {
+		t.Fatal(err)
+	}
+	sent := f.find(http.MethodPost, "/orgs/org_team/sessions/s1/messages")
+	if len(sent) != 1 || sent[0].body["notes.txt"] != "launch" || sent[0].key != "launch-notes" {
+		t.Fatalf("sent = %+v", sent)
+	}
+}
+
 func TestCloudSendAndWait(t *testing.T) {
 	f := newCloudFake(t)
 	f.sessions["s1"] = cloudSessionJSON("s1", "p1", "worker", nil)
@@ -864,7 +899,7 @@ func TestCloudRefusesWhatItCannotRun(t *testing.T) {
 	if _, err := f.run(t, "agent", "default", "standalone", "--agent", "codex", "--model", "example"); err == nil || !strings.Contains(err.Error(), "not available on Orchestrator Cloud") {
 		t.Fatalf("agent default: %v", err)
 	}
-	if _, err := f.run(t, "spawn", "--name", "w", "--project", "p1", "--agent", "codex", "--account", "work", "--model", "example", "--effort", "high", "--skip-agent-check"); err == nil || !strings.Contains(err.Error(), "this command is not available on Orchestrator Cloud yet (POST sessions)") {
+	if _, err := f.run(t, "spawn", "--name", "w", "--project", "p1", "--agent", "codex", "--account", "work", "--model", "example", "--effort", "high", "--skip-agent-check"); err == nil || !strings.Contains(err.Error(), "--account is not available on Orchestrator Cloud") {
 		t.Fatalf("spawn: %v", err)
 	}
 	for _, r := range f.requests {
@@ -882,6 +917,68 @@ func TestCloudRefusesWhatItCannotRun(t *testing.T) {
 	}
 	if len(f.requests) != 0 {
 		t.Fatalf("refused commands reached Cloud: %+v", f.requests)
+	}
+}
+
+func TestCloudFolders(t *testing.T) {
+	f := newCloudFake(t)
+	old := false
+	f.extra = func(w http.ResponseWriter, r *http.Request, path string, _ map[string]any) bool {
+		if !strings.Contains(path, "session-folders") {
+			return false
+		}
+		switch {
+		case old:
+			w.WriteHeader(http.StatusNotFound)
+		case r.Method == http.MethodGet:
+			_, _ = io.WriteString(w, `{"folders":[{"id":"fld_0123456789ab","projectId":"p1","name":"Bugs","sessionIds":["s1"],"createdBy":"user"}]}`)
+		case strings.HasSuffix(path, "/assign"):
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			_, _ = io.WriteString(w, `{"folder":{"id":"fld_0123456789ab","name":"Bugs","sessionIds":["s1"]},"created":true}`)
+		}
+		return true
+	}
+	if out, err := f.run(t, "folder", "create", "Bugs", "s1", "--project", "p1"); err != nil || !strings.Contains(out, `created folder "Bugs"`) {
+		t.Fatalf("create: %s, %v", out, err)
+	}
+	if out, err := f.run(t, "folder", "add", "bugs", "s2", "--project", "p1"); err != nil {
+		t.Fatalf("add: %s, %v", out, err)
+	}
+	moved := f.find(http.MethodPost, "/orgs/org_team/projects/p1/session-folders/assign")
+	if len(moved) != 1 || moved[0].body["folderId"] != "fld_0123456789ab" {
+		t.Fatalf("moved = %+v", moved)
+	}
+	if out, err := f.run(t, "spawn", "--name", "Fix", "--project", "p1", "--prompt", "fix it", "--folder", "Bugs", "--permission", "auto"); err != nil {
+		t.Fatalf("spawn: %s, %v", out, err)
+	}
+	if sent := f.find(http.MethodPost, "/orgs/org_team/sessions"); len(sent) != 1 || sent[0].key == "" || sent[0].body["folder"] != "Bugs" || sent[0].body["approvalMode"] != "auto" || sent[0].body["kind"] != "worker" || sent[0].body["harness"] != "claude-code" {
+		t.Fatalf("spawned = %+v", sent)
+	}
+	if _, err := f.run(t, "spawn", "--name", "Fix", "--project", "p1", "--permission", "auto", "--mode", "tui"); ExitCode(err) != 2 {
+		t.Fatalf("a terminal worker took --permission auto: %v", err)
+	}
+
+	f.requests = nil
+	t.Setenv("AO_SESSION_ID", "shop-1")
+	if _, err := f.run(t, "folder", "rename", "Bugs", "Mine", "--project", "p1"); err == nil || !strings.Contains(err.Error(), "only the folders of its own project") {
+		t.Fatalf("an agent renamed a Cloud project's folder: %v", err)
+	}
+	if sent := f.find(http.MethodPatch, "/orgs/org_team/projects/p1/session-folders/fld_0123456789ab"); sent != nil {
+		t.Fatalf("an agent's change reached Cloud: %+v", sent)
+	}
+	t.Setenv("AO_SESSION_ID", "shop-1")
+	if _, err := f.run(t, "spawn", "--name", "Fix", "--project", "p1", "--prompt", "fix it", "--folder", "Mine"); err == nil || !strings.Contains(err.Error(), "only the folders of its own project") {
+		t.Fatalf("an agent's spawn made a Cloud project's folder: %v", err)
+	}
+	if sent := f.find(http.MethodPost, "/orgs/org_team/sessions"); sent != nil {
+		t.Fatalf("an agent's spawn into a folder reached Cloud: %+v", sent)
+	}
+	t.Setenv("AO_SESSION_ID", "")
+
+	old = true
+	if out, err := f.run(t, "folder", "list", "--project", "p1"); err != nil || !strings.Contains(out, "no folders") {
+		t.Fatalf("an older control plane: %s, %v", out, err)
 	}
 }
 

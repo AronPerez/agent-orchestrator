@@ -3,13 +3,14 @@ import { NewChatPage } from "../components/NewChatPage";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
 
-type NewChatSearch = { project?: string; host?: string; report?: boolean };
+type NewChatSearch = { project?: string; host?: string; report?: boolean; manager?: string };
 
 export function validateNewChatSearch(search: Record<string, unknown>): NewChatSearch {
 	return {
 		project: typeof search.project === "string" && search.project ? search.project : undefined,
 		host: typeof search.host === "string" && search.host ? search.host : undefined,
 		report: search.report === true ? true : undefined,
+		manager: typeof search.manager === "string" && search.manager ? search.manager : undefined,
 	};
 }
 
@@ -19,8 +20,8 @@ export const Route = createFileRoute("/_shell/new")({
 });
 
 function NewChatRoute() {
-	const { project, host, report } = Route.useSearch();
+	const { project, host, report, manager } = Route.useSearch();
 	const pageKey = useUiStore((state) => state.newChatPageKey);
 	// Keyed by host: picks made for one machine never carry over to another.
-	return <NewChatPage key={`${host ?? "local"}:${pageKey}`} projectId={project ?? STANDALONE_WORKSPACE_ID} hostId={host} report={report} />;
+	return <NewChatPage key={`${host ?? "local"}:${pageKey}`} projectId={project ?? STANDALONE_WORKSPACE_ID} hostId={host} report={report} managerId={manager} />;
 }

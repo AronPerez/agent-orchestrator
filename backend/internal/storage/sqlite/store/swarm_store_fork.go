@@ -325,6 +325,61 @@ func (s *Store) LastTurnStartedBy(ctx context.Context, conversationID string, at
 	return lastStarted(turns, at), nil
 }
 
+// SwarmNextWork is when a session first went on after that time, or zero: a turn
+// started, or it was switched to a terminal, whose work has no turn. A switch asked
+// for before that time counts from when it was done.
+func (s *Store) SwarmNextWork(ctx context.Context, id domain.SessionID, conversationID string, after time.Time) (next time.Time, err error) {
+	turns, err := s.qr.SelectSwarmTurnStarts(ctx, conversationID)
+	if err != nil {
+		return time.Time{}, errors.Errorf("read when the turns of %s started: %w", conversationID, err)
+	}
+	switches, err := s.qr.SelectSwarmTerminalSwitches(ctx, id)
+	if err != nil {
+		return time.Time{}, errors.Errorf("read when %s was switched to a terminal: %w", id, err)
+	}
+	wentOn := func(at time.Time) {
+		if at.After(after) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+	for _, turn := range turns {
+		wentOn(turn.StartedAt.Time)
+	}
+	for _, toTerminal := range switches {
+		wentOn(toTerminal.CreatedAt)
+		wentOn(toTerminal.CompletedAt.Time)
+	}
+	return next, nil
+}
+
+// SwarmUsageBefore is what a session used before that time, for each model, with
+// the counts a swarm's record keeps. unplaced reports usage left out because its
+// time does not say whether it came before.
+func (s *Store) SwarmUsageBefore(ctx context.Context, id domain.SessionID, before time.Time) (rows []domain.UsageModelAggregate, unplaced bool, err error) {
+	moment := sql.NullTime{Time: before.UTC(), Valid: true}
+	second := sql.NullTime{Time: before.UTC().Truncate(time.Second), Valid: true}
+	used, err := s.qr.SelectSwarmUsageBefore(ctx, gen.SelectSwarmUsageBeforeParams{SessionID: id, Before: moment, BeforeSecond: second})
+	if err != nil {
+		return nil, false, errors.Errorf("read what %s used before %s: %w", id, before, err)
+	}
+	for _, row := range used {
+		rows = append(rows, domain.UsageModelAggregate{
+			Harness: row.Harness, ModelID: row.ModelID,
+			Tokens: domain.UsageTokenMetrics{
+				InputTokens:       int64PtrWhen(row.InputTokens, row.KnownInputCount == row.EventCount),
+				CachedInputTokens: int64PtrWhen(row.CachedInputTokens, row.KnownCachedInputCount == row.EventCount),
+				OutputTokens:      int64PtrWhen(row.OutputTokens, row.KnownOutputCount == row.EventCount),
+			},
+			Cost: domain.UsageCostAggregate{EventCount: row.EventCount, PricedEventCount: row.PricedEventCount, PricedTotalNanos: row.PricedTotalNanos},
+		})
+	}
+	count, err := s.qr.CountSwarmUnplacedUsage(ctx, gen.CountSwarmUnplacedUsageParams{SessionID: id, Before: moment, BeforeSecond: second})
+	if err != nil {
+		return nil, false, errors.Errorf("count the usage of %s that may be from before %s: %w", id, before, err)
+	}
+	return rows, count > 0, nil
+}
+
 func lastStarted(turns []gen.SelectSwarmTurnStartsRow, at time.Time) string {
 	id, last := "", time.Time{}
 	for _, turn := range turns {
@@ -452,11 +507,17 @@ func (s *Store) SwarmChildren(ctx context.Context, project domain.ProjectID, par
 	return ids, nil
 }
 
-// SwarmSubagentCount counts the subagent sessions a session started.
-func (s *Store) SwarmSubagentCount(ctx context.Context, session domain.SessionID) (int64, error) {
-	count, err := s.qr.CountSwarmSubagents(ctx, string(session))
+// SwarmSubagentCount counts the subagent sessions a session started, only those from
+// before that time when it is given.
+func (s *Store) SwarmSubagentCount(ctx context.Context, session domain.SessionID, before time.Time) (count int64, err error) {
+	starts, err := s.qr.SelectSwarmSubagentStarts(ctx, string(session))
 	if err != nil {
-		return 0, errors.Errorf("count subagents of %s: %w", session, err)
+		return 0, errors.Errorf("read when the subagents of %s started: %w", session, err)
+	}
+	for _, start := range starts {
+		if before.IsZero() || start.Before(before) {
+			count++
+		}
 	}
 	return count, nil
 }

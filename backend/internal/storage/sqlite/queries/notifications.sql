@@ -280,3 +280,8 @@ WHERE type = ?
 
 -- name: DeleteDecisionNotificationForReplacement :one
 DELETE FROM notifications WHERE decision_call_id = ? RETURNING *;
+-- A session's open needs-input notification covers whatever else it asks.
+-- name: NeedsInputNotified :one
+SELECT EXISTS (SELECT 1 FROM notifications
+WHERE session_id = sqlc.arg(session_id) AND type = 'needs_input'
+  AND (resolved_at IS NULL OR created_at >= sqlc.arg(since))) AS notified;

@@ -11,6 +11,7 @@ import { formatRelativeTime } from "../../lib/usage-format";
 import { cn } from "../../lib/utils";
 import { useUiStore } from "../../stores/ui-store";
 import { AgentAvatar } from "../AgentAvatar";
+import { EmptyState } from "../EmptyState";
 import { formatPlanName } from "../settings/AgentAccountsSection";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -20,7 +21,7 @@ export function usedTone(used: number): string | null {
 	return used >= 100 ? "bg-error" : used >= 75 ? "bg-warning" : null;
 }
 
-export function UsageLimits({ accounts, providers: signIns = [], now }: { accounts: readonly AgentAccount[]; providers?: readonly ProviderLimits[]; now: Date }) {
+export function UsageLimits({ accounts, providers: signIns = [], now, illustration = true }: { accounts: readonly AgentAccount[]; providers?: readonly ProviderLimits[]; now: Date; illustration?: boolean }) {
 	const { t, i18n } = useTranslation();
 	const providers = useMemo(() => groupAccounts(accounts), [accounts]);
 	// The saved-accounts list now carries a provider's own login ("This computer's
@@ -32,11 +33,13 @@ export function UsageLimits({ accounts, providers: signIns = [], now }: { accoun
 
 	if (providers.length === 0 && shownSignIns.length === 0) {
 		return (
-			<div className="flex flex-col items-center gap-2 py-16 text-center">
-				<p className="text-control font-medium text-foreground">{t("usage.limits.empty")}</p>
-				<p className="max-w-sm text-xs text-muted-foreground">{t("usage.limits.emptyBody")}</p>
-				<Button variant="ghost" size="sm" onClick={() => openGlobalSettings("harness")}>{t("usage.limits.openSettings")}</Button>
-			</div>
+			<EmptyState
+				className="flex-1 justify-center pb-empty-offset-y"
+				scene={illustration ? "usage" : undefined}
+				title={t("usage.limits.empty")}
+				description={t("usage.limits.emptyBody")}
+				actions={<Button variant="primary" size="sm" onClick={() => openGlobalSettings("harness")}>{t("usage.limits.openSettings")}</Button>}
+			/>
 		);
 	}
 

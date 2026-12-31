@@ -1271,14 +1271,16 @@ func TestReviewRunFinalStatusQueuesWorkerNotice(t *testing.T) {
 		t.Fatalf("sessions with pending notices = %v err=%v", sessions, err)
 	}
 
+	sendingAt := time.Now().UTC()
 	if ok, err := s.MarkReviewRunNoticeSent(ctx, "approved"); err != nil || !ok {
 		t.Fatalf("mark sent: ok=%v err=%v", ok, err)
 	}
 	if ok, err := s.MarkReviewRunNoticeSent(ctx, "approved"); err != nil || ok {
 		t.Fatalf("second mark sent: ok=%v err=%v, want no-op", ok, err)
 	}
-	if got := notice("approved").WorkerNotice; got != domain.ReviewWorkerNoticeSent {
-		t.Fatalf("approved notice = %q, want sent", got)
+	if got := notice("approved"); got.WorkerNotice != domain.ReviewWorkerNoticeSent ||
+		got.DeliveredAt == nil || got.DeliveredAt.Before(sendingAt) || got.DeliveredAt.After(time.Now().UTC()) {
+		t.Fatalf("approved notice = %q delivered at %v, want sent with its delivery time", got.WorkerNotice, got.DeliveredAt)
 	}
 
 	// A failed delivery stays pending and keeps its error and attempt count.

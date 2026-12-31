@@ -105,6 +105,7 @@ type LaunchSpec struct {
 	// ProviderConversationID is the typed Chat driver's stable conversation id.
 	// Terminal reviewers continue to use AgentSessionID.
 	ProviderConversationID string
+	ReconnectOnly          bool
 	RequireNativeHistory   bool
 	PreviousRuns           []domain.ReviewRun
 	PRURL                  string
@@ -112,6 +113,9 @@ type LaunchSpec struct {
 	ReviewQueue            []ports.ReviewTask
 	ReviewIndex            int
 	InterfaceMode          domain.ReviewerInterfaceMode
+	// PriorFocus reports that this reviewer was given a focus on an earlier
+	// pass, so an unfocused one must say that focus is over.
+	PriorFocus bool
 
 	ReplaceTerminalHandleID string
 	// DeferInitialMessage starts the reviewer without dispatching its review
@@ -146,6 +150,7 @@ type ReviewerChatStart struct {
 	Prompt                 string
 	SystemPrompt           string
 	ProviderConversationID string
+	ReconnectOnly          bool
 }
 
 // ReviewerChatController is the narrow bridge from the review engine to the
@@ -336,6 +341,16 @@ func (l *agentLauncher) InterfaceMode(harness domain.ReviewerHarness) domain.Rev
 		return domain.ReviewerInterfaceChat
 	}
 	return domain.ReviewerInterfaceTUI
+}
+
+// ModelFixed reports whether harness's reviewer cannot run on a chosen model.
+func (l *agentLauncher) ModelFixed(harness domain.ReviewerHarness, mode domain.ReviewerInterfaceMode) bool {
+	reviewer, ok := l.reviewers.Reviewer(harness)
+	if !ok || mode == domain.ReviewerInterfaceChat {
+		return false
+	}
+	_, fixed := reviewer.(ports.ReviewerModelFixed)
+	return fixed
 }
 
 func (l *agentLauncher) agentAuthStatus(ctx context.Context, harness domain.ReviewerHarness) (ports.AgentAuthStatus, bool, error) {
@@ -560,6 +575,9 @@ func (l *agentLauncher) RestoreTerminal(ctx context.Context, spec LaunchSpec) (L
 			return l.startReviewerChat(ctx, spec, inv, profile, true)
 		}
 	}
+	if spec.ReconnectOnly {
+		return LaunchResult{}, ports.ErrChatHostNotRunning
+	}
 	return l.launchReviewerTerminalWithMode(ctx, spec, inv, true)
 }
 
@@ -576,7 +594,7 @@ func (l *agentLauncher) startReviewerChat(ctx context.Context, spec LaunchSpec, 
 	if spec.DeferInitialMessage {
 		prompt = ""
 	}
-	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID}
+	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID, ReconnectOnly: spec.ReconnectOnly}
 	if restore {
 		providerID, err = l.chat.RestoreReviewChat(ctx, start)
 	} else {

@@ -7,15 +7,19 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	moderncsqlite "modernc.org/sqlite"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
 )
 
-// databaseCopyPath is where the only copy of ao.db this package makes is kept.
-// A later copy replaces it.
+const updateCopyStageLockName = ".ao-update-copy.lock"
+
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
 }
@@ -24,7 +28,7 @@ func databaseCopyPath(dataDir string) string {
 // versions are still keyed by path, before any migration or repair runs, so the
 // copy is one the build that wrote it can open. Without the copy the database
 // is not updated.
-func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string) error {
+func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool) error {
 	var byPath bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM pragma_table_info('session_artifact_versions') WHERE name = 'session_id')`).Scan(&byPath); err != nil {
@@ -45,48 +49,67 @@ func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir str
 		return errors.Errorf("read database size: %w", err)
 	}
 	started := time.Now()
-	target := databaseCopyPath(dataDir)
-	if err := copyDatabase(ctx, db, target); err != nil {
+	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir), recoverLegacyStage)
+	if err != nil {
 		return errors.Errorf("could not save a copy of the database before updating it, so nothing was changed; "+
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
+	}
+	if err := recordUpdateCopy(dataDir, target); err != nil {
+		slog.Warn("update database copy will be retained without expiry tracking", "err", err)
 	}
 	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "duration", time.Since(started))
 	return nil
 }
 
-func copyDatabase(ctx context.Context, db *sql.DB, target string) (err error) {
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return err
+func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return target, err
 	}
-	partial := target + ".partial"
-	removePartial := func() error {
-		var errs []error
-		for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
-			if err := os.Remove(partial + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, err)
+	recoverLegacyStage = recoverLegacyStage && checkBackupDirectory(dir) == nil
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return target, err
+	}
+	target = filepath.Join(dir, filepath.Base(target))
+	lock, err := datadirlock.AcquireNamed(ctx, dir, updateCopyStageLockName, 0)
+	if err != nil && !errors.Is(err, datadirlock.ErrUnsupported) {
+		return target, err
+	}
+	defer func() { _ = lock.Release() }()
+	if lock != nil {
+		if recoverLegacyStage {
+			if err := removeUpdateCopyStage(target + ".partial"); err != nil {
+				return target, err
 			}
 		}
-		return errors.Join(errs...)
-	}
-	if err := removePartial(); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_ = removePartial()
+		name := lock.PreviousHandoff()
+		if filepath.Base(name) == name && strings.HasPrefix(name, "ao-before-update-") && strings.HasSuffix(name, ".db.partial") {
+			if err := lock.RecordHandoff(name); err != nil {
+				return target, err
+			}
+			if err := removeUpdateCopyStage(filepath.Join(dir, name)); err != nil {
+				return target, err
+			}
 		}
-	}()
-	// SQLite would create the file readable by others.
-	file, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-	if err != nil {
-		return err
 	}
+	file, err := os.CreateTemp(dir, "ao-before-update-*.db.partial")
+	if err != nil {
+		return target, err
+	}
+	partial := file.Name()
+	defer func() { _ = removeUpdateCopyStage(partial) }()
 	if err := file.Close(); err != nil {
-		return err
+		return target, err
+	}
+	if lock != nil {
+		if err := lock.RecordHandoff(filepath.Base(partial)); err != nil {
+			return target, err
+		}
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return err
+		return target, err
 	}
 	defer func() { _ = conn.Close() }()
 	if err := conn.Raw(func(raw any) error {
@@ -110,7 +133,78 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string) (err error) {
 		}
 		return backup.Finish()
 	}); err != nil {
+		return target, err
+	}
+	file, err = os.OpenFile(partial, os.O_RDWR, 0)
+	if err != nil {
+		return target, err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return target, err
+	}
+	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err != nil {
+		return target, err
+	}
+	err = syncUpdateCopyDirectory(dir)
+	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
+		return target, nil
+	}
+	return target, err
+}
+
+func removeUpdateCopyStage(path string) error {
+	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
+		staged := path + suffix
+		info, err := os.Lstat(staged)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			if err := os.Remove(staged); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func publishUpdateCopy(partial, target string, renameNoReplace func(string, string) error) (string, error) {
+	err := renameNoReplace(partial, target)
+	if errors.Is(err, os.ErrExist) {
+		target = strings.TrimSuffix(partial, ".partial")
+		err = renameNoReplace(partial, target)
+	}
+	if err == nil {
+		return target, nil
+	}
+	// The fallback replaces only the placeholder this attempt created exclusively.
+	reservation, reserveErr := os.CreateTemp(filepath.Dir(target), "ao-before-update-*.db")
+	if reserveErr != nil {
+		return target, errors.Join(err, reserveErr)
+	}
+	target = reservation.Name()
+	if closeErr := reservation.Close(); closeErr != nil {
+		_ = os.Remove(target)
+		return target, closeErr
+	}
+	if renameErr := os.Rename(partial, target); renameErr != nil {
+		_ = os.Remove(target)
+		return target, errors.Join(err, renameErr)
+	}
+	return target, nil
+}
+
+func checkBackupDirectory(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
 		return err
 	}
-	return os.Rename(partial, target)
+	if !info.IsDir() {
+		return errors.New("update backup directory is not a directory")
+	}
+	return nil
 }

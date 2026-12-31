@@ -22,7 +22,7 @@ import (
 func (s *Store) CreateSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	created, _, err := s.createSessionLocked(ctx, s.qw, rec)
+	created, _, err := s.createFiledSessionLocked(ctx, rec)
 	return created, err
 }
 
@@ -34,7 +34,25 @@ func (s *Store) CreateClientRequestSession(ctx context.Context, rec domain.Sessi
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.createSessionLocked(ctx, s.qw, rec)
+	return s.createFiledSessionLocked(ctx, rec)
+}
+
+// createFiledSessionLocked inserts the session and files it in rec.FileIn in one transaction.
+func (s *Store) createFiledSessionLocked(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, bool, error) {
+	if rec.FileIn == nil {
+		return s.createSessionLocked(ctx, s.qw, rec)
+	}
+	var created domain.SessionRecord
+	var fresh bool
+	err := s.inTx(ctx, "create filed session", func(q *gen.Queries) error {
+		var err error
+		created, fresh, err = s.createSessionLocked(ctx, q, rec)
+		if err != nil || !fresh {
+			return err
+		}
+		return fileNewSession(ctx, q, created.ID, *rec.FileIn)
+	})
+	return created, fresh, err
 }
 
 // GetSessionByClientRequestID finds the session created for a retryable request.
@@ -365,7 +383,7 @@ func (s *Store) PromoteTaskPreparation(ctx context.Context, id domain.SessionID,
 		return false, err
 	}
 	activity := normalActivity(rec.Activity, rec.UpdatedAt)
-	rows, err := s.qw.PromoteTaskPreparation(ctx, gen.PromoteTaskPreparationParams{
+	params := gen.PromoteTaskPreparationParams{
 		ManagerSessionID: string(rec.ManagerSessionID),
 
 		ParentHostID:        rec.ParentHostID,
@@ -401,9 +419,18 @@ func (s *Store) PromoteTaskPreparation(ctx context.Context, id domain.SessionID,
 		StartedByUser:       boolInt(rec.StartedByUser),
 		ID:                  id,
 		DisplayNameExplicit: rec.DisplayNameExplicit,
+	}
+	var rows int64
+	err := s.inTx(ctx, fmt.Sprintf("promote task preparation %s", id), func(q *gen.Queries) error {
+		var err error
+		rows, err = q.PromoteTaskPreparation(ctx, params)
+		if err != nil || rows == 0 || rec.FileIn == nil {
+			return err
+		}
+		return fileNewSession(ctx, q, id, *rec.FileIn)
 	})
 	if err != nil {
-		return false, errors.Errorf("promote task preparation %s: %w", id, err)
+		return false, err
 	}
 	return rows > 0, nil
 }
@@ -942,7 +969,8 @@ func (s *Store) SetSessionMoveConversationPlaced(ctx context.Context, id domain.
 }
 
 // SetSessionMoveStarted records, or with an empty moveID clears, a move to AO
-// Cloud in progress. It returns ok=false when the session id does not exist.
+// Cloud in progress. It returns ok=false when the session id does not exist,
+// or the move was cancelled.
 func (s *Store) SetSessionMoveStarted(ctx context.Context, id domain.SessionID, moveID string, updatedAt time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -1529,7 +1557,7 @@ func (s *Store) ListChatHibernationCandidates(ctx context.Context) ([]domain.Ses
 	return ids, nil
 }
 
-// ListLiveSubagents returns every unarchived subagent.
+// ListLiveSubagents returns every unarchived subagent, without the chats a user opened in a tab.
 func (s *Store) ListLiveSubagents(ctx context.Context) ([]domain.LiveSubagent, error) {
 	rows, err := s.qr.ListLiveSubagents(ctx)
 	if err != nil {

@@ -78,7 +78,13 @@ scheduled for delivery about 15 seconds after no other project worker is still
 working, and at the latest when the window closes. Provisioning counts as work.
 After provisioning, idle, waiting, or exited workers do not hold the batch.
 Killed workers do not hold it. Reports stay pending without an active orchestrator.
-Under Orchestrator V2, `--blocked` (a question, or you cannot proceed) and
+Keep technical clarification internal with your manager. For any question that
+needs the human, including diagnostics, follow [`ao decision`](decision.md).
+Search first and reuse answers and open calls. If all work is blocked, report
+`Blocked by <call-link>; resume this session when it is answered` with the
+state in your Worker Reports instructions. Do not ask again in chat.
+
+Under Orchestrator V2, `--blocked` (you cannot proceed) and
 `--done` wake the orchestrator after a gather window of up to 20 seconds, so
 reports arriving together come in one wake. When the orchestrator's
 `doneReports` setting is `log`, a done report that nothing is waiting for does
@@ -124,7 +130,7 @@ ao report --done --follow-up fu_3f9a2c1d7e4b --note "CI passed on PR #42"
 An exact repeat of a report the orchestrator has not received yet is counted
 on that report instead of sent again.
 
-`--needs-input` is for a blocker that is not a choice between options, such as missing access. For a choice, raise or reuse one call. If it blocks all remaining work, send one `--needs-input` status report with its link and ask the orchestrator to resume this session after it is answered. See [`ao decision`](decision.md).
+`--needs-input` reports a blocker to your manager. For human input, raise or reuse one call. If it blocks all remaining work, send one `--needs-input` status report with its link and ask the orchestrator to resume this session after it is answered. See [`ao decision`](decision.md).
 
 ## Reading a delivered batch
 

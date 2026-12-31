@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -159,6 +161,10 @@ func (b reviewPassBridge) ReviewChatAlive(reviewID string) bool {
 	return b.svc.HasLiveControllerForOwner(domain.ReviewConversationOwner(reviewID))
 }
 
+func (b reviewPassBridge) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
+	return b.svc.StopIdleReviewChat(ctx, review, cutoff, runSettledAt)
+}
+
 type chatOnlyReviewer struct{ ports.Reviewer }
 
 func (chatOnlyReviewer) ReviewChatHarness() domain.AgentHarness { return domain.HarnessCodex }
@@ -184,6 +190,7 @@ func (p *reviewPassPRs) add(number int) {
 }
 
 type reviewPassFixture struct {
+	now       func() time.Time
 	t         *testing.T
 	store     *sqlite.Store
 	chat      *chatsvc.Service
@@ -197,14 +204,30 @@ type reviewPassFixture struct {
 	// as an ACP agent does.
 	deferred bool
 	// hostSurvives keeps the reviewer's provider process running across a daemon restart.
-	hostSurvives bool
-	ids          atomic.Uint64
-	dataDir      string
+	hostSurvives      bool
+	ids               atomic.Uint64
+	dataDir           string
+	configureProvider func(*hostedReviewConversation)
+	stopIdleHost      func(context.Context, domain.SessionID) error
+	idleHostGone      func(domain.SessionID) bool
 }
 
 type hostedReviewConversation struct {
 	interruptingReviewConversation
 	survives, reconnected bool
+	idleReady             func() bool
+	idleStop              func() error
+}
+
+func (c hostedReviewConversation) CanHibernate(context.Context) (bool, error) {
+	return c.idleReady == nil || c.idleReady(), nil
+}
+
+func (c hostedReviewConversation) Hibernate() error {
+	if c.idleStop != nil {
+		return c.idleStop()
+	}
+	return c.Close()
 }
 
 func (c hostedReviewConversation) PreservesProviderOnClose() bool { return c.survives }
@@ -261,10 +284,15 @@ func (f *reviewPassFixture) connect() {
 			provider.onSend = nil
 			return deferredReviewConversation{interruptingReviewConversation{provider}}, nil
 		}
-		return hostedReviewConversation{interruptingReviewConversation: interruptingReviewConversation{provider},
-			survives: f.hostSurvives, reconnected: f.hostSurvives && resumed != ""}, nil
+		hosted := hostedReviewConversation{interruptingReviewConversation: interruptingReviewConversation{provider},
+			survives: f.hostSurvives, reconnected: f.hostSurvives && resumed != ""}
+		if f.configureProvider != nil {
+			f.configureProvider(&hosted)
+		}
+		return hosted, nil
 	}
-	f.chat = chatsvc.New(chatsvc.Options{Store: st, Sessions: st, Reader: fullSnapshotReader(st), Log: slog.New(slog.DiscardHandler),
+	f.chat = chatsvc.New(chatsvc.Options{Store: st, Sessions: st, Reader: fullSnapshotReader(st), Log: slog.New(slog.DiscardHandler), Now: f.now,
+		StopProviderHost: f.stopIdleHost, ProviderHostGone: f.idleHostGone,
 		NewID: func() string { return fmt.Sprintf("review-pass-%d", f.ids.Add(1)) },
 		Drivers: fakeRegistry{driver: fakeDriver{
 			start: func(ports.ChatStartConfig) (ports.ChatConversation, error) { return start("") },
@@ -274,8 +302,12 @@ func (f *reviewPassFixture) connect() {
 		}}})
 	bridge := reviewPassBridge{reviewerCancelBridge{svc: f.chat}}
 	launcher := reviewcore.NewLauncher(chatOnlyReviewers{}, nil, f.dataDir, reviewcore.WithReviewerChat(bridge))
-	f.engine = reviewcore.New(reviewcore.Deps{Store: st, Sessions: st, PRs: f.prs, Launcher: launcher})
-	f.reviews = reviewsvc.New(f.engine, st)
+	f.engine = reviewcore.New(reviewcore.Deps{Store: st, Sessions: st, PRs: f.prs, Launcher: launcher, Clock: f.now})
+	var opts []reviewsvc.Option
+	if f.now != nil {
+		opts = append(opts, reviewsvc.WithClock(f.now))
+	}
+	f.reviews = reviewsvc.New(f.engine, st, opts...)
 }
 
 // restartDaemon boots the next daemon through reviewer recovery and its first observations.
@@ -891,4 +923,109 @@ func TestReconnectedReviewerSettlesItsPasses(t *testing.T) {
 	f.finishTurn(1, "provider-turn-201", domain.TurnStateCompleted)
 	f.awaitTurns(domain.TurnStateCompleted, domain.TurnStateCompleted)
 	f.wantRun(second.ID, domain.ReviewRunFailed, domain.ReviewFailureTurnEndedWithoutSubmit)
+}
+
+func TestReviewerIdleStopRequiresOwnerAndProviderConfirmation(t *testing.T) {
+	ctx := context.Background()
+	f := newReviewPassFixture(t)
+	settledAt := time.Now().UTC().Truncate(time.Second)
+	var elapsed atomic.Int64
+	f.now = func() time.Time { return settledAt.Add(time.Duration(elapsed.Load())) }
+	var providerReady atomic.Bool
+	var stopCalls atomic.Int32
+	stopErr := errors.New("provider shutdown unconfirmed")
+	var retryCalls atomic.Int32
+	f.stopIdleHost = func(context.Context, domain.SessionID) error {
+		retryCalls.Add(1)
+		return stopErr
+	}
+	var gone atomic.Bool
+	f.idleHostGone = func(domain.SessionID) bool { return gone.Load() }
+	f.configureProvider = func(provider *hostedReviewConversation) {
+		provider.idleReady = providerReady.Load
+		provider.idleStop = func() error {
+			stopCalls.Add(1)
+			return stopErr
+		}
+	}
+	f.connect()
+
+	first := f.trigger(reviewcore.TriggerOptions{Source: domain.ReviewTriggerManual})
+	f.awaitTurns(domain.TurnStateRunning)
+	f.submit(first.Run.ID)
+	f.finishTurn(0, "provider-turn-101", domain.TurnStateCompleted)
+	f.awaitTurns(domain.TurnStateCompleted)
+
+	owner := domain.ReviewConversationOwner(f.reviewID())
+	hostDir := filepath.Join(f.dataDir, "chat-hosts", "review-"+owner.ID)
+	if err := os.MkdirAll(hostDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(hostDir, "acp-prompt.journal")
+	if err := os.WriteFile(journal, []byte("resume fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.chat.SendForOwner(ctx, owner, ports.ChatUserMessage{
+		Text: f.provider(0).sentTexts()[0], Origin: domain.MessageOriginDaemon,
+		ClientMessageID: reviewcore.BatchMessageID(first.Run.BatchID),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	review, found, err := f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found {
+		t.Fatalf("read reviewer: found=%t err=%v", found, err)
+	}
+
+	elapsed.Store(int64(time.Hour))
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil || stopCalls.Load() != 0 {
+		t.Fatalf("provider work must block shutdown: stop calls=%d err=%v", stopCalls.Load(), err)
+	}
+
+	providerReady.Store(true)
+	if claimed, err := f.store.ClaimReviewChatController(ctx, review.ID, review.ProviderConversationID, "other-generation", f.now()); err != nil || !claimed {
+		t.Fatalf("replace durable owner: claimed=%t err=%v", claimed, err)
+	}
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil || stopCalls.Load() != 0 {
+		t.Fatalf("uncertain ownership must block shutdown: stop calls=%d err=%v", stopCalls.Load(), err)
+	}
+
+	if claimed, err := f.store.ClaimReviewChatController(ctx, review.ID, review.ProviderConversationID, review.ControllerGeneration, f.now()); err != nil || !claimed {
+		t.Fatalf("restore durable owner: claimed=%t err=%v", claimed, err)
+	}
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); !errors.Is(err, stopErr) || stopCalls.Load() != 1 {
+		t.Fatalf("idle shutdown calls=%d err=%v, want one unconfirmed shutdown", stopCalls.Load(), err)
+	}
+	current, found, err := f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found || current.ReviewerHandleID != review.ReviewerHandleID {
+		t.Fatalf("unconfirmed shutdown lost the stored handle: found=%t err=%v", found, err)
+	}
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); !errors.Is(err, stopErr) || retryCalls.Load() == 0 {
+		t.Fatalf("the next sweep must retry the uncertain shutdown: retry calls=%d err=%v", retryCalls.Load(), err)
+	}
+	controller, err := f.chat.ControllerForOwner(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.provider(0).Close(); err != nil {
+		t.Fatal(err)
+	}
+	controller.Wait()
+	if err := f.engine.ArchiveReviewer(ctx, f.worker); !errors.Is(err, stopErr) {
+		t.Fatalf("archive must retry the host stop before dropping the controller: %v", err)
+	}
+	current, found, err = f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found || current.IsArchived || current.ReviewerHandleID != review.ReviewerHandleID {
+		t.Fatalf("archive must retain the reviewer and its stop obligation after a refusal: found=%t err=%v", found, err)
+	}
+	gone.Store(true)
+	if err := f.engine.ApplyReviewerObservations(ctx, ports.ReviewerObservationPass{}); err != nil {
+		t.Fatal(err)
+	}
+	current, found, err = f.store.GetReviewByID(ctx, owner.ID)
+	if err != nil || !found || current.ReviewerHandleID != "" || current.ProviderConversationID != review.ProviderConversationID {
+		t.Fatalf("a later confirmed stop must clear only the handle: found=%t err=%v", found, err)
+	}
+	if payload, err := os.ReadFile(journal); err != nil || string(payload) != "resume fixture" {
+		t.Fatalf("confirmed idle stop lost the kept reviewer's journal: %q, %v", payload, err)
+	}
 }

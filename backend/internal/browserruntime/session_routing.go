@@ -98,6 +98,8 @@ func (b *Broker) peerStatusLocked(p *runtimePeer) Status {
 		status.ConnectedAt = p.connectedAt
 		status.Client = p.client
 		status.ClientVersion = p.clientVersion
+		status.ProtocolVersion = p.version
+		status.RunAvailable = p.runAvailable
 	}
 	return status
 }
@@ -148,6 +150,29 @@ func (b *Broker) waitForConnection(ctx context.Context, id domain.SessionID, act
 // Execute sends to one selected peer; registering under its write gate makes a
 // handoff's cancel follow the command even if ownership changes during a write.
 func (b *Broker) Execute(ctx context.Context, id domain.SessionID, action string, args map[string]interface{}) (Result, error) {
+	if action != "__destroy-session" {
+		commandCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		key := uuid.NewString()
+		b.mu.Lock()
+		if b.commands == nil {
+			b.commands = make(map[domain.SessionID]map[string]context.CancelFunc)
+		}
+		if b.commands[id] == nil {
+			b.commands[id] = make(map[string]context.CancelFunc)
+		}
+		b.commands[id][key] = cancel
+		b.mu.Unlock()
+		defer func() {
+			b.mu.Lock()
+			delete(b.commands[id], key)
+			if len(b.commands[id]) == 0 {
+				delete(b.commands, id)
+			}
+			b.mu.Unlock()
+		}()
+		ctx = commandCtx
+	}
 	for {
 		p, err := b.waitForConnection(ctx, id, action)
 		if err != nil {
@@ -178,6 +203,11 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 		p.writeGate <- struct{}{}
 		return Result{}, errPeerChanged
 	}
+	if action == "run" && (p.version < ProtocolVersion || !p.runAvailable) {
+		b.mu.Unlock()
+		p.writeGate <- struct{}{}
+		return Result{}, ErrProtocolUpgradeRequired
+	}
 	ownerScoped := b.sessionScoped && checkOwner && action != "__render-check" && action != "__render-measure"
 	if ownerScoped {
 		b.owners[id] = p.id
@@ -189,6 +219,9 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 	p.writeGate <- struct{}{}
 	if err != nil {
 		b.removePending(p, requestID)
+		if errors.Is(err, errCommandTooLarge) {
+			return Result{}, err
+		}
 		if ctx.Err() != nil {
 			return Result{}, ctx.Err()
 		}
@@ -198,9 +231,26 @@ func (b *Broker) executeOnPeer(ctx context.Context, p *runtimePeer, id domain.Se
 	select {
 	case <-ctx.Done():
 		b.removePending(p, requestID)
-		cancelCtx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = p.write(cancelCtx, wireMessage{Type: "cancel", RequestID: requestID})
-		cancel()
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			cancelCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+			defer cancel()
+			go func() {
+				select {
+				case <-p.done:
+					cancel()
+				case <-cancelCtx.Done():
+				}
+			}()
+			if err := p.write(cancelCtx, wireMessage{Type: "cancel", RequestID: requestID}); err != nil {
+				b.log.Warn("browser runtime cancel frame failed", "requestId", requestID, "err", err)
+			}
+		}()
+		select {
+		case <-sent:
+		case <-time.After(time.Second):
+		}
 		return Result{}, ctx.Err()
 	case result := <-ch:
 		if result.err != nil {
@@ -311,4 +361,19 @@ func (b *Broker) drainPendingForceDestroys(ctx context.Context, peer *runtimePee
 			b.clearPendingForceDestroy(id, peer.id)
 		}
 	}
+}
+
+// CancelSession cancels commands still running or waiting for this session's runtime.
+func (b *Broker) CancelSession(id domain.SessionID) int {
+	if id == "" {
+		return 0
+	}
+	b.mu.Lock()
+	commands := b.commands[id]
+	delete(b.commands, id)
+	b.mu.Unlock()
+	for _, cancel := range commands {
+		cancel()
+	}
+	return len(commands)
 }

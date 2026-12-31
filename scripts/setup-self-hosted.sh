@@ -10,6 +10,7 @@ usage() {
 	printf '%s\n' 'Downloads stable by default; --nightly downloads the newest published nightly.'
 	printf '%s\n' '--app installs the daemon from a locally built Agent Orchestrator.app instead.'
 	printf '%s\n' '--upgrade replaces the release of an installed systemd or launchd host and restarts it, keeping its service, access and pairing.'
+	printf '%s\n' '--upgrade --app PATH --launch-app lets the macOS app start the upgraded host.'
 }
 
 bundle=""
@@ -18,6 +19,8 @@ nightly=false
 tunnel=false
 install_only=false
 upgrade=false
+launch_app=false
+replace_running_app=""
 while (($#)); do
 	case "$1" in
 		--nightly) nightly=true; shift ;;
@@ -26,6 +29,8 @@ while (($#)); do
 		--tunnel) tunnel=true; shift ;;
 		--install-only) install_only=true; shift ;;
 		--upgrade) upgrade=true; shift ;;
+		--launch-app) launch_app=true; shift ;;
+		--replace-running-app) replace_running_app="${2:?--replace-running-app needs a path}"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage >&2; exit 2 ;;
 	esac
@@ -39,6 +44,15 @@ if ((sources > 1)); then
 fi
 if "$upgrade" && { "$install_only" || "$tunnel"; }; then
 	printf '%s\n' '--upgrade cannot be combined with --install-only or --tunnel.' >&2; exit 2
+fi
+platform="$(uname -s)"
+if "$launch_app" && { [[ "$platform" != Darwin || -z "$app" ]] || ! "$upgrade"; }; then
+	printf '%s\n' '--launch-app requires --app and --upgrade on macOS.' >&2; exit 2
+fi
+if [[ -n "$replace_running_app" ]] && { ! "$upgrade" || [[ "$platform" != Darwin || -z "$app" || ! -d "$replace_running_app" ||
+	-L "$replace_running_app" || "${app##*/}" != "${replace_running_app##*/}" || "$app" -ef "$replace_running_app" ]]; }; then
+	printf '%s\n' '--replace-running-app needs a staged app and a separate installed app with the same name.' >&2
+	exit 2
 fi
 
 if [[ "$(id -u)" == 0 ]]; then
@@ -82,13 +96,23 @@ case "$lock_state" in
 esac
 
 stage="$(mktemp -d "$host_root/.setup.XXXXXX")"
+app_waiter=""
+desktop_rollback_pending=false
+desktop_fallback=false
+desktop_fallback_started=false
 cleanup() {
+	if "$desktop_rollback_pending"; then
+		recover_desktop_upgrade || true
+	fi
+	if [[ -n "$app_waiter" ]]; then
+		kill "$app_waiter" 2>/dev/null || true
+		wait "$app_waiter" 2>/dev/null || true
+	fi
 	rm -rf "$stage"
 	exec 9>&-
 }
 trap cleanup EXIT
 
-platform="$(uname -s)"
 arch="$(uname -m)"
 case "$platform:$arch" in
 	Darwin:arm64) asset='agent-orchestrator-darwin-arm64.zip' ;;
@@ -213,20 +237,23 @@ else
 fi
 "$node" --version >/dev/null
 
-# Do not attach a second service to a daemon owned by another AO installation.
-status="$("$ao" status --json)"
-state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
-if [[ "$state" == ready ]]; then
-	current_exe="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("executablePath", ""))')"
-	real_root="$(cd "$host_root" 2>/dev/null && pwd -P || printf '%s' "$host_root")"
-	[[ "$current_exe" == "$real_root"/* ]] && current_exe="$host_root/${current_exe#"$real_root"/}"
-	case "$current_exe" in
-		"$host_root"/releases/*/resources/daemon/ao|"$host_root"/current/resources/daemon/ao) ;;
-		*) printf 'Another Orchestrator daemon is already running: %s. Stop it before setting up this host.\n' "$current_exe" >&2; exit 1 ;;
-	esac
-elif [[ "$state" != stopped && "$state" != stale ]]; then
-	printf 'An Orchestrator daemon is already present but not ready (%s); resolve it before host setup.\n' "$state" >&2
-	exit 1
+state=stopped
+if [[ -z "$replace_running_app" ]]; then
+	# Do not attach a second service to a daemon owned by another AO installation.
+	status="$("$ao" status --json)"
+	state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
+	if [[ "$state" == ready ]]; then
+		current_exe="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("executablePath", ""))')"
+		real_root="$(cd "$host_root" 2>/dev/null && pwd -P || printf '%s' "$host_root")"
+		[[ "$current_exe" == "$real_root"/* ]] && current_exe="$host_root/${current_exe#"$real_root"/}"
+		case "$current_exe" in
+			"$host_root"/releases/*/resources/daemon/ao|"$host_root"/current/resources/daemon/ao) ;;
+			*) printf 'Another Orchestrator daemon is already running: %s. Stop it before setting up this host.\n' "$current_exe" >&2; exit 1 ;;
+		esac
+	elif [[ "$state" != stopped && "$state" != stale ]]; then
+		printf 'An Orchestrator daemon is already present but not ready (%s); resolve it before host setup.\n' "$state" >&2
+		exit 1
+	fi
 fi
 
 if [[ "$platform" == Linux ]] && ! "$install_only"; then
@@ -268,6 +295,46 @@ prune_old_releases() {
 	done
 }
 printf 'Installed Orchestrator host at %s\n' "$release"
+
+publish_staged_desktop() {
+	python3 - "$app" "$replace_running_app" "$host_root/current" "$release" "$stage" <<'PY'
+import ctypes, os, signal, sys
+
+bundle, installed, current, release, stage = sys.argv[1:]
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+
+previous = os.path.join(stage, "current-previous")
+staged = os.path.join(stage, "current-next")
+os.symlink(os.readlink(current), previous)
+os.symlink(release, staged)
+signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGINT, signal.SIGTERM})
+try:
+    os.replace(staged, current)
+except OSError as error:
+    sys.exit("Could not select the staged Orchestrator release: " + error.strerror)
+
+# RENAME_SWAP makes the completed bundle visible only after the release is selected.
+if rename(os.fsencode(bundle), os.fsencode(installed), 0x00000002):
+    error = os.strerror(ctypes.get_errno())
+    try:
+        os.replace(previous, current)
+    except OSError as rollback_error:
+        print("Could not restore the previous release selection: " + rollback_error.strerror, file=sys.stderr)
+    sys.exit("Could not replace the installed Orchestrator app: " + error)
+PY
+}
+
+if [[ -n "$replace_running_app" ]]; then
+	if ! publish_staged_desktop; then
+		if [[ "$(readlink "$host_root/current" 2>/dev/null || true)" == "$previous_target" ]]; then
+			rm -rf -- "$release"
+		fi
+		exit 1
+	fi
+	# The live daemon may still use any earlier release across repeated staging.
+	exit 0
+fi
 
 # Point every `ao` on PATH at the installed daemon so the CLI, worker hooks
 # (~/.ao/bin is first on their PATH) and the service never drift apart.
@@ -322,6 +389,187 @@ stop_running_daemon() {
 	fi
 }
 
+status_state() {
+	python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))'
+}
+desktop_status() {
+	python3 -c '
+import subprocess, sys
+try:
+    sys.exit(subprocess.run([sys.argv[2], "status", "--json"], timeout=min(5, int(sys.argv[1]))).returncode)
+except subprocess.TimeoutExpired:
+    sys.exit(1)
+' "$1" "$2" 9>&-
+}
+desktop_process_pattern() {
+	python3 -c '
+import os, sys
+def literal(path):
+    return "".join("\\" + c if c in r"\.^$|?*+()[]{}" else c for c in path)
+def paths(path):
+    return "(" + "|".join(literal(p) for p in (os.path.abspath(path), os.path.realpath(path))) + ")"
+app, host, fallback, expected = sys.argv[1:]
+space = "[ \t]"
+end = "(" + space + "|$)"
+invocation = space + "+(daemon|serve" + space + "+--foreground)" + end
+if expected:
+    daemons = [paths(expected), paths(os.path.join(host, "current/resources/daemon/ao"))]
+    print("^(" + "|".join(daemons) + ")" + invocation)
+else:
+    daemons = [
+        paths(app) + "/Contents/Resources/daemon/ao",
+        paths(host) + "/(current|releases/[^/]+)/resources/daemon/ao",
+    ]
+    runner = "((/usr/bin/env" + space + "+)?(/[^ \t]*/)?bash" + space + "+)?"
+    patterns = ["(" + "|".join(daemons) + ")" + invocation,
+                runner + paths(host) + r"/run-daemon\.sh" + end]
+    if fallback != "true":
+        patterns.append(paths(app) + "/Contents/MacOS/agent-orchestrator" + end)
+    print("^(" + "|".join(patterns) + ")")
+' "$app" "$host_root" "$desktop_fallback" "${1:-}"
+}
+desktop_processes_gone() {
+	local pattern result=0
+	pattern="$(desktop_process_pattern)" || return 1
+	pgrep -f "$pattern" >/dev/null 2>&1 || result=$?
+	[[ "$result" == 1 ]]
+}
+desktop_daemon_gone() {
+	python3 -c '
+import json, os, sys
+try:
+    status = json.load(sys.stdin)
+    if status["state"] == "stopped":
+        sys.exit(0)
+    if status["state"] == "stale" and type(status["pid"]) is int and status["pid"] > 0:
+        os.kill(status["pid"], 0)
+except ProcessLookupError:
+    sys.exit(0)
+except (OSError, ValueError, KeyError, TypeError, OverflowError):
+    pass
+sys.exit(1)
+'
+}
+status_matches_release() {
+	python3 -c '
+import json, os, sys
+expected, *app_run = sys.argv[1:]
+try:
+    status = json.load(sys.stdin)
+    if status["state"] != "ready" or os.path.realpath(status["executablePath"]) != os.path.realpath(expected):
+        sys.exit(1)
+    if not app_run:
+        sys.exit(0)
+    with open(status["runFile"]) as f:
+        run = json.load(f)
+    sys.exit(not (run["appRunId"] == app_run[0] and run["pid"] == status["pid"] and run["owner"] in ("app", "persistent")))
+except (OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+' "$@"
+}
+# Startup migrations on a large database (a VACUUM can take minutes) keep the
+# daemon alive but unready, so wait while the service process is still running
+# and roll back early only once it has exited.
+service_running() {
+	if [[ "$platform" == Linux ]]; then
+		systemctl --user is-active --quiet ao-self-hosted.service
+	else
+		[[ "$(launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" 2>/dev/null)" == *"state = running"* ]]
+	fi
+}
+launch_agent_owns_daemon() {
+	local pid
+	pid="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["pid"])')" || return 1
+	launch_agent_owns_pid "$pid"
+}
+launch_agent_owns_pid() {
+	local pid service field equals service_pid rest
+	pid="$1"
+	service="$(launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" 2>/dev/null)" || return 1
+	while read -r field equals service_pid rest; do
+		if [[ "$field" == pid && "$equals" == = ]]; then
+			[[ "$pid" == "$service_pid" ]]
+			return
+		fi
+	done <<< "$service"
+	return 1
+}
+desktop_background_owns_startup_lock() {
+	local binary="$release/resources/daemon/ao" status pid pattern pids
+	status="$(desktop_status 5 "$binary")" || return 1
+	pid="$(python3 -c '
+import fcntl, json, os, stat, sys
+
+try:
+    data_dir = json.load(sys.stdin)["dataDir"]
+    fd = os.open(os.path.join(data_dir, "daemon.lock"), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as lock:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            sys.exit(1)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pid = int(lock.readline(32))
+            if pid > 1:
+                print(pid)
+                sys.exit(0)
+except (OSError, ValueError, KeyError, TypeError):
+    pass
+sys.exit(1)
+' <<< "$status")" || return 1
+	launch_agent_owns_pid "$pid" || return 1
+	pattern="$(desktop_process_pattern "$binary")" || return 1
+	pids="$(pgrep -f "$pattern" 2>/dev/null)" && [[ $'\n'"$pids"$'\n' == *$'\n'"$pid"$'\n'* ]]
+}
+wait_for_desktop_host() {
+	local budget="$1" binary="$2" status started deadline remaining progress
+	started=$SECONDS
+	deadline=$((started + budget))
+	progress=$((SECONDS + 10))
+	while (( (remaining = deadline - SECONDS) > 0 )); do
+		if status="$(desktop_status "$remaining" "$binary")" && status_matches_release "$binary" <<< "$status" &&
+			launch_agent_owns_daemon <<< "$status"; then
+			return 0
+		fi
+		((SECONDS < deadline)) || break
+		if ((SECONDS >= started + 5)) && ! service_running; then break; fi
+		if ((SECONDS >= progress)); then
+			printf 'Still waiting for the Orchestrator service (%d seconds remaining).\n' "$((deadline - SECONDS))" >&2
+			progress=$((SECONDS + 10))
+		fi
+		sleep 1
+	done
+	return 1
+}
+desktop_host_stopped() {
+	local gui="$1" budget="${2:-5}" status
+	! launchctl print "$gui/dev.aoagents.self-hosted" >/dev/null 2>&1 &&
+		desktop_processes_gone &&
+		status="$(desktop_status "$budget" "$release/resources/daemon/ao")" && desktop_daemon_gone <<< "$status"
+}
+desktop_upgrade_ready() {
+	local binary="$release/resources/daemon/ao" status
+	status="$(desktop_status "$1" "$binary")" || return 1
+	if "$desktop_fallback_started"; then
+		status_matches_release "$binary" <<< "$status" && launch_agent_owns_daemon <<< "$status"
+	else
+		[[ -n "${app_run_id:-}" ]] && status_matches_release "$binary" "$app_run_id" <<< "$status"
+	fi
+}
+select_desktop_release() {
+	if [[ "$(readlink "$host_root/current" 2>/dev/null || true)" == "$1" ]]; then return 0; fi
+	ln -s "$1" "$stage/current-next" &&
+		python3 -c 'import os,sys; os.replace(sys.argv[1], sys.argv[2])' "$stage/current-next" "$host_root/current"
+}
+start_desktop_background_service() {
+	local gui
+	gui="gui/$(id -u)"
+	desktop_host_stopped "$gui" || return 1
+	printf '%s\n' 'Waiting up to 120 seconds for the new background service.' >&2
+	desktop_fallback_started=true
+	launchctl enable "$gui/dev.aoagents.self-hosted" &&
+		launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 120 "$release/resources/daemon/ao"
+}
 if [[ "$platform" == Linux ]]; then
 	if ! "$upgrade"; then
 	unit_dir="$HOME/.config/systemd/user"
@@ -400,53 +648,178 @@ PY
 			printf 'Previous Orchestrator release restored at %s/current, but its LaunchAgent did not start.\n' "$host_root" >&2
 		fi
 	}
+	recover_desktop_upgrade() {
+		local gui stopped=false deadline remaining
+		gui="gui/$(id -u)"
+		if ! "$desktop_fallback" && ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
+			desktop_fallback=true
+		fi
+		printf '%s\n' 'Checking for readiness or a safe rollback for up to 15 more seconds.' >&2
+		deadline=$((SECONDS + 15))
+		while (( (remaining = deadline - SECONDS) > 0 )); do
+			if desktop_upgrade_ready "$remaining"; then
+				printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
+				return 0
+			fi
+			remaining=$((deadline - SECONDS))
+			((remaining > 0)) || break
+			if { "$desktop_fallback" || [[ -z "$app_waiter" ]] || ! kill -0 "$app_waiter" 2>/dev/null; } &&
+				desktop_host_stopped "$gui" "$remaining"; then
+				stopped=true
+				break
+			fi
+			((SECONDS < deadline)) || break
+			sleep 1
+		done
+		if ! "$stopped" && "$desktop_fallback_started"; then
+			if desktop_background_owns_startup_lock; then
+				if [[ "${1:-}" == wait ]]; then
+					printf '%s\n' 'The new background service still owns the data directory. Waiting up to 120 more seconds for startup.' >&2
+					if wait_for_desktop_host 120 "$release/resources/daemon/ao" || desktop_upgrade_ready 5; then
+						printf '%s\n' 'The upgraded Orchestrator service is ready. Keeping the new release.' >&2
+						return 0
+					fi
+				fi
+				if desktop_background_owns_startup_lock; then
+					printf '%s\n' 'The upgraded service is still starting. Leaving it in place while it holds the data directory lock.' >&2
+					return 1
+				fi
+			fi
+			printf '%s\n' 'Stopping the failed background service. Waiting up to 15 seconds for it to exit.' >&2
+			launchctl bootout "$gui" "$plist" >/dev/null 2>&1 || true
+			deadline=$((SECONDS + 15))
+			while (( (remaining = deadline - SECONDS) > 0 )); do
+				if desktop_host_stopped "$gui" "$remaining"; then
+					stopped=true
+					break
+				fi
+				((SECONDS < deadline)) || break
+				sleep 1
+			done
+		fi
+		if ! "$stopped"; then
+			printf '%s\n' 'Could not confirm service exit. Leaving the selected release in place to avoid starting a second service.' >&2
+			printf '%s\n' 'If Orchestrator remains unavailable, quit the app completely and inspect the service logs before retrying.' >&2
+			return 1
+		fi
+		desktop_fallback_started=false
+		select_desktop_release "$previous_target" || return 1
+		printf '%s\n' 'Starting the previous Orchestrator service and waiting up to 30 seconds for readiness.' >&2
+		if launchctl enable "$gui/dev.aoagents.self-hosted" &&
+			launchctl bootstrap "$gui" "$plist" && wait_for_desktop_host 30 "$host_root/current/resources/daemon/ao"; then
+			printf '%s\n' 'The previous Orchestrator service is ready.' >&2
+			return 1
+		fi
+		printf '%s\n' 'Restored the previous host release, but its LaunchAgent did not become ready. Inspect the service logs.' >&2
+		return 1
+	}
 	launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
 	# A disabled label (e.g. toggled off in Login Items) makes bootstrap fail with EIO.
-	launchctl enable "gui/$(id -u)/dev.aoagents.self-hosted"
-	if ! stop_running_daemon; then
-		restore_previous_launch_agent
+	if ! "$launch_app"; then
+		launchctl enable "gui/$(id -u)/dev.aoagents.self-hosted"
+	elif launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" >/dev/null 2>&1; then
+		printf '%s\n' 'Could not unload the previous Orchestrator LaunchAgent.' >&2
 		exit 1
 	fi
-	ln -sfn "$release" "$host_root/current"
-	if ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
+	if "$launch_app"; then
+		desktop_rollback_pending=true
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+	fi
+	if ! stop_running_daemon; then
+		if ! "$launch_app"; then restore_previous_launch_agent; fi
+		exit 1
+	fi
+	if "$launch_app" && ! desktop_processes_gone; then
+		printf '%s\n' 'Could not confirm that the previous service has exited safely.' >&2
+		exit 1
+	fi
+	if "$launch_app"; then
+		select_desktop_release "$release"
+	else
+		ln -sfn "$release" "$host_root/current"
+	fi
+	if "$launch_app"; then
+		app_run_id="apprun-$(python3 -c 'import uuid; print(uuid.uuid4())')"
+		app_env=(--env "AO_APP_RUN_ID=$app_run_id" --env AO_KEEP_DAEMON=1
+			--env "AO_DESKTOP_INSTALL_HANDOFF=$stage" --env "AO_DESKTOP_INSTALL_RELEASE=$release"
+			--env "AO_DAEMON_COMMAND=exec $(printf '%q' "$release/resources/daemon/ao") daemon")
+		for name in AO_DATA_DIR AO_RUN_FILE AO_PORT; do
+			if [[ -n "${!name-}" ]]; then app_env+=(--env "${name}=${!name}"); fi
+		done
+		printf '%s\n' 'Launching Orchestrator. Waiting up to 30 seconds for the desktop to start its service.' >&2
+		open -W "${app_env[@]}" "$app" 9>&- &
+		app_waiter=$!
+		desktop_fallback_at=$((SECONDS + 30))
+		desktop_fallback_checked=false
+		desktop_deadline=$((SECONDS + 120))
+		desktop_progress=$((SECONDS + 10))
+	elif ! launchctl bootstrap "gui/$(id -u)" "$plist"; then
 		restore_previous_launch_agent
 		printf '%s\n' 'Orchestrator LaunchAgent start failed; inspect its logs.' >&2
 		exit 1
 	fi
 fi
 
-# Startup migrations on a large database (a VACUUM can take minutes) keep the
-# daemon alive but unready, so wait while the service process is still running
-# and roll back early only once it has exited.
-service_running() {
-	if [[ "$platform" == Linux ]]; then
-		systemctl --user is-active --quiet ao-self-hosted.service
-	else
-		[[ "$(launchctl print "gui/$(id -u)/dev.aoagents.self-hosted" 2>/dev/null)" == *"state = running"* ]]
-	fi
-}
+ready=false
 for ((attempt = 1; attempt <= 900; attempt++)); do
-	status="$("$host_root/current/resources/daemon/ao" status --json)"
-	state="$(printf '%s' "$status" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("state", ""))')"
-	[[ "$state" == ready ]] && break
-	# Give the service manager a few seconds to spawn the process before trusting "not running".
-	if ((attempt > 5)) && ! service_running; then
-		break
+	if "$launch_app"; then
+		(( (remaining = desktop_deadline - SECONDS) > 0 )) || break
+		if desktop_upgrade_ready "$remaining"; then
+			ready=true
+			break
+		fi
+		if ! "$desktop_fallback_checked" && { ((SECONDS >= desktop_fallback_at)) || ! kill -0 "$app_waiter" 2>/dev/null; }; then
+			desktop_fallback_checked=true
+			if ln -s launch-agent "$stage/daemon-starter" 2>/dev/null; then
+				desktop_fallback=true
+				printf '%s\n' 'Check for a macOS prompt while Orchestrator starts the background service.' >&2
+				if start_desktop_background_service; then ready=true; fi
+				break
+			fi
+		fi
+		kill -0 "$app_waiter" 2>/dev/null || break
+		((SECONDS < desktop_deadline)) || break
+		if ((SECONDS >= desktop_progress)); then
+			if "$desktop_fallback_checked"; then
+				printf 'Still waiting for the desktop daemon (%d seconds remaining).\n' "$((desktop_deadline - SECONDS))" >&2
+			else
+				printf 'Still waiting for the desktop (%d seconds before starting the background service).\n' "$((desktop_fallback_at - SECONDS))" >&2
+			fi
+			desktop_progress=$((SECONDS + 10))
+		fi
+	else
+		status="$("$host_root/current/resources/daemon/ao" status --json)"
+		state="$(status_state <<< "$status")"
+		if [[ "$state" == ready ]]; then ready=true; break; fi
+		# Give the service manager a few seconds to spawn the process before trusting "not running".
+		if ((attempt > 5)) && ! service_running; then
+			break
+		fi
 	fi
-	if ((attempt == 20)); then
+	if ! "$launch_app" && ((attempt == 20)); then
 		printf '%s\n' 'AO is still starting (database migrations can take several minutes); waiting.' >&2
 	fi
 	sleep 1
 done
-[[ "$state" == ready ]] || {
-	if [[ "$platform" == Linux ]]; then
-		restore_previous_service
+if ! "$ready"; then
+	if "$launch_app"; then
+		printf '%s\n' 'The upgraded Orchestrator service did not become ready within the startup wait.' >&2
+		if ! recover_desktop_upgrade wait; then
+			desktop_rollback_pending=false
+			exit 1
+		fi
 	else
-		restore_previous_launch_agent
+		if [[ "$platform" == Linux ]]; then
+			restore_previous_service
+		else
+			restore_previous_launch_agent
+		fi
+		printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
+		exit 1
 	fi
-	printf '%s\n' 'Orchestrator service did not become ready; inspect the service logs.' >&2
-	exit 1
-}
+fi
+desktop_rollback_pending=false
 if "$upgrade"; then
 	install_cli_link
 	prune_old_releases

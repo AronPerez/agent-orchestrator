@@ -703,6 +703,7 @@ export function FleetCanvas({
 					aria-expanded={card.expanded}
 					aria-label={card.label}
 					aria-selected={card.session ? selected : undefined}
+					data-fleet-session={card.session ? box.key : undefined}
 					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", carried?.key === box.key && "border-border-strong bg-interactive-hover", selected && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>

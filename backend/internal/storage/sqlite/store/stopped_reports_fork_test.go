@@ -170,7 +170,7 @@ func TestStoppedReportsOfAProjectAreDueForItsOrchestratorOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			got, err := s.MakeStoppedReportsDue(ctx, receiver.ID, testNow)
+			got, err := s.MakeStoppedReportsDue(ctx, receiver.ID, "", testNow)
 			if err != nil || got != tc.want {
 				t.Fatalf("made due = %d, %v, want %d", got, err, tc.want)
 			}

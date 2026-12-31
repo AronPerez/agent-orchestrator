@@ -1,17 +1,21 @@
 // @vitest-environment node
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
+import { mkdir, mkdtemp, readlink, rm, symlink, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import vm from "node:vm";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { daemonExitWasUngraceful, planDaemonAutoRestart } from "./daemon-auto-restart";
 import { keepDaemonAlive } from "./daemon-owner";
+import { waitForDesktopInstallDaemon } from "./desktop-install-handoff";
 import { createListenPortScanner, parseRunFile } from "../shared/daemon-discovery";
 import { resolveDaemonFromPort, type DaemonProbe, type DaemonProber } from "../shared/daemon-attach";
 import { daemonExitReason } from "../shared/daemon-exit-reason";
-import { bundledDaemonMissingMessage } from "../shared/daemon-launch";
+import { bundledDaemonBinaryName, bundledDaemonMissingMessage } from "../shared/daemon-launch";
 import { childStdioDrained } from "./child-stdio-drained";
+import { finishUpdateQuit } from "./update-quit";
 import { browserDaemonOwnershipDecision, browserRuntimeRecoveryDecision, keepAliveForReplacement, portHolderPidToReplace, shouldReplaceDaemonForStartup } from "../shared/daemon-takeover";
 
 const source = ts.createSourceFile("main.ts", readFileSync(new URL("../main.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
@@ -34,6 +38,9 @@ const controllerSource = source.statements.filter((node) => {
 	);
 }).map((node) => node.getText(source)).join("\n");
 const controller = ts.transpileModule(controllerSource, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+const installedBuildGuardSource = ts.transpileModule(source.statements.find((node) => ts.isVariableStatement(node) &&
+	node.declarationList.declarations.some((declaration) => declaration.name.getText(source) === "installedBuildGuard"))!.getText(source),
+{ compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 const probeSource = ts.transpileModule(source.statements.filter((node) =>
 	ts.isFunctionDeclaration(node) && node.name?.text === "readDaemonProbe",
 ).map((node) => node.getText(source)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
@@ -52,7 +59,7 @@ function deferred<T>() {
 	return { promise, resolve };
 }
 
-function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean } = {}) {
+function setup(platform: "darwin" | "linux" | "win32" = "linux", options: { shell?: boolean; command?: string; devDaemonBinary?: string; env?: Record<string, string>; handoff?: typeof waitForDesktopInstallDaemon } = {}) {
 	let shellEnvReady: Promise<void> = Promise.resolve();
 	let marker: string | Error = JSON.stringify({ pid: 42, port: 3001 });
 	const read = vi.fn(async () => {
@@ -70,7 +77,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		return child;
 	});
 	const ipc = new Map<string, () => Promise<unknown> | unknown>();
-	const app = Object.assign(new EventEmitter(), { isPackaged: false, getAppPath: () => "/owned/lab", quit: vi.fn() });
+	const app = Object.assign(new EventEmitter(), { isPackaged: false, getAppPath: () => "/owned/lab", quit: vi.fn(), exit: vi.fn(), getPath: () => "/owned/electron" });
 	const fetch = vi.fn(async (_url: string, _init: RequestInit): Promise<Response> => new Response(null, { status: 204 }));
 	const replace = vi.fn(async () => undefined);
 	const inspect = vi.fn(async (_launch?: unknown, _probe?: DaemonProber): Promise<unknown> => null);
@@ -81,11 +88,12 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 	const supervisorDisposed = vi.fn();
 	const establishSupervisorLink = vi.fn();
 	const daemonEnv = vi.fn((keep: boolean) => ({ AO_OWNER: keep ? "persistent" : "app" }));
-	const env: Record<string, string | undefined> = {};
+	const env: Record<string, string | undefined> = { ...options.env };
 	const lifecycleLog = vi.fn();
 	const planDaemonSpawnIsolation = vi.fn(async (): Promise<unknown> => ({ kind: "unchanged", reason: "disabled" }));
 	const applyDaemonOomScoreAdj = vi.fn(() => 300);
-	const openSync = vi.fn(() => 73);
+	const logDrain = { output: 73, close: vi.fn() };
+	const openDesktopDaemonLog = vi.fn(async () => logDrain);
 	let updateRestart = false;
 	let quitEventHeld = Promise.resolve();
 	const quitTelemetry = { begin: vi.fn(), finish: vi.fn((_result: string) => quitEventHeld) };
@@ -94,7 +102,7 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		installedBuildGuard: undefined,
 		lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj,
 		console, Date, AbortSignal, fetch, setTimeout, clearTimeout, setInterval, clearInterval, Buffer, path,
-		openSync, closeSync: vi.fn(),
+		openDesktopDaemonLog, bundledDaemonBinaryName, desktopDataDir: "/owned/data",
 		process: { env, platform, resourcesPath: "/owned/lab", kill },
 		os: { homedir: () => "/owned/home" }, app, ipcMain: { handle: (name: string, handler: () => unknown) => ipc.set(name, handler) },
 		browserQuitRequested: false, daemonOutput: "", supervisorLink: { dispose: supervisorDisposed }, appRunId: "test-app",
@@ -102,10 +110,11 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		getShellWebContents: () => undefined,
 		forceReplaceAdoptedRequested: false, cachedShellEnv: {}, earlyShellEnvProbe: null,
 		repairDevAcpRuntime: async () => undefined, ensureShellEnv: () => shellEnvReady, retryFailedEarlyShellEnvProbe: async () => undefined,
-		resolveDaemonLaunch: () => ({ command: "/owned/ao", args: [], cwd: "/owned/data", source: "override", shell: options.shell ?? false }),
-		daemonLaunchEnv: () => ({}), inspectExistingDaemon: inspect, browserDaemonOwnershipDecision,
+		resolveDaemonLaunch: () => ({ command: options.command ?? "/owned/ao", args: [], cwd: "/owned/data", source: options.shell ? "configured" : "dev", shell: options.shell ?? false }),
+		daemonLaunchEnv: () => ({ AO_DEV_DAEMON_BINARY: options.devDaemonBinary }), inspectExistingDaemon: inspect, browserDaemonOwnershipDecision,
 		shouldReplaceDaemonForStartup, keepAliveForReplacement, gracefullyReplaceDaemonForBrowser: replace,
 		shouldLinkOnAttach: () => false, establishSupervisorLink, resolveDaemonFromPort: direct,
+		waitForDesktopInstallDaemon: options.handoff ?? waitForDesktopInstallDaemon,
 		resolvedDaemonPort: () => 3001, readDaemonProbe: probe, daemonIdentityError: () => null, APP_BUILD_IDENTITY: "",
 		runFilePath: () => "/owned/running.json", parseRunFile, readFile: read, rm: unlink,
 		portHolderPidToReplace, readProcessStartMs, processAlive: () => false,
@@ -124,13 +133,13 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		remoteRegistry: { closeAll: async () => undefined }, cloudAgentProxy: { close: async () => undefined }, cloudDesktopProxy: { close: async () => undefined },
 		telemetryPolicyController: null,
 		mainWindow: null, writeWindowState: vi.fn(), captureWindowState: vi.fn(),
-		BaseWindow: { getAllWindows: () => [] }, hideWindowsForQuit: vi.fn(),
+		BaseWindow: { getAllWindows: () => [] }, hideWindowsForQuit: vi.fn(), finishUpdateQuit,
 		isUpdateRestartRequested: () => updateRestart, preserveAgentsOnQuit: false, systemSessionEnding: false,
 		quitTelemetry,
 	});
 	vm.runInContext(`${controller}\nfunction setDaemonStatus(status) { daemonStatus = status; }`, context);
 	return {
-		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openSync, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
+		read, unlink, spawn, children, replace, lifecycleLog, planDaemonSpawnIsolation, applyDaemonOomScoreAdj, openDesktopDaemonLog, logDrain, inspect, direct, probe, readProcessStartMs, kill, killProcess: kill, supervisorDisposed, establishSupervisorLink, daemonEnv, env,
 		fetch, app,
 		enableQuitCleanup() {
 			vm.runInContext('browserCleanupComplete = false; daemonStatus = { state: "ready", port: 3001 };', context);
@@ -149,12 +158,94 @@ function setup(platform: "linux" | "win32" = "linux", options: { shell?: boolean
 		scopeLaunchFailed: () => vm.runInContext("daemonScopeLaunchFailed", context),
 		rejectRuntime: () => vm.runInContext('handleBrowserRuntimeRejection("invalid-token")', context),
 		quit: () => app.emit("before-quit", { preventDefault: vi.fn() }),
+		hangBrowserCleanup(mainWindow: { isDestroyed: () => boolean; destroy: () => void }) {
+			Object.assign(context, { mainWindow, browserCleanupComplete: false, disposeAllBrowserViewHosts: () => new Promise<void>(() => {}) });
+		},
 		crash(code: number | null = 1, signal: string | null = null) { children.at(-1)!.emit("exit", code, signal); },
 	};
 }
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
+
+describe("desktop installer starter claim", () => {
+	it("relaunches an installer-started desktop with the selected release and a fresh launch identity", () => {
+		const env = { AO_APP_RUN_ID: "installer-run", AO_KEEP_DAEMON: "1", AO_DAEMON_COMMAND: "exec /host/releases/old/resources/daemon/ao daemon", AO_DATA_DIR: "/owned/data" };
+		const relaunch = vi.fn(() => ({ ...env }));
+		const context = vm.createContext({
+			process: { platform: "darwin", env }, path, daemonInstallHandoff: "/host/.setup.test", daemonInstallRelease: "/host/releases/old",
+			installedBuildDisk: {}, installedArchive: "/owned/app.asar", createArchiveIdentityReader: () => undefined,
+			InstalledBuildGuard: class { constructor(readonly options: unknown) {} },
+			assertInstalledBuildRestartSafe: undefined, setInstalledBuildReplacementDetected: undefined,
+			setInstalledBuildStatus: undefined, chatDraftRisks: [], preserveAgentsOnQuit: false,
+			app: { relaunch }, desktopQuit: { quitCompletely: vi.fn() },
+		});
+		vm.runInContext(`${installedBuildGuardSource}\ninstalledBuildGuard.options.relaunch()`, context);
+		expect(relaunch).toHaveReturnedWith({ AO_DAEMON_COMMAND: "exec '/host/current/resources/daemon/ao' daemon", AO_DATA_DIR: "/owned/data" });
+	});
+
+	it.each(["manual", "automatic"])("allows %s recovery after the installer handoff has settled", async (trigger) => {
+		const handoff = vi.fn<typeof waitForDesktopInstallDaemon>().mockResolvedValueOnce(true).mockResolvedValue(false);
+		const h = setup("darwin", { handoff, env: { AO_DESKTOP_INSTALL_HANDOFF: "/host/.setup.test", AO_DESKTOP_INSTALL_RELEASE: "/host/releases/old" } });
+		await h.start();
+		h.setMarker(JSON.stringify({ pid: 42, port: 3001, startedAt: new Date().toISOString() }));
+		await vi.advanceTimersByTimeAsync(100);
+		h.crash();
+		if (trigger === "automatic") {
+			await vi.advanceTimersByTimeAsync(1000);
+		} else {
+			await vi.advanceTimersByTimeAsync(0);
+			await h.start();
+		}
+		expect(h.spawn).toHaveBeenCalledTimes(2);
+		expect(handoff).toHaveBeenCalledTimes(1);
+	});
+
+	it("claims the app-owned start before the installer can start a background service", async () => {
+		const directory = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			await expect(waitForDesktopInstallDaemon(directory, "unused", () => false)).resolves.toBe(true);
+			const starter = path.join(directory, "daemon-starter");
+			await expect(symlink("launch-agent", starter)).rejects.toMatchObject({ code: "EEXIST" });
+			await expect(readlink(starter)).resolves.toBe("desktop");
+		} finally {
+			await rm(directory, { recursive: true });
+		}
+	});
+
+	it.each([true, false])("waits for installer cleanup before allowing a late start, upgraded=%s", async (upgraded) => {
+		vi.useRealTimers();
+		const host = await mkdtemp(path.join(tmpdir(), "ao746-qa-"));
+		try {
+			const staging = path.join(host, ".setup.test");
+			const previous = path.join(host, "old");
+			const release = path.join(host, "new");
+			await Promise.all([mkdir(staging), mkdir(previous), mkdir(release)]);
+			const current = path.join(host, "current");
+			await symlink(release, current);
+			await symlink("launch-agent", path.join(staging, "daemon-starter"));
+			const poll = deferred<void>();
+			let attempts = 0;
+			const continued = vi.fn();
+			const boot = waitForDesktopInstallDaemon(staging, release, () => {
+				if (++attempts === 2) poll.resolve();
+				return false;
+			}).then((mayStart) => { continued(mayStart); });
+			await Promise.race([poll.promise, boot]);
+			expect(continued).not.toHaveBeenCalled();
+			if (!upgraded) {
+				await unlink(current);
+				await symlink(previous, current);
+				expect(continued).not.toHaveBeenCalled();
+			}
+			await rm(staging, { recursive: true });
+			await boot;
+			expect(continued).toHaveBeenCalledExactlyOnceWith(upgraded);
+		} finally {
+			await rm(host, { recursive: true });
+		}
+	});
+});
 
 describe("main.ts quit telemetry wiring", () => {
 	it("records a plain quit as other, and holds the daemon stop for the quit event", async () => {
@@ -169,6 +260,20 @@ describe("main.ts quit telemetry wiring", () => {
 		event.resolve();
 		await vi.advanceTimersByTimeAsync(0);
 		expect(h.shutdownDaemonForDesktopQuit).toHaveBeenCalledOnce();
+	});
+
+	it("leaves no window without browser handlers when quit cleanup hangs, and still exits", async () => {
+		const h = setup();
+		const mainWindow = { isDestroyed: () => false, destroy: vi.fn() };
+		h.hangBrowserCleanup(mainWindow);
+		h.quit();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.app.quit).toHaveBeenCalledOnce();
+		expect(mainWindow.destroy).not.toHaveBeenCalled();
+		h.quit();
+		expect(mainWindow.destroy).toHaveBeenCalledOnce();
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(h.app.exit).toHaveBeenCalledExactlyOnceWith(0);
 	});
 
 	it("names an update restart and never holds it for the quit event", async () => {
@@ -581,7 +686,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.lifecycleLog).toHaveBeenCalledWith("daemon_spawned", expect.objectContaining({ daemonPid: 43, oomScoreAdj: 300 }));
 	});
 
-	it("opens no keep-alive log descriptor when a stop lands during isolation planning", async () => {
+	it("starts no keep-alive log drain when a stop lands during isolation planning", async () => {
 		const h = setup();
 		h.env.AO_KEEP_DAEMON = "1";
 		const held = deferred<unknown>();
@@ -592,8 +697,44 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		h.stop();
 		held.resolve({ kind: "unchanged", reason: "disabled" });
 		await starting;
-		expect(h.openSync).not.toHaveBeenCalled();
+		expect(h.openDesktopDaemonLog).not.toHaveBeenCalled();
 		expect(h.spawn).not.toHaveBeenCalled();
+	});
+
+	it("closes the log handoff when a stop lands while the drain connects", async () => {
+		const h = setup("win32");
+		h.env.AO_KEEP_DAEMON = "1";
+		const held = deferred<typeof h.logDrain>();
+		h.openDesktopDaemonLog.mockReturnValueOnce(held.promise);
+		const starting = h.start();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledOnce();
+		h.stop();
+		held.resolve(h.logDrain);
+		await starting;
+		expect(h.logDrain.close).toHaveBeenCalledOnce();
+		expect(h.spawn).not.toHaveBeenCalled();
+	});
+
+	it("starts the keep-alive drain from the resolved Windows dev binary", async () => {
+		const command = "/owned/lab/daemon/dev-123-456/ao.exe";
+		const h = setup("win32", { command });
+		h.env.AO_KEEP_DAEMON = "1";
+		await h.start();
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(command, path.join("/owned/home", ".ao"));
+		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({
+			stdio: ["pipe", h.logDrain.output, h.logDrain.output],
+		}));
+	});
+
+	it("uses the dev helper separately from a configured shell command", async () => {
+		const command = "custom-wrapper ao daemon";
+		const devDaemonBinary = "/owned/lab/daemon/dev-123-456/ao.exe";
+		const h = setup("win32", { shell: true, command, devDaemonBinary });
+		h.env.AO_KEEP_DAEMON = "1";
+		await h.start();
+		expect(h.openDesktopDaemonLog).toHaveBeenCalledWith(devDaemonBinary, path.join("/owned/home", ".ao"));
+		expect(h.spawn).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
 	});
 
 	it("does not spawn from a normal start when quit proceeds during isolation planning", async () => {
@@ -944,7 +1085,7 @@ describe("main.ts daemon lifecycle wiring with controlled I/O", () => {
 		expect(h.daemonEnv.mock.calls.map(([value]) => value)).toEqual([keep, keep]);
 		for (const [, , options] of h.spawn.mock.calls) {
 			expect(options.env.AO_OWNER).toBe(keep ? "persistent" : "app");
-			expect(options.stdio).toEqual(keep ? ["pipe", 73, 73] : "pipe");
+			expect(options.stdio).toEqual(keep ? ["pipe", h.logDrain.output, h.logDrain.output] : "pipe");
 		}
 		for (const child of h.children) expect(child.unref).toHaveBeenCalledTimes(keep ? 1 : 0);
 		expect(h.establishSupervisorLink).toHaveBeenCalledTimes(keep ? 0 : 2);

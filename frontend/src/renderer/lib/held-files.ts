@@ -49,6 +49,10 @@ const saving = new Set<string>();
 const heldAs = new WeakMap<Blob, [scope: string, id: string]>();
 // By file id, the prepared workspace it was staged in. A reload forgets it, and starts another workspace.
 const stagedIn = new Map<string, string>();
+// The files of messages kept outside the drafts, which may still come back to a box.
+let keptElsewhere: () => string[] = () => [];
+// By scope, which prepared workspaces the box on screen can use.
+const usableIn = new Map<string, (preparation: string) => boolean>();
 
 keepUploadsWith(async (file, upload) => {
 	const key = heldAs.get(file);
@@ -61,6 +65,11 @@ keepUploadsWith(async (file, upload) => {
 		// A retry after a reload then uploads the file again.
 	}
 });
+
+/** Has the copies of these files kept too. */
+export function keepHeldFilesOf(ids: () => string[]): void {
+	keptElsewhere = ids;
+}
 
 function fileOf({ file, data, name, mimeType }: FileAttachment): File | undefined {
 	if (file) return file;
@@ -124,22 +133,47 @@ export function noteStagedIn(preparation: string, files: readonly FileAttachment
 	for (const { id } of files) stagedIn.set(id, preparation);
 }
 
+/** Whether the box can use this prepared workspace. It may have moved to another project while a file was copied there. */
+export function canUseStagedIn(scope: ChatDraftScope, preparation: string): boolean {
+	return usableIn.get(chatDraftScopeKey(scope))?.(preparation) ?? true;
+}
+
+const isLost = (id: string, path: string | undefined, isAlive: (preparation: string) => boolean) =>
+	Boolean(path) && !isCloudAttachmentReference(path) && !isAlive(stagedIn.get(id) ?? "");
+
 /**
- * Turns the draft's files whose prepared workspace is gone into held ones, before a box shows them: the box reads
- * them back from their copies. A picture written into the text loses its place there. A send still out is left as it went.
+ * Turns the draft's files whose prepared workspace is gone, or is another project's, into held ones, before a box shows
+ * them: the box reads them back from their copies. A picture written into the text loses its place there. A send still
+ * out is left as it went.
  */
 export function releaseLostStagedFiles(scope: ChatDraftScope, isAlive: (preparation: string) => boolean): void {
+	usableIn.set(chatDraftScopeKey(scope), isAlive);
 	const loaded = loadChatSessionDraft(scope);
 	if (!loaded.ok || loaded.draft.composer.delivery) return;
 	const { text, attachments } = loaded.draft.composer;
-	const lost = attachments.filter(({ id, path }) => path && !isCloudAttachmentReference(path) && !isAlive(stagedIn.get(id) ?? ""));
+	const lost = attachments.filter(({ id, path }) => isLost(id, path, isAlive));
 	if (lost.length === 0) return;
 	if (!writeChatAttachments(scope, attachments.map((file) => lost.includes(file) ? { ...file, path: "" } : file)).ok) return;
 	forgetStagedPaths(chatDraftScopeKey(scope), new Set(lost.map(({ id }) => id)));
 	writeChatComposerText(scope, lost.reduce((rest, { path }) => removeInlineImagePath(rest, path), text));
 }
 
-/** Deletes every copy the saved draft no longer names, in the box or in a send still out or unanswered. */
+/** Does the same to a message on its way back into a box already open: its workspace may have gone while it was out. */
+export function releaseLostReturn(scope: ChatDraftScope, text: string, files: readonly FileAttachment[]): { text: string; files: FileAttachment[] } {
+	const isAlive = usableIn.get(chatDraftScopeKey(scope)) ?? (() => true);
+	let rest = text;
+	const released = files.map((file) => {
+		if (!isLost(file.id, file.stagedPath, isAlive)) return file;
+		rest = removeInlineImagePath(rest, file.stagedPath!);
+		return { ...file, stagedPath: undefined };
+	});
+	return { text: rest, files: released };
+}
+
+/**
+ * Deletes every copy that neither the saved draft names, in the box or in a send still out or unanswered, nor a message
+ * kept elsewhere that can still come back.
+ */
 export async function pruneHeldFiles(scope: ChatDraftScope): Promise<void> {
 	if (typeof indexedDB === "undefined") return;
 	const prefix = chatDraftScopeKey(scope);
@@ -149,7 +183,8 @@ export async function pruneHeldFiles(scope: ChatDraftScope): Promise<void> {
 		const loaded = loadChatSessionDraft(scope);
 		if (!loaded.ok) return;
 		const { unsent, composer: { attachments, delivery } } = loaded.draft;
-		const named = new Set([...attachments, ...(delivery?.draft?.attachments ?? []), ...(unsent?.draft?.attachments ?? [])].map(({ id }) => id));
+		const drafted = [...attachments, ...(delivery?.draft?.attachments ?? []), ...(unsent?.draft?.attachments ?? [])].map(({ id }) => id);
+		const named = new Set([...drafted, ...keptElsewhere()]);
 		for (const key of keys) {
 			const held = keyOf(scope, key[1]);
 			if (named.has(key[1]) || saving.has(held)) continue;

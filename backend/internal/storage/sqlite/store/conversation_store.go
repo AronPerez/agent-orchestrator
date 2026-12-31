@@ -1256,7 +1256,20 @@ func (s *Store) ListLatestTurnOutcomes(ctx context.Context, ids []domain.Session
 // Chat turn failed, that turn's error ("" when the provider gave none).
 // Sessions whose latest turn did not fail are absent from the result.
 func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]string, error) {
-	out := make(map[domain.SessionID]string)
+	turns, err := s.FailedLatestTurns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[domain.SessionID]string, len(turns))
+	for id, turn := range turns {
+		out[id] = turn.Error
+	}
+	return out, nil
+}
+
+// FailedLatestTurns is ListFailedLatestTurns with when each turn failed and whether it continues by itself.
+func (s *Store) FailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.FailedTurn, error) {
+	out := make(map[domain.SessionID]domain.FailedTurn)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -1269,7 +1282,11 @@ func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionI
 		return nil, errors.Errorf("list failed latest turns: %w", err)
 	}
 	for _, row := range rows {
-		out[domain.SessionID(row.SessionID)] = row.ErrorMessage
+		at := row.RequestedAt
+		if row.CompletedAt.Valid {
+			at = row.CompletedAt.Time
+		}
+		out[domain.SessionID(row.SessionID)] = domain.FailedTurn{Error: row.ErrorMessage, At: at, Resumes: row.UsageLimitAutoResume != 0}
 	}
 	return out, nil
 }
@@ -1340,7 +1357,7 @@ func (s *Store) HasDispatchedConversationTurn(ctx context.Context, conversationI
 // TurnByProviderID is the conversation's turn the provider knows as
 // providerTurnID.
 func (s *Store) TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error) {
-	row, err := s.qr.SelectConversationTurnByProviderID(ctx, gen.SelectConversationTurnByProviderIDParams{
+	row, err := s.conversationReader(ctx).SelectConversationTurnByProviderID(ctx, gen.SelectConversationTurnByProviderIDParams{
 		ConversationID: conversationID, ProviderTurnID: providerTurnID,
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2253,7 +2270,7 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 		defer s.writeMu.Unlock()
 	}
 	return s.inTx(ctx, "settle orphaned turns", func(q *gen.Queries) error {
-		heldConversationID, err := heldQueueForSettlement(ctx, q, resumedConversationID, now)
+		heldConversationID, err := heldQueueForSettlement(ctx, q, session, resumedConversationID, now)
 		if err != nil {
 			return err
 		}
@@ -2286,26 +2303,60 @@ func (s *Store) SettleOrphanedTurns(ctx context.Context, session domain.SessionI
 
 // The failure records the hold. Inferring one from history here would undo a
 // release or inherit the previous provider's failure after a switch.
-func heldQueueForSettlement(ctx context.Context, q *gen.Queries, conversationID string, now time.Time) (string, error) {
+func heldQueueForSettlement(ctx context.Context, q *gen.Queries, session domain.SessionID, conversationID string, now time.Time) (string, error) {
 	if conversationID == "" {
 		return "", nil
 	}
 	held, err := conversationQueueHeld(ctx, q, conversationID, now)
-	if !held {
+	if err == nil && !held {
+		held, err = queueWaitsForAccountMove(ctx, q, session, conversationID, true)
+	}
+	if err != nil || !held {
 		return "", err
 	}
 	return conversationID, nil
 }
 
+// queueWaitsForAccountMove reports a queue that the session's latest account move
+// keeps behind a request a usage limit stopped, once it has ended only with
+// afterMove. Failing that queue would hide the request from every later resume.
+func queueWaitsForAccountMove(ctx context.Context, q *gen.Queries, session domain.SessionID, conversationID string, afterMove bool) (bool, error) {
+	latestMove, err := q.GetLatestSessionInterfaceTransition(ctx, session)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.Errorf("read latest account move of %s: %w", session, err)
+	}
+	if move := transitionRowToDomain(latestMove); !move.AccountMove() || (!move.Active() && !afterMove) {
+		return false, nil
+	}
+	row, err := q.SelectLatestAutoResumeConversationTurn(ctx, conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.Errorf("read latest request of %s: %w", conversationID, err)
+	}
+	latest := turnToDomain(row)
+	return latest.State == domain.TurnStateFailed && latest.UsageLimit != nil && latest.RolledBackAt == nil, nil
+}
+
 // SettleStrandedActivities settles rows on finished turns and child runs or idle
 // compactions whose controller state cannot be restored, including live reconnects.
-func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time) error {
+// The rows named in stillRunning are left as they are.
+func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID string, now time.Time, stillRunning ...string) error {
+	kept, err := json.Marshal(stillRunning)
+	if err != nil {
+		return errors.Errorf("encode the running activities of %s: %w", conversationID, err)
+	}
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 	if err := q.SettleStrandedConversationActivities(ctx,
 		gen.SettleStrandedConversationActivitiesParams{
 			UpdatedAt:      now,
 			ConversationID: conversationID,
+			StillRunning:   string(kept),
 		}); err != nil {
 		return errors.Errorf("settle stranded activities in %s: %w", conversationID, err)
 	}
@@ -2322,8 +2373,12 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 // SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
-	q, unlock := s.conversationWriter(ctx)
-	defer unlock()
+	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
+		return settleUnboundRunningTurn(ctx, q, conversationID, session, turnID, now)
+	})
+}
+
+func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	turn, err := q.SelectConversationTurnByID(ctx, turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -2360,7 +2415,7 @@ func (s *Store) CleanupOwnedControllerWork(
 	keepHeldQueue bool,
 	now time.Time,
 ) (owned bool, err error) {
-	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, keepHeldQueue, false, false)
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, keepHeldQueue, false, false, false)
 }
 
 // CleanupOwnedControllerWorkKeepingWaiting settles owned work like a stop, but
@@ -2371,7 +2426,18 @@ func (s *Store) CleanupOwnedControllerWorkKeepingWaiting(
 	conversationID, generation string,
 	now time.Time,
 ) (owned bool, err error) {
-	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, false, true)
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, false, false, true)
+}
+
+// CleanupOwnedControllerWorkAfterExit is CleanupOwnedControllerWork for an agent
+// stopped while its session stays: a queue an account move left waiting is kept.
+func (s *Store) CleanupOwnedControllerWorkAfterExit(
+	ctx context.Context,
+	session domain.SessionID,
+	conversationID, generation string,
+	now time.Time,
+) (owned bool, err error) {
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, true, false, false)
 }
 
 // CleanupOwnedControllerWorkForQuit settles owned work during an explicit
@@ -2383,7 +2449,7 @@ func (s *Store) CleanupOwnedControllerWorkForQuit(
 	conversationID, generation string,
 	now time.Time,
 ) (owned bool, err error) {
-	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, true, false)
+	return s.cleanupOwnedControllerWorkWithMode(ctx, session, conversationID, generation, now, false, true, true, false)
 }
 
 func (s *Store) cleanupOwnedControllerWorkWithMode(
@@ -2391,10 +2457,10 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	session domain.SessionID,
 	conversationID, generation string,
 	now time.Time,
-	keepHeldQueue, interruptOnQuit, keepWaiting bool,
+	keepHeldQueue, keepMovedQueue, interruptOnQuit, keepWaiting bool,
 ) (owned bool, err error) {
 	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
-		return s.cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit, keepWaiting)
+		return s.cleanupOwnedControllerWork(ctx, q, session, conversationID, generation, now, keepHeldQueue, keepMovedQueue, interruptOnQuit, keepWaiting)
 	}
 
 	s.writeMu.Lock()
@@ -2403,7 +2469,7 @@ func (s *Store) cleanupOwnedControllerWorkWithMode(
 	err = s.inTx(ctx, "clean up owned Chat controller work", func(q *gen.Queries) error {
 		var cleanupErr error
 		owned, cleanupErr = s.cleanupOwnedControllerWork(
-			ctx, q, session, conversationID, generation, now, keepHeldQueue, interruptOnQuit, keepWaiting)
+			ctx, q, session, conversationID, generation, now, keepHeldQueue, keepMovedQueue, interruptOnQuit, keepWaiting)
 		return cleanupErr
 	})
 	return owned, err
@@ -2516,7 +2582,7 @@ func (s *Store) cleanupOwnedControllerWork(
 	session domain.SessionID,
 	conversationID, generation string,
 	now time.Time,
-	keepHeldQueue, interruptOnQuit, keepWaiting bool,
+	keepHeldQueue, keepMovedQueue, interruptOnQuit, keepWaiting bool,
 ) (bool, error) {
 	owner, err := q.GetSession(ctx, session)
 	if err != nil {
@@ -2547,24 +2613,31 @@ func (s *Store) cleanupOwnedControllerWork(
 			}); err != nil {
 			return false, errors.Errorf("settle detached subagent activities in %s: %w", conversationID, err)
 		}
-	}
-	var heldConversationID string
-	if keepWaiting && currentOwner {
-		heldConversationID = conversationID
-	} else if keepHeldQueue && currentOwner {
-		heldConversationID, err = heldQueueForSettlement(ctx, q, conversationID, now)
-		if err != nil {
+		if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
 			return false, err
 		}
 	}
+	var heldConversationID string
+	if currentOwner {
+		if keepWaiting {
+			heldConversationID = conversationID
+		} else if keepHeldQueue {
+			heldConversationID, err = heldQueueForSettlement(ctx, q, session, conversationID, now)
+		} else {
+			var waits bool
+			if waits, err = queueWaitsForAccountMove(ctx, q, session, conversationID, keepMovedQueue); waits {
+				heldConversationID = conversationID
+			}
+		}
+	}
+	if err != nil {
+		return false, err
+	}
 	if err := s.settleMarkingUndelivered(ctx, q, session, now, func() error {
-		// A quit ends started work first, so only what still waits is failed below.
-		if interruptOnQuit {
-			if err := q.InterruptStoppedControllerTurns(ctx,
-				gen.InterruptStoppedControllerTurnsParams{
-					CompletedAt:        sql.NullTime{Time: now, Valid: true},
-					HandledBySessionID: session,
-				}); err != nil {
+		if interruptOnQuit && heldConversationID == "" {
+			if err := q.InterruptStoppedControllerTurns(ctx, gen.InterruptStoppedControllerTurnsParams{
+				CompletedAt: sql.NullTime{Time: now, Valid: true}, HandledBySessionID: session,
+			}); err != nil {
 				return errors.Errorf("interrupt stopped turns: %w", err)
 			}
 		}
@@ -2661,6 +2734,9 @@ func cleanupOwnedReviewControllerWork(
 		UpdatedAt: now, ConversationID: conversationID, ReviewID: review,
 	}); err != nil {
 		return false, errors.Errorf("settle reviewer activities for %s: %w", reviewID, err)
+	}
+	if err := failLostTurnlessTools(ctx, q, conversationID, now); err != nil {
+		return false, err
 	}
 	if err := q.SettleOrphanedReviewTurns(ctx, gen.SettleOrphanedReviewTurnsParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID, ReviewID: review,
@@ -3365,12 +3441,18 @@ func (s *Store) ReleaseQueuedComposerSwitch(ctx context.Context, conversationID,
 	})
 }
 
-// ConversationQueueHeld reports whether a usage limit that has not reset holds the conversation's queue.
+// ConversationQueueHeld reports whether the conversation's queue waits for a usage
+// limit that has not reset, or for the resume its account move was asked for.
 func (s *Store) ConversationQueueHeld(ctx context.Context, conversationID string, now time.Time) (bool, error) {
 	return conversationQueueHeld(ctx, s.conversationReader(ctx), conversationID, now)
 }
 
 func conversationQueueHeld(ctx context.Context, q *gen.Queries, conversationID string, now time.Time) (bool, error) {
+	if resuming, err := q.ConversationAwaitsMoveResume(ctx, conversationID); err != nil {
+		return false, errors.Errorf("read pending resume of %s: %w", conversationID, err)
+	} else if resuming {
+		return true, nil
+	}
 	row, err := q.SelectConversationQueueHoldTurn(ctx, conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
@@ -3496,6 +3578,11 @@ func (s *Store) ClaimQueuedBatch(ctx context.Context, conversationID string, dis
 			}
 		}
 		if dispatch && len(batch) > 0 {
+			// A send that failed before it left the queue may have saved its input.
+			cleared, err := q.SetConversationProviderInputText(ctx, gen.SetConversationProviderInputTextParams{ID: batch[0].TurnID})
+			if checkErr := expectBatchRow("clear unsent input of", batch[0].TurnID, cleared, err); checkErr != nil {
+				return checkErr
+			}
 			rows, err := q.MarkConversationTurnStarted(ctx, gen.MarkConversationTurnStartedParams{ID: batch[0].TurnID})
 			if checkErr := expectBatchRow("dispatch queued batch turn", batch[0].TurnID, rows, err); checkErr != nil {
 				return checkErr
@@ -4163,6 +4250,52 @@ func (s *Store) ReorderQueuedTurns(
 	return nil
 }
 
+// PutQueuedTurnFirst moves one queued turn ahead of the rest, in the order the
+// queue runs and in the order the chat shows it.
+func (s *Store) PutQueuedTurnFirst(ctx context.Context, conversationID, turnID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.inTx(ctx, "put queued turn first", func(q *gen.Queries) error {
+		queue, err := q.SelectQueuedConversationTurnOrder(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("list queued turns of %s: %w", conversationID, err)
+		}
+		at := slices.IndexFunc(queue, func(row gen.SelectQueuedConversationTurnOrderRow) bool { return row.ID == turnID })
+		if at < 0 {
+			return errors.Errorf("%w: %s", ErrQueuedTurnNotAvailable, turnID)
+		}
+		ids := []string{turnID}
+		for i, row := range queue {
+			if i != at {
+				ids = append(ids, row.ID)
+			}
+		}
+		var last time.Time
+		for i, id := range ids {
+			place := queue[i].RequestedAt
+			if i > 0 && !place.After(last) {
+				place = last.Add(time.Microsecond)
+			}
+			last = place
+			if _, err := q.UpdateQueuedConversationTurnRequestedAt(ctx, gen.UpdateQueuedConversationTurnRequestedAtParams{
+				RequestedAt: place, ID: id, ConversationID: conversationID,
+			}); err != nil {
+				return errors.Errorf("move queued turn %s: %w", id, err)
+			}
+		}
+		conversation, err := q.SelectConversationByID(ctx, conversationID)
+		if err != nil {
+			return errors.Errorf("read conversation %s: %w", conversationID, err)
+		}
+		if err := q.MarkQueuedTurnsReleasedAfter(ctx, gen.MarkQueuedTurnsReleasedAfterParams{
+			Sequence: sql.NullInt64{Int64: conversation.LatestSequence, Valid: true}, ConversationID: conversationID,
+		}); err != nil {
+			return errors.Errorf("place queued turns of %s: %w", conversationID, err)
+		}
+		return nil
+	})
+}
+
 // QueuedTurnMessage reads the durable text and content without exposing image
 // bytes to the renderer.
 func (s *Store) QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error) {
@@ -4750,6 +4883,34 @@ func (s *Store) ResolveApproval(
 	return nil
 }
 
+// UpdatePendingInput rewrites a question that is still open, and reports false once it is answered or closed.
+func (s *Store) UpdatePendingInput(ctx context.Context, conversationID, requestID, summary, detailJSON string, now time.Time) (bool, error) {
+	q, unlock := s.conversationWriter(ctx)
+	defer unlock()
+	rows, err := q.UpdatePendingConversationInput(ctx, gen.UpdatePendingConversationInputParams{
+		Summary: summary, DetailJson: detailJSON, UpdatedAt: now, ConversationID: conversationID, RequestID: requestID,
+	})
+	if err != nil {
+		return false, errors.Errorf("update input %s: %w", requestID, err)
+	}
+	return rows > 0, nil
+}
+
+// LastReviewAnswer reports whether the user has answered a review question in the project, and the reviewer they last chose.
+func (s *Store) LastReviewAnswer(ctx context.Context, project domain.ProjectID) (reviewer domain.ReviewerConfig, answered bool, err error) {
+	raw, err := s.qr.LastReviewAnswer(ctx, optionalProjectID(project))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ReviewerConfig{}, false, nil
+	}
+	if err != nil {
+		return domain.ReviewerConfig{}, false, errors.Errorf("last review answer in %s: %w", project, err)
+	}
+	if raw != "" && (json.Unmarshal([]byte(raw), &reviewer) != nil || !reviewer.Harness.IsKnown()) {
+		reviewer = domain.ReviewerConfig{}
+	}
+	return reviewer, true, nil
+}
+
 // HasPendingConversationInteractions reports whether the durable conversation
 // still contains an actionable approval or structured-input request.
 func (s *Store) HasPendingConversationInteractions(ctx context.Context, conversationID string) (bool, error) {
@@ -4778,14 +4939,15 @@ func (s *Store) FailPendingApprovals(ctx context.Context, conversationID string,
 // FailPendingInputs closes structured input requests after the provider call
 // waiting for them has gone away. Keeping this separate from approvals preserves
 // the activity-kind boundary even though both use the same pending/resolved state
-// machine.
-func (s *Store) FailPendingInputs(ctx context.Context, conversationID string, now time.Time) error {
+// machine. Requests whose id starts with a non-empty keptPrefix stay open.
+func (s *Store) FailPendingInputs(ctx context.Context, conversationID, keptPrefix string, now time.Time) error {
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
 	if err := q.FailPendingConversationInputs(ctx,
 		gen.FailPendingConversationInputsParams{
 			UpdatedAt:      now,
 			ConversationID: conversationID,
+			KeptPrefix:     keptPrefix,
 		}); err != nil {
 		return errors.Errorf("fail pending inputs for %s: %w", conversationID, err)
 	}
@@ -4817,6 +4979,23 @@ func (s *Store) ProjectReviewProviderEvent(
 	project func(context.Context) error,
 ) (bool, error) {
 	return s.projectProviderEvent(ctx, conversationID, session, reviewID, generation, providerEventID, method, payloadJSON, now, project)
+}
+
+// WithConversationProjectionTx runs fn inside one projection write transaction, joining an active one.
+func (s *Store) WithConversationProjectionTx(ctx context.Context, fn func(context.Context) error) error {
+	if q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries); ok && q != nil {
+		if _, ok := ctx.Value(conversationProjectionDBKey{}).(gen.DBTX); !ok {
+			return errors.New("projection transaction database is missing")
+		}
+		return fn(ctx)
+	}
+	if err := s.writeMu.LockContext(ctx); err != nil {
+		return err
+	}
+	defer s.writeMu.Unlock()
+	return s.inTxDB(ctx, "conversation projection batch", func(q *gen.Queries, db gen.DBTX) error {
+		return fn(projectionContext(ctx, q, db))
+	})
 }
 
 func (s *Store) projectProviderEvent(
@@ -5300,6 +5479,8 @@ type ConversationSnapshot struct {
 	// AfterSequence is the floor a range read applied, or zero.
 	AfterSequence     int64
 	BatchedDeliveries []domain.ConversationBatchedDelivery
+	// OpenQuestions are pending questions older than the page, oldest first.
+	OpenQuestions []domain.ConversationActivity
 }
 
 // DefaultConversationPageSize is the standard number of messages in a conversation page.
@@ -5696,6 +5877,7 @@ func (s *Store) loadConversationSnapshotRange(
 		turn.HasRetryAttempt = row.HasRetryAttempt
 		turn.HasHumanPrompt = row.HasHumanPrompt
 		turn.HasEventPrompt = row.HasEventPrompt
+		turn.UserPrompted = (row.HasHumanPrompt || row.HasEventPrompt) && !row.HasUnauthoredPrompt
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -5723,6 +5905,17 @@ func (s *Store) loadConversationSnapshotRange(
 	for i := len(activityRows) - 1; i >= 0; i-- {
 		if activityRows[i].Sequence >= oldest && activityRows[i].Sequence > floor {
 			snapshot.Activities = append(snapshot.Activities, activityToDomain(activityRows[i]))
+		}
+	}
+	if hasMore {
+		questions, err := s.qr.SelectOpenConversationQuestions(ctx, gen.SelectOpenConversationQuestionsParams{
+			ConversationID: conversationID, AfterSequence: floor, BeforeSequence: oldest,
+		})
+		if err != nil {
+			return ConversationSnapshot{}, errors.Errorf("select open questions: %w", err)
+		}
+		for _, row := range questions {
+			snapshot.OpenQuestions = append(snapshot.OpenQuestions, activityToDomain(row))
 		}
 	}
 	return snapshot, nil
@@ -5805,7 +5998,7 @@ func (s *Store) LoadConversationSnapshot(
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
-	promptOrigins, err := s.conversationPromptOrigins(ctx, conversationID)
+	turnPrompts, err := s.conversationTurnPrompts(ctx, conversationID)
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
@@ -5836,8 +6029,9 @@ func (s *Store) LoadConversationSnapshot(
 	for _, row := range turnRows {
 		turn := turnToDomain(row)
 		turn.HasRetryAttempt = retriedSources[turn.ID]
-		turn.HasHumanPrompt = promptOrigins[turn.ID][domain.MessageOriginHuman]
-		turn.HasEventPrompt = promptOrigins[turn.ID][domain.MessageOriginAutomation]
+		prompts := turnPrompts[turn.ID]
+		turn.HasHumanPrompt, turn.HasEventPrompt = prompts.human, prompts.event
+		turn.UserPrompted = (prompts.human || prompts.event) && !prompts.unauthored
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -5882,20 +6076,21 @@ func (s *Store) conversationRetriedSources(ctx context.Context, conversationID s
 	return sources, nil
 }
 
-func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID string) (map[string]map[domain.MessageOrigin]bool, error) {
+type turnPromptFacts struct{ human, event, unauthored bool }
+
+func (s *Store) conversationTurnPrompts(ctx context.Context, conversationID string) (map[string]turnPromptFacts, error) {
 	rows, err := s.qr.SelectConversationPromptOrigins(ctx, conversationID)
 	if err != nil {
 		return nil, errors.Errorf("select conversation prompt origins: %w", err)
 	}
-	turns := make(map[string]map[domain.MessageOrigin]bool, len(rows))
+	turns := make(map[string]turnPromptFacts, len(rows))
 	for _, row := range rows {
-		if turns[row.TurnID] == nil {
-			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
-		}
-		turns[row.TurnID][row.Origin] = true
-		if row.IsSessionBrief {
-			turns[row.TurnID][domain.MessageOriginAutomation] = true
-		}
+		prompts := turns[row.TurnID]
+		event := row.Origin == domain.MessageOriginAutomation
+		prompts.human = prompts.human || !event
+		prompts.event = prompts.event || event || row.IsSessionBrief
+		prompts.unauthored = prompts.unauthored || (event && row.AuthoredByUser == 0)
+		turns[row.TurnID] = prompts
 	}
 	return turns, nil
 }
@@ -6338,9 +6533,36 @@ func activityToDomain(row gen.ConversationActivity) domain.ConversationActivity 
 	return activity
 }
 
-// ProviderEventsSince reads the raw provider-event archive forward from an id.
-// This is the recovery path: when a projection turns out to be wrong, these rows
-// are the only account of what the provider actually said.
+// ProviderEventRetentionHead captures the last ID in a retention scan.
+func (s *Store) ProviderEventRetentionHead(ctx context.Context) (int64, error) {
+	return s.qr.ProviderEventRetentionHead(ctx)
+}
+
+// PruneProviderEventPayloads clears eligible payloads in one window up to the scan head.
+func (s *Store) PruneProviderEventPayloads(ctx context.Context, before time.Time, afterID, scanHead, batchSize int64) (int64, int64, error) {
+	if batchSize <= 0 {
+		return 0, 0, errors.New("provider event retention requires a positive batch size")
+	}
+	throughID, err := s.qr.ProviderEventPayloadWindowEnd(ctx, gen.ProviderEventPayloadWindowEndParams{
+		AfterID: afterID, ThroughID: scanHead, BatchSize: min(batchSize, 1024),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("find provider event retention window: %w", err)
+	}
+	if throughID == 0 {
+		return 0, 0, nil
+	}
+	before = before.UTC()
+	n, err := s.qw.PruneProviderEventPayloadWindow(ctx, gen.PruneProviderEventPayloadWindowParams{
+		AfterID: afterID, ThroughID: throughID, BeforeAt: before.String(), EndedBefore: before.Format(time.DateTime),
+	})
+	if err != nil {
+		return 0, 0, errors.Errorf("prune provider event payloads: %w", err)
+	}
+	return throughID, n, nil
+}
+
+// ProviderEventsSince reads retained raw provider payloads forward from an id.
 func (s *Store) ProviderEventsSince(
 	ctx context.Context,
 	conversationID string,
@@ -6425,6 +6647,7 @@ func (s *Store) turnPrompt(ctx context.Context, conversationID, turnID string, s
 		SenderSessionID:     row.SenderSessionID,
 		SenderProjectID:     row.SenderProjectID,
 		SenderDisplayName:   row.SenderDisplayName,
+		SenderHost:          senderHostOf(row.SenderHostID, row.SenderHostSessionID, row.SenderHostProjectID),
 		Continuation:        row.Continuation != 0,
 		Text:                row.Text,
 		ProviderInputText:   row.ProviderInputText,

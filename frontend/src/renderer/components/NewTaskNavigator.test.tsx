@@ -95,6 +95,15 @@ describe("NewTaskNavigator", () => {
 		]);
 	});
 
+	it("takes the manager along, but not where another project opens", () => {
+		renderNavigator();
+		act(() => useUiStore.getState().requestNewTask("proj-1", undefined, { managerId: "release" }));
+		act(() => useUiStore.getState().requestNewTask("proj-1"));
+		act(() => useUiStore.getState().requestNewTask("proj-2", "box-a", { managerId: "release" }));
+		act(() => useUiStore.getState().requestNewTask("agent-1", undefined, { managerId: "release" }));
+		expect(navigateMock.mock.calls.map(([target]) => target.search.manager)).toEqual(["release", undefined, "release", undefined]);
+	});
+
 	it("marks the page only for a report, so the next new chat is a normal one", () => {
 		renderNavigator();
 		act(() => useUiStore.getState().requestNewTask(STANDALONE_WORKSPACE_ID, undefined, { report: true }));

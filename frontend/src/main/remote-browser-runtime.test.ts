@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { attachRemoteBrowserRuntime } from "./remote-browser-runtime";
 import { startRemoteProxy, type ActiveProxy } from "./remote-proxy";
 import { sessionUiKey } from "../renderer/lib/hosts";
-import type { BrowserRuntimeCommand } from "./browser-runtime-link";
+import type { BrowserRuntimeCommand, BrowserRuntimeExecuteContext } from "./browser-runtime-link";
 
 const proxies: ActiveProxy[] = [];
 const servers: Server[] = [];
@@ -129,13 +129,15 @@ describe("remote desktop browser routing", () => {
 
 	it("authenticates the bridge, scopes the panel and tunnels loopback previews", async () => {
 		const host = await remote();
-		const execute = vi.fn(async (cmd: BrowserRuntimeCommand) => ({ url: cmd.args?.url, target: { url: cmd.args?.url }, text: "page text" }));
+		const execute = vi.fn(async (cmd: BrowserRuntimeCommand, _signal: AbortSignal, _context?: BrowserRuntimeExecuteContext) => ({ url: cmd.args?.url, target: { url: cmd.args?.url }, text: "page text" }));
 		attach("host-a", host.proxy, execute);
 		await vi.waitFor(() => expect(host.messages[0]).toMatchObject({ type: "hello", version: 4, runtimeId: expect.any(String), sessions: [] }));
+		expect(host.messages[0]).not.toHaveProperty("run");
 		expect(host.requests[0]).toEqual({ url: "/ao/browser-runtime", auth: "Bearer paired-secret", host: "host-a" });
 		host.send(command);
 		await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
 		const routed = execute.mock.calls[0][0];
+		expect(execute.mock.calls[0][2]?.receivedAt).toEqual(expect.any(Number));
 		expect(routed.sessionId).toBe(sessionUiKey("project-1", "host-a"));
 		const preview = new URL(String(routed.args?.url));
 		expect(preview.hostname).toMatch(/^ao-preview-[a-f0-9]{32}\.localhost$/);
@@ -165,7 +167,7 @@ describe("remote desktop browser routing", () => {
 		} }));
 		host.send({ ...command, requestId: "r2", args: { url: "example.com" } });
 		await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
-		expect(execute.mock.calls[1]).toEqual([expect.objectContaining({ args: { url: "example.com" } }), expect.any(AbortSignal)]);
+		expect(execute.mock.calls[1]).toEqual([expect.objectContaining({ args: { url: "example.com" } }), expect.any(AbortSignal), expect.objectContaining({ receivedAt: expect.any(Number) })]);
 		expect(host.proxy.resolvePreviewUrl("project-1", preview)).toBe(command.args.url);
 		host.send({ type: "ping" });
 		await vi.waitFor(() => expect(host.messages).toContainEqual({ type: "pong" }));
@@ -190,7 +192,7 @@ describe("remote desktop browser routing", () => {
 		expect(execute).not.toHaveBeenCalled();
 	});
 
-	it.each(["vault-describe", "fill-secret", "login"])("refuses the saved-login action %s without running it", async (action) => {
+	it.each(["vault-describe", "fill-secret", "login", "run"])("refuses action %s that requires a local session", async (action) => {
 		const host = await remote();
 		const execute = vi.fn(async () => ({}));
 		attach("host-a", host.proxy, execute);
@@ -211,7 +213,7 @@ describe("remote desktop browser routing", () => {
 		await vi.waitFor(() => expect(host.messages.at(-1)).toMatchObject({ type: "result", requestId: "v1", ok: false }));
 		host.send({ ...command, requestId: "r2", args: { url: "https://example.com/" } });
 		await vi.waitFor(() => expect(execute).toHaveBeenCalledOnce());
-		expect(execute.mock.calls[0]).toEqual([expect.objectContaining({ action: "open", args: { url: "https://example.com/" } }), expect.any(AbortSignal)]);
+		expect(execute.mock.calls[0]).toEqual([expect.objectContaining({ action: "open", args: { url: "https://example.com/" } }), expect.any(AbortSignal), expect.objectContaining({ receivedAt: expect.any(Number) })]);
 		await vi.waitFor(() => expect(host.messages.at(-1)).toMatchObject({ type: "result", requestId: "r2", ok: true }));
 	});
 

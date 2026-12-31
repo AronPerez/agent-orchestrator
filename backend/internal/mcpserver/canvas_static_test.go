@@ -31,15 +31,14 @@ func TestStaticFramePageKeepsACleanPage(t *testing.T) {
 	}
 }
 
-func TestMCPHasNoCanvasToolsWithoutIt(t *testing.T) {
-	t.Setenv(config.EnvCanvas, "")
-	replies := runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, mcpCall("canvas_read", map[string]any{}))
-	for _, tool := range replies[0].Result.Tools {
-		if strings.HasPrefix(tool.Name, "canvas_") {
-			t.Fatalf("listed %s with the canvas off", tool.Name)
-		}
+func TestMCPListsPRSubscribeOnlyWithBackgroundCI(t *testing.T) {
+	t.Setenv(config.EnvBackgroundCI, "")
+	t.Setenv("AO_SESSION_ID", "ao-1")
+	listed := map[string]bool{}
+	for _, tool := range runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools {
+		listed[tool.Name] = true
 	}
-	if replies[1].Error == nil || !strings.Contains(replies[1].Error.Message, `unknown tool "canvas_read"`) {
-		t.Fatalf("canvas_read reply = %+v", replies[1])
+	if !listed["pr_watch"] || listed["pr_subscribe"] || !listed["pr_subscribe_list"] || !listed["pr_subscribe_cancel"] {
+		t.Fatalf("with Background CI off: pr_subscribe=%v pr_subscribe_list=%v pr_subscribe_cancel=%v", listed["pr_subscribe"], listed["pr_subscribe_list"], listed["pr_subscribe_cancel"])
 	}
 }

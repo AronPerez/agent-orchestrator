@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useUiStore } from "../stores/ui-store";
 import { noteRemoteHostAnswered } from "../lib/remote-chat-cache";
+import { queryClient } from "../lib/query-client";
 import { ArchiveModalHost } from "./ArchiveModalHost";
 import { SessionsBoard } from "./SessionsBoard";
 import { TooltipProvider } from "./ui/tooltip";
@@ -67,9 +68,14 @@ vi.mock("../lib/api-client", () => ({
 	apiClient: { GET: mocks.localGet, POST: mocks.localPost },
 	apiErrorCode: (error: { code?: string }) => error?.code,
 	apiErrorMessage: (error: { message?: string }, fallback: string) => error?.message ?? fallback,
+	getApiBaseUrl: () => "http://127.0.0.1:3001",
+	subscribeApiBaseUrl: () => () => undefined,
 }));
 vi.mock("../lib/host-clients", () => ({
-	clientForSessionHost: (hostId?: string) => ({ GET: (...args: unknown[]) => hostId ? mocks.remoteGet(hostId, ...args) : mocks.localGet(...args) }),
+	clientForSessionHost: (hostId?: string) => ({
+		GET: (...args: unknown[]) => hostId ? mocks.remoteGet(hostId, ...args) : mocks.localGet(...args),
+		POST: (...args: unknown[]) => hostId ? mocks.remotePost(hostId, ...args) : mocks.localPost(...args),
+	}),
 	clientForHost: (hostId: string) => ({
 		GET: (...args: unknown[]) => mocks.remoteGet(hostId, ...args),
 		POST: (...args: unknown[]) => mocks.remotePost(hostId, ...args),
@@ -160,6 +166,7 @@ beforeEach(() => {
 afterEach(async () => {
 	cleanup();
 	for (const client of clients.splice(0)) client.clear();
+	queryClient.clear();
 	await new Promise((resolve) => setTimeout(resolve, 0));
 });
 
@@ -182,8 +189,8 @@ it("renders the shared board with host-scoped data, PRs, actions, and navigation
 	expect(mocks.localGet).not.toHaveBeenCalled();
 });
 
-/** The one local read a remote Fleet makes: this computer's host ID, to resolve lineage. */
-const localReadsOtherThanIdentity = () => mocks.localGet.mock.calls.filter(([path]) => path !== "/api/v1/identity");
+/** The one local request a remote Fleet makes: this computer's host ID, to resolve lineage. */
+const localRequestsOtherThanIdentity = () => [...mocks.localGet.mock.calls, ...mocks.localPost.mock.calls].filter(([path]) => path !== "/api/v1/identity");
 
 it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on the selected host", async () => {
 	const { showHost } = renderBoard("box-a");
@@ -202,7 +209,7 @@ it("opens Fleet on A and B with equal project/session IDs and keeps GET/Open on 
 	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix billing, Worker/ }));
 	fireEvent.click(screen.getByRole("button", { name: "Open session" }));
 	expect(mocks.navigate).toHaveBeenLastCalledWith({ to: "/host/$hostId/project/$projectId/session/$sessionId", params: { hostId: "box-b", projectId: "shared", sessionId: "worker-1" }, state: { fleetReturn: expect.objectContaining({ targetKey: fleetSessionKey("shared", "box-b", "worker-1"), scope: { projectId: "shared", machineId: "box-b" } }) } });
-	expect(localReadsOtherThanIdentity()).toHaveLength(0);
+	expect(localRequestsOtherThanIdentity()).toHaveLength(0);
 });
 
 it("passes full remote lineage to Fleet, including an archived orchestrator ancestor", async () => {
@@ -236,7 +243,18 @@ it("keeps cached Fleet accessible offline and does not query the local daemon", 
 	// The details come from the cached session alone, so an offline host needs no read.
 	expect(within(screen.getByRole("group", { name: "Selected session" })).getByRole("button", { name: "Open session" })).toBeVisible();
 	expect(mocks.remoteGet.mock.calls.filter(([, path]) => path.endsWith("/coordination"))).toHaveLength(0);
-	expect(localReadsOtherThanIdentity()).toHaveLength(0);
+	expect(mocks.remotePost).not.toHaveBeenCalled();
+	expect(localRequestsOtherThanIdentity()).toHaveLength(0);
+});
+
+it("offers Change manager in Fleet when the selected host allows it", async () => {
+	mocks.remotePost.mockResolvedValue({ data: { allowed: true }, error: undefined });
+	renderBoard("box-b");
+	fireEvent.click(screen.getByRole("button", { name: "Fleet" }));
+	fireEvent.click(screen.getByRole("treeitem", { name: /^Fix billing, Worker/ }));
+	expect(await screen.findByRole("button", { name: "Change manager" })).toBeVisible();
+	expect(mocks.remotePost.mock.calls.map(([hostId, path]) => [hostId, path])).toEqual([["box-b", "/api/v1/access/check"]]);
+	expect(localRequestsOtherThanIdentity()).toHaveLength(0);
 });
 
 it("labels a remote Fleet snapshot stale when its project refresh fails", async () => {
@@ -320,7 +338,7 @@ it("archives and restores through the selected host with host-scoped navigation"
 it("keeps actions unavailable while the host is offline", () => {
 	mocks.connected = [];
 	renderBoard("box-a");
-	expect(screen.getByTestId("host-offline")).toHaveTextContent("Reconnecting to box-a…");
+	expect(screen.getByTestId("host-offline")).toHaveTextContent("Connecting to box-a…");
 	expect(screen.queryByRole("button", { name: "Archive Fix login" })).toBeNull();
 	expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
 	expect(mocks.remotePost).not.toHaveBeenCalled();
@@ -345,7 +363,7 @@ it("shows the offline host in place of an empty board when nothing was saved", (
 	delete mocks.workspaces["box-a"];
 	renderBoard("box-a");
 	expect(screen.getByRole("heading", { name: "Azure box" })).toBeVisible();
-	const connecting = screen.getByRole("button", { name: "Connecting" });
+	const connecting = screen.getByRole("button", { name: "Connecting…" });
 	expect(connecting).toHaveAttribute("aria-disabled", "true");
 	fireEvent.click(connecting);
 	expect(mocks.retryRemoteHosts).not.toHaveBeenCalled();
@@ -360,7 +378,7 @@ it("sends a refused device to the host settings instead of retrying", () => {
 	renderBoard("box-a");
 	expect(screen.getByTestId("board-host-offline-empty")).toHaveTextContent("Pair again");
 	expect(screen.queryByText(/Updated/)).toBeNull();
-	fireEvent.click(screen.getByRole("button", { name: "Edit Azure box" }));
+	fireEvent.click(screen.getByRole("button", { name: "Pair again" }));
 	expect(openGlobalSettings).toHaveBeenCalledWith("remoteHosts", { preserveProject: true });
 	expect(mocks.retryRemoteHosts).not.toHaveBeenCalled();
 });

@@ -55,3 +55,17 @@ it("replaces an active orchestrator when the project agent changed", async () =>
 	await expect(openRemoteOrchestrator("box-a", "shared", orchestrator, undefined, true)).resolves.toBe("orch-new");
 	expect(mocks.post).toHaveBeenCalledWith("/api/v1/orchestrators", { body: { projectId: "shared", clean: true } });
 });
+
+it("opens the orchestrator when its host is already resuming it", async () => {
+	const orchestrator: WorkspaceSession = {
+		hostId: "box-a", id: "orch-a", workspaceId: "shared", workspaceName: "Todo App",
+		title: "Orchestrator", provider: "codex", kind: "orchestrator", status: "exited",
+		updatedAt: "2026-09-28T00:00:00Z", prs: [], activity: { state: "exited", lastActivityAt: "2026-09-28T00:00:00Z" },
+	};
+	mocks.post.mockResolvedValue({
+		data: undefined,
+		error: { code: "AGENT_RESUME_IN_PROGRESS", message: "The agent is already being resumed" },
+		response: { status: 409 },
+	});
+	await expect(openRemoteOrchestrator("box-a", "shared", orchestrator)).resolves.toBe("orch-a");
+});

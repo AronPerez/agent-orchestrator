@@ -31,6 +31,8 @@ const (
 type spawnOptions struct {
 	manager string
 
+	files            []string
+	clientMessageID  string
 	project          string
 	standalone       bool
 	harness          string
@@ -57,6 +59,7 @@ type spawnOptions struct {
 	priority         string
 	requestID        string
 	skipAgentCheck   bool
+	folder           string
 	json             bool
 	trackerProvider  string
 	temporaryBrowser bool
@@ -95,10 +98,15 @@ type spawnRequest struct {
 	DisplayNameExplicit bool   `json:"displayNameExplicit,omitempty"`
 	TerminateOnPRMerge  *bool  `json:"terminateOnPrMerge,omitempty"`
 	BrowserTemporary    bool   `json:"browserTemporary,omitempty"`
+	Folder              string `json:"folder,omitempty"`
 	// Async publishes a Chat session as starting, with its prompt queued, before
 	// the worktree and agent are up, as the desktop's new task does. The CLI
 	// then waits for the start to settle so failures still reach the caller.
 	Async bool `json:"async,omitempty"`
+
+	// SenderName and SenderHost name this session to another computer.
+	SenderName string         `json:"senderName,omitempty"`
+	SenderHost *senderHostAPI `json:"senderHost,omitempty"`
 }
 
 type spawnedSession struct {
@@ -147,6 +155,10 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			}
 			if opts.review && ctx.host != "" {
 				return usageError{fmt.Errorf("--host doesn't take --review")}
+			}
+			onCloud := ctx.onCloud() && !ctx.daemonHosted()
+			if onCloud && opts.claimPR != "" {
+				return usageError{fmt.Errorf("--claim-pr is not available on Orchestrator Cloud")}
 			}
 			name := strings.TrimSpace(opts.name)
 			if name == "" {
@@ -219,6 +231,13 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if cmd.Flags().Changed("repo") {
 				return usageError{errRepoFlagRemoved}
 			}
+			opts.folder = strings.TrimSpace(opts.folder)
+			if opts.folder != "" && opts.kind == "orchestrator" {
+				return usageError{fmt.Errorf("--folder is supported for worker sessions only")}
+			}
+			if utf8.RuneCountInString(strings.Join(strings.Fields(opts.folder), " ")) > 80 {
+				return usageError{fmt.Errorf("--folder takes a folder name of at most 80 characters")}
+			}
 			if cmd.Flags().Changed("manager") {
 				if err := checkManagerFlag(opts); err != nil {
 					return err
@@ -283,12 +302,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				}
 			}
 
-			if !opts.skipAgentCheck && !ctx.dryRun && opts.harness != "" {
+			if !opts.skipAgentCheck && !ctx.dryRun && !onCloud && opts.harness != "" {
 				if err := ctx.preflightSpawnAgentAuth(cmd.Context(), cmd, opts.harness); err != nil {
 					return err
 				}
 			}
-			if namedHarness == "" && domain.OtherOpenCode(domain.AgentHarness(opts.harness)) != "" {
+			if !onCloud && namedHarness == "" && domain.OtherOpenCode(domain.AgentHarness(opts.harness)) != "" {
 				opts.harness = ""
 			}
 			claimRef := ""
@@ -297,6 +316,12 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				if err != nil {
 					return err
 				}
+			}
+			if opts.clientMessageID != "" && len(opts.files) == 0 {
+				return usageError{errors.New("--client-message-id requires --attach")}
+			}
+			if opts.clientMessageID != "" && opts.requestID != "" {
+				return usageError{errors.New("--client-message-id and --request-id cannot be used together")}
 			}
 			parentSessionID := callerSession()
 			parentHostID := ""
@@ -320,6 +345,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			req := spawnRequest{
 				ManagerSessionID: opts.manager,
 
+				ClientRequestID:     deliveryHandle(opts.clientMessageID, opts.files),
 				ProjectID:           opts.project,
 				IssueID:             opts.issue,
 				ParentHostID:        parentHostID,
@@ -343,17 +369,25 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 				DisplayName:         name,
 				DisplayNameExplicit: true,
 				BrowserTemporary:    opts.temporaryBrowser,
+				Folder:              opts.folder,
 				Async:               !opts.standalone,
 			}
 			if opts.requestID != "" {
 				req.ClientRequestID = directRequestID(opts.project, opts.requestID)
 			}
-			// A session id names a session on this machine only.
-			if ctx.host != "" {
+			// A session id names a session on this machine only. A --url start that can be
+			// repeated still sends it: it must stay the request an earlier version sent.
+			if ctx.host != "" || (parentHostID != "" && req.ClientRequestID == "") {
 				req.SenderSessionID = ""
 			}
+			if ctx.host != "" || parentHostID != "" {
+				req.SenderName, req.SenderHost = ctx.briefSender(cmd.Context(), parentHostID)
+			}
 			var res spawnResult
-			if err := ctx.postSetupJSON(cmd.Context(), "sessions", req, &res); err != nil {
+			if err := ctx.postMessage(cmd.Context(), "sessions", req, &res, opts.files, req.ClientRequestID); err != nil {
+				if len(opts.files) > 0 && opts.requestID == "" {
+					return err
+				}
 				check := sessionListCheck(opts.project, opts.kind == "orchestrator")
 				err = requestIDConflict(err, opts.requestID, "so no session was started")
 				return ctx.lostStart(err, opts.requestID, "the session started", check, "it does not start a second worker")
@@ -435,7 +469,13 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 			if opts.manager != "" {
 				reportsTo = ", reports to " + opts.manager
 			}
-			if _, err := fmt.Fprintf(out, "spawned session %s %q (%s)%s%s%s%s\n", res.Session.ID, displayName, res.Session.Status, claimLabel, promptSize, ctx.resolvedBySuffix(), reportsTo); err != nil {
+			folderLabel := ""
+			if opts.folder != "" && ctx.host == "" {
+				folderLabel = fmt.Sprintf(" in folder %q", opts.folder)
+			} else if opts.folder != "" {
+				folderLabel = fmt.Sprintf(", folder %q requested", opts.folder)
+			}
+			if _, err := fmt.Fprintf(out, "spawned session %s %q (%s)%s%s%s%s%s\n", res.Session.ID, displayName, res.Session.Status, folderLabel, claimLabel, promptSize, ctx.resolvedBySuffix(), reportsTo); err != nil {
 				return err
 			}
 			if opts.claimPR != "" {
@@ -464,6 +504,8 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.mode, "mode", "", "Initial session interface: chat (structured agent connection) or tui (the agent's native terminal). Omitted uses the daemon default; compatible sessions can switch later.")
 	f.StringVar(&opts.branch, "branch", "", "Branch for git project sessions (default: orchestrator/<session-id>/root; unsupported for standalone or Scratch sessions)")
 	f.StringVar(&opts.baseBranch, "base", "", "Start the session's branch from this branch, to stack on its pull request (default: the project's default branch); with --branch, that branch must be new")
+	f.StringArrayVar(&opts.files, "attach", nil, "File to send with the opening prompt (repeat for more files)")
+	f.StringVar(&opts.clientMessageID, "client-message-id", "", "Stable delivery handle for --attach")
 	f.StringVar(&opts.prompt, "prompt", "", "Initial prompt for the agent")
 	f.StringVar(&opts.goal, "goal", "", "Worker contract goal (requires --timebox, max 1000 characters)")
 	f.StringVar(&opts.timebox, "timebox", "", "Worker contract time limit as a duration, such as 2h (requires --goal)")
@@ -479,6 +521,7 @@ func newSpawnCommand(ctx *commandContext) *cobra.Command {
 	f.StringVar(&opts.claimPR, "claim-pr", "", "Claim PR ownership metadata only for the spawned session; does not check out the PR branch")
 	f.BoolVar(&opts.noTakeover, "no-takeover", false, "Refuse if another active session owns the claimed PR (requires --claim-pr)")
 	f.BoolVar(&opts.review, "review", false, "Claim the PR to review it, not work on it: start with automatic CI and review-comment fixing and native auto-review off; implies --no-takeover (requires --claim-pr)")
+	f.StringVar(&opts.folder, "folder", "", "Sidebar folder to file the worker in as it starts, by name or id (fld_...): one of its project's folders (see ao folder list), or a new name, which makes the folder")
 	f.BoolVar(&opts.temporaryBrowser, "temporary-browser", false, "Start the session's browser signed out and separate from every other session; its data is cleared when the session ends")
 	f.BoolVar(&opts.skipAgentCheck, "skip-agent-check", false, "Skip CLI readiness warnings (the daemon still validates launch readiness)")
 	f.BoolVar(&opts.queue, "queue", false, "Queue a project worker for the backlog scheduler")
@@ -514,7 +557,7 @@ func (c *commandContext) spawnThroughBacklog(cmd *cobra.Command, opts spawnOptio
 	case strings.TrimSpace(opts.prompt) == "":
 		return usageError{fmt.Errorf("--prompt is required with --queue or --queue-if-full")}
 	}
-	for _, flag := range []string{"branch", "base", "mode", "goal", "timebox", "output", "plan-first", "account", "permission", "tracker-provider", "manager"} {
+	for _, flag := range []string{"branch", "base", "mode", "goal", "timebox", "output", "plan-first", "account", "permission", "tracker-provider", "manager", "attach", "client-message-id", "folder"} {
 		if cmd.Flags().Changed(flag) {
 			return usageError{fmt.Errorf("--%s cannot be used with --queue or --queue-if-full", flag)}
 		}

@@ -3568,6 +3568,33 @@ describe("TaskComposer Cloud model catalog", () => {
 		expect(screen.queryByText(/may not run/)).not.toBeInTheDocument();
 	});
 
+	it("shows Grok's Auto as a model of its own beside the project's default", async () => {
+		h.cloudChatHarnesses = [...h.cloudChatHarnesses, "grok"];
+		const queryClient = cloudFixture("grok", { model: "grok-4.6" });
+		h.cloudListUserAgentModels.mockResolvedValue(accountCatalog([
+			{ id: "default", displayName: "Auto", default: false }, { id: "grok-4.6", displayName: "Grok 4.6", default: true },
+		]));
+		render(<Wrap queryClient={queryClient}><TaskComposer projectId="cloud-1" onCreated={vi.fn()} /></Wrap>);
+		const picker = await screen.findByRole("button", { name: "Model" });
+		await waitFor(() => expect(picker).toHaveTextContent("Grok 4.6"));
+		const pick = async (name: string, shown = name) => {
+			await userEvent.click(screen.getByRole("button", { name: "Model" }));
+			await userEvent.click(await screen.findByRole("menuitem", { name }));
+			await waitFor(() => expect(screen.getByRole("button", { name: "Model" })).toHaveTextContent(shown));
+		};
+		const start = async (brief: string) => {
+			h.cloudCreateSession.mockClear();
+			fireEvent.change(task(), { target: { value: brief } });
+			fireEvent.click(startTask());
+			await waitFor(() => expect(h.cloudCreateSession).toHaveBeenCalledOnce());
+			return h.cloudCreateSession.mock.calls[0][1];
+		};
+		await pick("Auto");
+		expect(await start("Run on Auto")).toMatchObject({ harness: "grok", model: "default" });
+		await pick("Use project or agent default", "Project or agent default");
+		expect(await start("Run on the pin")).not.toHaveProperty("model");
+	});
+
 	it("never lists this computer's models beside Cloud's", async () => {
 		const queryClient = cloudFixture("codex");
 		h.get.mockImplementation(async (path: string) => path.includes("/models")
@@ -5170,6 +5197,53 @@ it.each([
 		expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global" });
 	});
 
+it("starts nothing for a Cloud project whose agent Cloud stopped offering, and offers no login", async () => {
+		const queryClient = cloudFixture("grok", {}, [{ id: "grok-connection", provider: "grok", label: "default", validationState: "valid", updatedAt: "2026-12-21T00:00:00Z", config: {} }]);
+		h.cloudOfferingLoaded = true;
+		h.cloudDefaultProvider = "freestyle";
+		h.cloudListUserAgentModels.mockResolvedValue(releaseCatalog([{ id: "default", displayName: "Default", default: true }]));
+		function Notice() {
+			task = useTaskLaunch({ projectId: "cloud-1" });
+			return <>{task.agent.value}{task.modelWarning}</>;
+		}
+		render(<Wrap queryClient={queryClient}><Notice /></Wrap>);
+		expect(await screen.findByText(/Orchestrator Cloud does not run grok\./i)).toBeInTheDocument();
+		expect(task.canSubmit).toBe(false);
+		await act(async () => {
+			await expect(task.launch("Fix the bug", { clientRequestId: "req-withdrawn" })).rejects.toThrow(/does not run grok/i);
+		});
+		expect(h.cloudCreateSession).not.toHaveBeenCalled();
+		expect(screen.queryByRole("button", { name: /Connect/ })).toBeNull();
+	});
+
+it("sends Grok's Auto over the project's pinned model once it is picked, and remembers it", async () => {
+		h.cloudChatHarnesses = [...h.cloudChatHarnesses, "grok"];
+		const queryClient = cloudFixture("grok", { model: "grok-4.6" }, ["codex", "grok"].map((provider) => (
+			{ id: `${provider}-connection`, provider, label: "default", validationState: "valid", updatedAt: "2026-12-21T00:00:00Z", config: {} })));
+		h.cloudOfferingLoaded = true;
+		h.cloudDefaultProvider = "freestyle";
+		h.cloudListUserAgentModels.mockResolvedValue(accountCatalog([
+			{ id: "default", displayName: "Auto", default: false }, { id: "grok-4.7", displayName: "Grok 4.7", default: true }, { id: "grok-4.6", displayName: "Grok 4.6", default: false },
+		]));
+		const view = render(<Wrap queryClient={queryClient}><Launcher /></Wrap>);
+		await waitFor(() => expect(task.canSubmit).toBe(true));
+		await waitFor(() => expect(task.turnSettings.model).toBe("grok-4.6"));
+		await act(async () => { await task.launch("Inherit the pin", { clientRequestId: "req-pin" }); });
+		expect(h.cloudCreateSession.mock.calls[0][1]).toMatchObject({ harness: "grok", model: "grok-4.6" });
+
+		act(() => task.switchAgent("codex"));
+		await waitFor(() => expect(task.agent.value).toBe("codex"));
+		act(() => task.switchAgent("grok", { model: "default" }));
+		await waitFor(() => expect(task.turnSettings.model).toBe("default"));
+		expect(task.chatModels.find((model) => model.id === "default")?.displayName).toBe("Auto");
+		await act(async () => { await task.launch("Run on Auto", { clientRequestId: "req-auto" }); });
+		expect(h.cloudCreateSession.mock.calls[1][1]).toMatchObject({ harness: "grok", model: "default" });
+
+		view.unmount();
+		render(<Wrap queryClient={queryClient}><Launcher /></Wrap>);
+		await waitFor(() => expect(task.turnSettings.model).toBe("default"));
+	});
+
 it("starts a Cloud task on the agent's saved endpoint without a login of its own", async () => {
 		const queryClient = cloudFixture("claude-code", {}, []);
 		queryClient.setQueryData([...cloudCustomModelsQueryKey, h.cloudBaseUrl, h.cloudUserId, h.cloudOrgId], {
@@ -5666,7 +5740,7 @@ describe("useTaskLaunch on the new chat page", () => {
 			const replay = { ...task.current.launchSnapshot(), ...contract };
 			await act(async () => { await task.current.launch("Add a filter", { replay }).catch(() => undefined); });
 			expect(task.current.fallbackAction).toBe("tui");
-			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, contract); });
+			await act(async () => { await task.current.launchFallback("Add a filter", "req-2", undefined, undefined, contract); });
 			expect(bodies("/api/v1/orchestrators/delegate")[1]).toMatchObject({ ...contract, mode: "tui", clientRequestId: "req-2" });
 		});
 
@@ -5983,6 +6057,98 @@ describe("useTaskLaunch on the new chat page", () => {
 		expect(h.put).toHaveBeenCalledTimes(1);
 		unmount();
 		await waitFor(() => expect(h.delete).toHaveBeenCalledWith(...agentRoute));
+	});
+
+	describe("for a manager", () => {
+		const refused = { error: { code: "MANAGER_CLOSED", message: "Session release is closed. Name an open manager." } };
+		let task!: ReturnType<typeof useTaskLaunch>;
+		const titles: Record<string, string> = { closed: "Checkout release" };
+		function Launcher({ projectId = "proj-1", manager }: { projectId?: string; manager?: string }) {
+			task = useTaskLaunch({ projectId, managerSessionId: manager, managerTitle: (id) => titles[id] ?? id });
+			return <p>{task.preparedSessionId || "unprepared"}{task.canSubmit ? " ready" : ""}</p>;
+		}
+		const bodies = (path: string) => h.post.mock.calls.filter(([route]) => route === path).map(([, options]) => options.body);
+		const early = () => h.put.mock.calls.map(([, options]) => options.body.managerSessionId);
+		beforeEach(() => {
+			h.agentCatalog = { agents: [agentReadiness("claude-code", "Claude Code")] };
+			h.get.mockResolvedValue({ data: { status: "ok", project: { id: "proj-1", config: { worker: { agent: "claude-code" } } } } });
+			h.delete.mockResolvedValue({});
+			h.put.mockResolvedValue({});
+			h.ensureTargetedReadiness.mockResolvedValue({ agents: [] });
+			h.post.mockImplementation(async (path: string, options?: { body?: { managerSessionId?: string } }) => {
+				if (path === "/api/v1/projects/{id}/tasks/prepare") return { data: { taskPreparation: "proj-1-7" } };
+				return options?.body?.managerSessionId === "closed" ? refused : { data: { workerId: "proj-1-7", session: { id: "alone-1" } } };
+			});
+		});
+
+		it("starts the early agent for that manager, and again when the manager is cleared", async () => {
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			const page = render(<Wrap queryClient={queryClient}><Launcher manager="release" /></Wrap>);
+			await waitFor(() => expect(early()).toEqual(["release"]));
+			page.rerender(<Wrap queryClient={queryClient}><Launcher /></Wrap>);
+			await waitFor(() => expect(early()).toEqual(["release", undefined]));
+			await act(async () => { await task.launch("Fix it"); });
+			expect(bodies("/api/v1/orchestrators/delegate")[0]).not.toHaveProperty("managerSessionId");
+		});
+
+		it("keeps the prepared worktree when that manager has closed, for the next send without one", async () => {
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			const page = render(<Wrap queryClient={queryClient}><Launcher manager="closed" /></Wrap>);
+			await screen.findByText("proj-1-7 ready");
+			let error: unknown;
+			await act(async () => { error = await task.launch("Fix it").catch((reason: unknown) => reason); });
+			const sentence = "Checkout release is closed. Clear the manager to start this task without one.";
+			expect(error).toMatchObject({ code: "MANAGER_CLOSED", message: sentence });
+			expect(task.error).toBe(sentence);
+			page.rerender(<Wrap queryClient={queryClient}><Launcher /></Wrap>);
+			await act(async () => { await task.launch("Fix it"); });
+			const [first, second] = bodies("/api/v1/orchestrators/delegate");
+			expect(first).toMatchObject({ managerSessionId: "closed", taskPreparation: "proj-1-7" });
+			expect(second).toMatchObject({ taskPreparation: "proj-1-7" });
+			expect(second).not.toHaveProperty("managerSessionId");
+			expect(second.clientRequestId).not.toBe(first.clientRequestId);
+			expect(h.delete).not.toHaveBeenCalledWith("/api/v1/task-preparations/{token}", expect.anything());
+		});
+
+		it("repeats a saved send with the manager it had, whatever the page says now", async () => {
+			render(<Wrap><Launcher manager="release" /></Wrap>);
+			await screen.findByText("proj-1-7 ready");
+			const replay = task.launchSnapshot();
+			expect(replay.managerSessionId).toBe("release");
+			await act(async () => { await task.launch("Fix it", { replay: { ...replay, managerSessionId: "search" } }); });
+			await act(async () => { await task.launch("Fix it", { replay: { ...replay, managerSessionId: undefined } }); });
+			expect(bodies("/api/v1/orchestrators/delegate").map((body) => body.managerSessionId)).toEqual(["search", undefined]);
+		});
+
+		it.each([
+			["MANAGER_CLOSED", 'The "quoted" & <b>bold</b> team', 'The "quoted" & <b>bold</b> team is closed. Clear the manager to start this task without one.'],
+			["MANAGER_NOT_FOUND", undefined, "closed is closed. Clear the manager to start this task without one."],
+			["MANAGER_MOVED", "Checkout release", "What the service says."],
+		])("words a refusal for %s and a manager called %s", async (code, title, sentence) => {
+			if (title) titles.closed = title;
+			else delete titles.closed;
+			refused.error = { code, message: "What the service says." };
+			render(<Wrap><Launcher manager="release" /></Wrap>);
+			await screen.findByText("proj-1-7 ready");
+			// The manager of the request, which a repeated send keeps, not the one on the page.
+			await act(async () => { await task.launch("Fix it", { replay: { ...task.launchSnapshot(), managerSessionId: "closed" } }).catch(() => undefined); });
+			expect(task.error).toBe(sentence);
+		});
+
+		it("saves the manager with a Terminal start", async () => {
+			render(<Wrap><Launcher manager="release" /></Wrap>);
+			await screen.findByText("proj-1-7 ready");
+			const save = vi.fn(async () => undefined);
+			await act(async () => { await task.launch("Fix it", { replay: task.launchSnapshot(true), beforeTerminalRequest: save }); });
+			expect(save).toHaveBeenCalledWith(expect.objectContaining({ mode: "tui", managerSessionId: "release" }));
+		});
+
+		it("names it for a session without a project too", async () => {
+			render(<Wrap><Launcher projectId="__standalone__" manager="release" /></Wrap>);
+			await waitFor(() => expect(task.canSubmit).toBe(true));
+			await act(async () => { await task.launch("Fix it"); });
+			expect(bodies("/api/v1/sessions")[0]).toMatchObject({ kind: "worker", managerSessionId: "release" });
+		});
 	});
 
 	it("stops the early agent only after a start still in flight has answered", async () => {

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { openNewTask } from "./support/new-task-goal";
+import { openNewTask, showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 
 const NEEDS_LIMIT = "Add a time limit, or clear the goal.";
 
@@ -369,6 +369,12 @@ test("a file attached while the draft could not be saved goes on the second pres
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+function expectGoalFiles(fixture: Awaited<ReturnType<typeof openNewTask>>, files: (typeof TEXT)[], from = 0) {
+	const staged = fixture.staged.slice(from);
+	expect(staged.map(({ upload }) => upload)).toEqual(files.map((file) => expect.objectContaining(inline(file))));
+	for (const { path } of staged) expect(fixture.goals.at(-1)!.text).toContain(path);
+}
+
 test("a swarm goal's file comes back after a reload and goes to the orchestrator once @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
 	fixture.releasePermissions();
@@ -382,7 +388,8 @@ test("a swarm goal's file comes back after a reload and goes to the orchestrator
 	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
 	await expect(start).toBeEnabled();
 	await start.click();
-	await expect.poll(() => fixture.staged).toEqual([expect.objectContaining(inline(TEXT))]);
+	await expect.poll(() => fixture.goals).toHaveLength(1);
+	expectGoalFiles(fixture, [TEXT]);
 	await expect.poll(() => copies(page)).toEqual([]);
 	expect(fixture.requests).toHaveLength(0);
 	expect(fixture.pageErrors).toEqual([]);
@@ -495,6 +502,112 @@ test("files put in the workspace go with the task after a return once the worksp
 	expect(fixture.pageErrors).toEqual([]);
 });
 
+for (const way of ["in the box", "after leaving New task"]) {
+	test(`files put in one project's workspace go with a task for another project picked ${way} @T0`, async ({ page, baseURL }) => {
+		const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+		fixture.releasePermissions();
+		await fixture.task.fill("Match this ");
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+		await page.waitForTimeout(500);
+		await attach(page, PICTURE, TEXT);
+		await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		if (way === "after leaving New task") await leaveNewTask(page);
+		await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+		await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+		await page.waitForTimeout(500);
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(fixture.sendButton).toBeEnabled();
+		await fixture.sendButton.click();
+		await expect.poll(() => fixture.requests.length).toBe(1);
+		expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", taskPreparation: "goal-workspace-2", attachments: [inline(PICTURE), inline(TEXT)] });
+		expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+		expect(fixture.pageErrors).toEqual([]);
+	});
+}
+
+test("a file still being put in the workspace, and what was just typed, go along to another project @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	let finishUpload = () => {};
+	const upload = new Promise<void>((resolve) => { finishUpload = resolve; });
+	await page.route("**/api/v1/sessions/goal-workspace-1/attachments", async (route) => { await upload; await route.fallback(); });
+	const uploading = page.waitForRequest("**/api/v1/sessions/goal-workspace-1/attachments");
+	await attach(page, TEXT);
+	await uploading;
+	// The box saves typing after a moment; the project changes before that.
+	await fixture.task.pressSequentially("today");
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	finishUpload();
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2, 0]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this today", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.rawRequests[0]).not.toContain("goal-workspace-1");
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a target that takes no files says so and keeps them, and they go with the next project's task @T0", async ({ page, baseURL }) => {
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, cloudWithoutFiles: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Match this ");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, PICTURE, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([2]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=__cloud_standalone__"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toBeVisible();
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await expect(fixture.task).toHaveText("Match this");
+	expect(fixture.requests).toHaveLength(0);
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect(page.getByText("File attachments are not supported for cloud tasks yet.")).toHaveCount(0);
+	await expect(fixture.sendButton).toBeEnabled();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Match this", attachments: [inline(PICTURE), inline(TEXT)] });
+	expect(fixture.pageErrors).toEqual([]);
+});
+
+test("a file whose contents cannot be read back stays named after a switch, and Send says why it waits @T0", async ({ page, baseURL }) => {
+	await startCopying(page, "fails");
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true });
+	fixture.releasePermissions();
+	await fixture.task.fill("Add a size filter");
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, TEXT);
+	await expect.poll(() => workspaceFiles(fixture)).toEqual([1]);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await page.evaluate(() => { location.hash = "#/new?project=warehouse"; });
+	await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(2);
+	const unavailable = page.getByText("The files are not durably available. Nothing was sent.");
+	await expect(unavailable).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await fixture.task.press("Enter");
+	await page.waitForTimeout(500);
+	await expect(fixture.task).toHaveText("Add a size filter");
+	await expect(unavailable).toBeVisible();
+	expect(fixture.requests).toHaveLength(0);
+	await removeButton(page, TEXT).click();
+	await fixture.sendButton.click();
+	await expect.poll(() => fixture.requests.length).toBe(1);
+	expect(fixture.requests[0]).toMatchObject({ projectId: "warehouse", brief: "Add a size filter" });
+	expect(fixture.requests[0].attachments).toBeUndefined();
+	expect(fixture.pageErrors).toEqual([]);
+});
+
 test("a swarm goal's file put in the workspace goes to the orchestrator after a reload @T0", async ({ page, baseURL }) => {
 	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, swarm: true });
 	fixture.releasePermissions();
@@ -511,11 +624,279 @@ test("a swarm goal's file put in the workspace goes to the orchestrator after a 
 	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
 	await expect(start).toBeEnabled();
 	await start.click();
-	await expect.poll(() => fixture.staged).toEqual([expect.objectContaining(inline(TEXT))]);
+	await expect.poll(() => fixture.goals).toHaveLength(1);
+	expectGoalFiles(fixture, [TEXT]);
 	await expect.poll(() => copies(page)).toEqual([]);
 	expect(fixture.requests).toHaveLength(0);
 	expect(fixture.pageErrors).toEqual([]);
 });
+
+const workerTasks = (page: Page) => page.getByTestId("swarm-worker-rows").locator("textarea");
+
+type SwarmGoal = Awaited<ReturnType<typeof sendSwarmGoal>>;
+
+/** Sends a swarm goal with files, and stops where the service has it but has not answered. */
+const sendSwarmGoal = async (page: Page, { worker, ...options }: NonNullable<Parameters<typeof openNewTask>[1]> & { worker?: string }, text: string, ...files: (typeof TEXT)[]) => {
+	const fixture = await openNewTask(page, { swarm: true, ...options });
+	fixture.releasePermissions();
+	await fixture.task.fill(text);
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	if (worker) {
+		await page.getByRole("button", { name: "Add worker" }).click();
+		await workerTasks(page).fill(worker);
+	}
+	if (options.workspace) await expect.poll(() => Object.keys(fixture.workspaces)).toHaveLength(1);
+	await page.waitForTimeout(500);
+	await attach(page, ...files);
+	for (const file of files) await expect(removeButton(page, file)).toBeVisible();
+	if (options.workspace) await expect.poll(() => workspaceFiles(fixture)).toEqual([files.length]);
+	const start = page.getByRole("button", { name: "Send and start swarm", exact: true });
+	await expect(start).toBeEnabled();
+	await start.click();
+	await expect.poll(() => fixture.goalWaits).toBe(true);
+	if (options.firstGoal !== "files refused") expectGoalFiles(fixture, files);
+	expect((await copies(page)).sort()).toEqual(files.map(({ name }) => name).sort());
+	return Object.assign(fixture, { start });
+};
+
+/** The goal in the box goes to the orchestrator with these files, and leaves no copies. */
+const sendsAgain = async (page: Page, fixture: SwarmGoal, ...files: (typeof TEXT)[]) => {
+	const [staged, goals] = [fixture.staged.length, fixture.goals.length];
+	for (const file of files) await expect(removeButton(page, file)).toBeVisible();
+	await expect(fixture.start).toBeEnabled();
+	await fixture.start.click();
+	await expect.poll(() => fixture.goals.length).toBe(goals + 1);
+	expectGoalFiles(fixture, files, staged);
+	expect(JSON.stringify(fixture.goals.at(-1))).not.toContain("goal-workspace-1");
+	await expect.poll(() => copies(page)).toEqual([]);
+	expect(fixture.pageErrors).toEqual([]);
+};
+
+test("a swarm goal refused while away comes back with its files after its workspace is gone @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "refused" }, "Match this ", PICTURE, TEXT);
+	await leaveNewTask(page);
+	fixture.releaseGoal();
+	await page.evaluate(() => {
+		const now = Date.now.bind(Date);
+		Date.now = () => now() + 5 * 60_000;
+		location.hash = "#/new?project=storefront";
+	});
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await expect(fixture.task).toHaveText("Match this");
+	await fixture.task.fill("Match this today");
+	await sendsAgain(page, fixture, PICTURE, TEXT);
+	expect(fixture.goals.at(-1)!.text).toContain("Match this today");
+});
+
+for (const workspace of [true, false]) for (const end of ["a reload", "a quit"]) {
+	test(`a swarm goal cut short by ${end} comes back with its file${workspace ? " from the workspace" : ""} @T0`, async ({ page, baseURL }) => {
+		const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace, firstGoal: "files refused" }, "Add a size filter", TEXT);
+		// A page that reloads still puts the goal back as it goes; one that is quit saves nothing more.
+		if (end === "a quit") await page.evaluate(() => { Storage.prototype.setItem = () => {}; });
+		await page.reload();
+		await expect(fixture.task).toHaveText("Add a size filter");
+		await sendsAgain(page, fixture, TEXT);
+	});
+}
+
+test("a swarm goal's file comes back again after a restart that could not save the box @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "files refused", worker: "Write the tests" }, "Add a size filter", TEXT);
+	await page.evaluate(() => { Storage.prototype.setItem = () => {}; });
+	await page.addInitScript(() => {
+		const setItem = Storage.prototype.setItem;
+		Storage.prototype.setItem = function (key, value) {
+			if (key.startsWith("ao.chat.draft:") && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+		};
+	});
+	for (let restart = 0; restart < 2; restart++) {
+		await page.reload();
+		await expect(fixture.task).toHaveText("Add a size filter");
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(workerTasks(page)).toHaveValue("Write the tests");
+		await page.waitForTimeout(500);
+		expect(await copies(page)).toEqual([TEXT.name]);
+	}
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); });
+	await sendsAgain(page, fixture, TEXT);
+});
+
+/** Drafts and worker rows can no longer be saved, until the page is told it `hasRoom`. */
+const fillStorage = (page: Page) => page.evaluate(() => {
+	const setItem = Storage.prototype.setItem;
+	Storage.prototype.setItem = function (key, value) {
+		if ((key.startsWith("ao.chat.draft:") || key.startsWith("ao.swarm.workers.")) && !("hasRoom" in window)) throw new DOMException("full", "QuotaExceededError");
+		setItem.call(this, key, value);
+	};
+});
+
+test("a refused swarm goal is in the box once when New task is left and opened again while the box cannot be saved @T0", async ({ page, baseURL }) => {
+	const PRICES = { ...TEXT, name: "prices.txt" };
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused", worker: "Write the tests" }, "Add a size filter", TEXT, PRICES);
+	await fillStorage(page);
+	fixture.releaseGoal();
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await fixture.task.fill("Add a filter by size");
+	await removeButton(page, PRICES).click();
+	for (let visit = 0; visit < 2; visit++) {
+		await page.waitForTimeout(500);
+		await leaveNewTask(page);
+		await page.evaluate(() => { location.hash = "#/new?project=storefront"; });
+		await expect(removeButton(page, TEXT)).toBeVisible();
+		await expect(removeButton(page, PRICES)).toHaveCount(0);
+		await expect(fixture.task).toHaveText("Add a filter by size");
+		await expect(workerTasks(page)).toHaveValue("Write the tests");
+		await expect.poll(() => copies(page)).toEqual([TEXT.name]);
+	}
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); });
+	await sendsAgain(page, fixture, TEXT);
+	expect(fixture.goals.at(-1)!.text).not.toContain("Add a size filter");
+	expect(String(fixture.goals.at(-1)!.text).split("Write the tests")).toHaveLength(2);
+});
+
+test("a refused swarm goal keeps its file when storage has room for the box's longer text but not for the file's name @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused" }, "Add a size filter", TEXT);
+	// Saved while there is room.
+	await fixture.task.fill("Later");
+	await expect.poll(() => page.evaluate(() => localStorage.getItem("ao.chat.draft:new-chat%3Alocal"))).toContain("Later");
+	await page.evaluate(() => {
+		const setItem = Storage.prototype.setItem;
+		const used = () => Object.entries({ ...localStorage }).reduce((sum, [key, value]) => sum + key.length + value.length, 0);
+		// The refused goal, and a draft of only its text: what is typed since fills the rest of the goal's room but for 60 characters.
+		const { orchestratorId: _orchestratorId, text: _text, ...goal } = Object.values(JSON.parse(localStorage.getItem("ao.newTask.swarm.v1")!))[0] as Record<string, unknown>;
+		const refused = JSON.stringify({ "local:storefront": { ...goal, back: { error: "The goal was refused" } } }).length - 2;
+		const later = localStorage.getItem("ao.chat.draft:new-chat%3Alocal")!;
+		const draft = JSON.stringify({ schemaVersion: 3, sessionId: "new-chat:local", incarnation: "new-chat:local", composer: { revision: 9, text: "Add a size filter\n\n", attachments: [] } }).length - later.length;
+		Object.assign(window, { typed: "x".repeat(refused - draft - 60), stored: [later] });
+		let room = 0;
+		Storage.prototype.setItem = function (key, value) {
+			if (key === "ao.newTask.swarm.v1" && value.includes('"back"') && !room) {
+				setItem.call(this, key, value);
+				room = used();
+				(window as unknown as { stored: string[] }).stored.push(value);
+				return;
+			}
+			const before = this.getItem(key);
+			if (key.startsWith("ao.chat.draft:") && !room) throw new DOMException("full", "QuotaExceededError");
+			setItem.call(this, key, value);
+			if (!room || used() <= room) return;
+			if (before === null) this.removeItem(key);
+			else setItem.call(this, key, before);
+			throw new DOMException("full", "QuotaExceededError");
+		};
+	});
+	await fixture.task.fill(await page.evaluate(() => (window as unknown as { typed: string }).typed));
+	await page.waitForTimeout(500);
+	fixture.releaseGoal();
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await page.waitForTimeout(1000);
+	expect(await copies(page)).toEqual([TEXT.name]);
+	// Both the earlier draft and the goal are stored as they were.
+	const { stored, now } = await page.evaluate(() => ({
+		stored: (window as unknown as { stored: string[] }).stored,
+		now: ["ao.chat.draft:new-chat%3Alocal", "ao.newTask.swarm.v1"].map((key) => localStorage.getItem(key)),
+	}));
+	expect(now).toEqual(stored);
+	await page.reload();
+	await expect(fixture.task).toContainText("Add a size filter");
+	await expect(fixture.task).toContainText("Later");
+	await sendsAgain(page, fixture, TEXT);
+});
+
+test("a refused swarm goal's picture still goes once its workspace is gone while the box cannot be saved @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "refused" }, "Match this ", PICTURE);
+	await fillStorage(page);
+	fixture.releaseGoal();
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await leaveNewTask(page);
+	await page.evaluate(() => {
+		const now = Date.now.bind(Date);
+		Date.now = () => now() + 5 * 60_000;
+		location.hash = "#/new?project=storefront";
+	});
+	await expect(removeButton(page, PICTURE)).toBeVisible();
+	await page.evaluate(() => { Object.assign(window, { hasRoom: true }); });
+	await sendsAgain(page, fixture, PICTURE);
+});
+
+test("a refused swarm goal's file leaves no copy once it is taken out of the box @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "refused" }, "Add a size filter", TEXT);
+	fixture.releaseGoal();
+	await expect(page.getByText("The goal was refused")).toBeVisible();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await removeButton(page, TEXT).click();
+	await expect.poll(() => copies(page)).toEqual([]);
+});
+
+test("a swarm goal that arrives while New task is closed leaves no copies @T0", async ({ page, baseURL }) => {
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "taken" }, "Add a size filter", TEXT);
+	await leaveNewTask(page);
+	expect(await copies(page)).toEqual([TEXT.name]);
+	fixture.releaseGoal();
+	await expect.poll(() => copies(page)).toEqual([]);
+	expect(fixture.goals).toHaveLength(1);
+});
+
+test("a swarm goal with a lost answer is found after a reload, sends no file twice and leaves no copies @T0", async ({ page, baseURL }) => {
+	let recorded = false;
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "lost", goalRecorded: () => recorded }, "Add a size filter", TEXT);
+	fixture.releaseGoal();
+	await expect(page.getByTestId("unsent-message-strip")).toContainText("Add a size filter");
+	expect(await copies(page)).toEqual([TEXT.name]);
+	recorded = true;
+	await page.reload();
+	await expect.poll(() => copies(page)).toEqual([]);
+	await expect(removeButton(page, TEXT)).toHaveCount(0);
+	expect(fixture.goals).toHaveLength(1);
+	expect(fixture.staged).toHaveLength(1);
+});
+
+test("another window opened during Undo leaves a thrown away swarm goal its copies @T0", async ({ page, baseURL, context }) => {
+	await page.clock.install();
+	const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, firstGoal: "lost" }, "Add a size filter", TEXT);
+	fixture.releaseGoal();
+	const waiting = page.getByTestId("unsent-message-strip");
+	const other = await context.newPage();
+	await openNewTask(other);
+	await page.clock.pauseAt(Date.now() + 1_000);
+	await waiting.getByRole("button", { name: "Discard" }).click();
+	await expect(waiting).toContainText("discarded");
+	await other.reload();
+	await expect(other.getByRole("combobox", { name: "Message the agent" })).toBeVisible();
+	await page.clock.runFor(500);
+	expect(await copies(page)).toEqual([TEXT.name]);
+	await waiting.getByRole("button", { name: "Undo" }).click();
+	await expect(waiting).toContainText("Add a size filter");
+	expect(await copies(page)).toEqual([TEXT.name]);
+});
+
+for (const end of ["is thrown away", "is thrown away and the app quits", "is brought back and sent"]) {
+	test(`a swarm goal that never arrived ${end}, and leaves no copies @T0`, async ({ page, baseURL }) => {
+		const fixture = await sendSwarmGoal(page, { ordinaryReadiness: { baseURL: baseURL! }, workspace: true, firstGoal: "lost" }, "Add a size filter", TEXT);
+		fixture.releaseGoal();
+		const waiting = page.getByTestId("unsent-message-strip");
+		await waiting.getByRole("button", { name: "Discard" }).click();
+		await expect(waiting).toContainText("discarded");
+		expect(await copies(page)).toEqual([TEXT.name]);
+		if (end.endsWith("quits")) {
+			// It starts again on another page.
+			await page.evaluate(() => { location.hash = "#/fleet"; });
+			await page.reload();
+		}
+		if (end.endsWith("sent")) {
+			await waiting.getByRole("button", { name: "Undo" }).click();
+			await waiting.getByRole("button", { name: "Retry" }).click();
+			await expect.poll(() => fixture.goals.length).toBe(2);
+			expect(fixture.goals[1]).toEqual(fixture.goals[0]);
+		}
+		await expect.poll(() => copies(page), { timeout: 10_000 }).toEqual([]);
+		await expect(waiting).toHaveCount(0);
+		expect(fixture.staged).toHaveLength(1);
+	});
+}
 
 test("a new task sends the goal and time limit picked under it @T0", async ({ page }) => {
 	const { requests, workerId, task, goalButton, goal, limit, sendButton } = await openNewTask(page);
@@ -612,7 +993,7 @@ test("a start that got no answer is retried with the same goal, time limit and r
 
 for (const reloads of [false, true]) test(`a start that got no answer never locks the box, and comes back with its file${reloads ? " after a reload" : ""} @T0`, async ({ page }) => {
 	let found: "started" | "none" | "unreachable" = "unreachable";
-	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
 	await task.click();
 	await page.keyboard.type("Add a size filter");
 	await attach(page, TEXT);
@@ -646,6 +1027,107 @@ for (const reloads of [false, true]) test(`a start that got no answer never lock
 	await sendButton.click();
 	await expect.poll(() => requests.length).toBe(2);
 	expect(requests[1]).toMatchObject({ brief: "Add a size filter\n\nFix the header", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT), inline(PICTURE)] });
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+});
+
+test("a manager's approval fallback waits for Swarm to turn off @T0", async ({ page }) => {
+	const refusal = {
+		code: "SESSION_MODE_UNSUPPORTED",
+		message: "This provider cannot satisfy the selected approval policy",
+		details: { missingCapabilities: ["approvals"], allowedApprovalModes: ["bypass-permissions"] },
+	};
+	const { requests, workerId, task, sendButton } = await openNewTask(page, { swarm: true, refusal });
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager" });
+	const fallback = page.getByRole("button", { name: "Start without approvals" });
+	await expect(chip).toBeVisible();
+	await task.fill("Add a size filter");
+	await sendButton.click();
+	await expect(fallback).toBeEnabled();
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	await expect(chip).toBeHidden();
+	await expect(fallback).toBeHidden();
+	await page.getByRole("button", { name: "Swarm mode is on. Turn it off" }).click();
+	await expect(chip).toBeVisible();
+	await fallback.click();
+	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
+	expect(requests).toHaveLength(2);
+	expect(requests[1]).toMatchObject({ managerSessionId: "release", approvalMode: "bypass-permissions" });
+});
+
+test("a start for a manager that got no answer comes back on Home with its manager and file, also when the manager has closed @T0", async ({ page }) => {
+	// Until the page is opened again the service is too old to say, so the send stays as it was saved.
+	let found: "none" | undefined;
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found! });
+	const refused: Record<string, unknown>[] = [];
+	await page.route("http://127.0.0.1:8080/api/v1/orchestrators/delegate", (route) => {
+		if (requests.length === 0) return route.fallback();
+		refused.push(route.request().postDataJSON() as Record<string, unknown>);
+		return route.fulfill({ status: 409, json: { error: "conflict", code: "MANAGER_CLOSED", message: "Session release is closed. Name an open manager." } });
+	});
+	await page.evaluate(() => { location.hash = "#/new?project=storefront&manager=release"; });
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await attach(page, TEXT);
+	await expect(removeButton(page, TEXT)).toBeVisible();
+	await sendButton.click();
+	await expect(page.getByRole("button", { name: "Retry message safely", exact: true })).toBeEnabled();
+	await expect(chip).toHaveCount(0);
+
+	found = "none";
+	await page.goto("about:blank");
+	await page.goto("/#/");
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect(page.getByText("release is closed. Clear the manager to start this task without one.")).toHaveCount(1);
+	expect(refused).toHaveLength(1);
+	expect(refused[0]).toMatchObject({ managerSessionId: "release", clientRequestId: requests[0].clientRequestId, attachments: [inline(TEXT)] });
+	await expect(chip).toBeEnabled();
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+
+	// Another place to start in lets go of the manager only.
+	await page.getByRole("button", { name: /^Project: / }).click();
+	await page.getByRole("menuitem", { name: "Standalone session" }).click();
+	await expect(chip).toHaveCount(0);
+	await expect(task).toHaveText("Add a size filter");
+	await expect(removeButton(page, TEXT)).toBeVisible();
+});
+
+test("the manager that comes back with a text leaves the folder picked meanwhile @T0", async ({ page }) => {
+	let found: "unreachable" | "none" = "unreachable";
+	const { requests, task, sendButton } = await openNewTask(page, { loseFirstAnswer: true, lookup: () => found });
+	await showNewSidebar(page);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront&manager=release");
+	const chip = page.getByRole("button", { name: "Manager: release. Clear manager", exact: true });
+	await expect(chip).toBeVisible();
+	await task.click();
+	await page.keyboard.type("Add a size filter");
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(1);
+	await page.goto("about:blank");
+	await page.goto("/#/new?project=storefront");
+	await expect(task).toBeEditable();
+	await expect(chip).toHaveCount(0);
+	await startInNewFolder(page, "Launch week");
+
+	found = "none";
+	await expect(task).toHaveText("Add a size filter");
+	await expect(chip).toBeEnabled();
+	await expect(page.getByRole("button", { name: "Folder: Launch week" })).toBeEnabled();
+	await expect(sendButton).toBeEnabled();
+	await sendButton.click();
+	await expect.poll(() => requests.length).toBe(2);
+	expect(requests[1]).toMatchObject({ clientRequestId: requests[0].clientRequestId, managerSessionId: "release", folder: "Launch week" });
+	expect(requests[0]).not.toHaveProperty("folder");
 });
 
 test("a start that got no answer but went through is named, and opens @T0", async ({ page }) => {

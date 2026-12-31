@@ -12,6 +12,13 @@ type ChatTurnlessWorkAdopter interface {
 	AdoptTurnlessWork(work ChatTurnlessWork)
 }
 
+// ChatAgentStartReporter is implemented by a conversation that can tell when its
+// agent's process started. An earlier process left the work from before that.
+type ChatAgentStartReporter interface {
+	// AgentStartedAt is zero for an agent that no host keeps alive.
+	AgentStartedAt() time.Time
+}
+
 // ChatTurnlessWork is what an agent's work outside any turn left without an end.
 type ChatTurnlessWork struct {
 	// Running is the commands and tools with no recorded end; the work cannot end

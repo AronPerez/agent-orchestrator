@@ -577,13 +577,17 @@ func (m *Manager) launchChatController(ctx context.Context, in chatSpawn) (domai
 }
 
 // openingPromptSender is who wrote a spawn's opening prompt: its automation or the
-// parent that started it, unless the prompt continues a moved or forked conversation.
+// parent on this computer that started it, unless the prompt continues a moved or
+// forked conversation.
 func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.PromptSender {
 	if cfg.Transfer != nil || cfg.MovedHere || cfg.Fork != nil {
 		return ports.PromptSender{}
 	}
 	sender := automationPromptSender(cfg)
-	sender.SessionID = rec.ParentSessionID
+	sender.Content = ports.AttachmentImages(cfg.Attachments)
+	if rec.ParentHostID == "" {
+		sender.SessionID = rec.ParentSessionID
+	}
 	return sender
 }
 
@@ -591,6 +595,7 @@ func openingPromptSender(cfg ports.SpawnConfig, rec domain.SessionRecord) ports.
 // its automation, or the session whose agent ran `ao spawn`.
 func queuedOpeningPromptSender(cfg ports.SpawnConfig) ports.PromptSender {
 	sender := automationPromptSender(cfg)
+	sender.Content = ports.AttachmentImages(cfg.Attachments)
 	if cfg.SenderSessionID != "" && cfg.Transfer == nil && !cfg.MovedHere && cfg.Fork == nil {
 		sender.SessionID, sender.UserTask = cfg.SenderSessionID, true
 	}
@@ -749,8 +754,11 @@ func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness,
 		serverEnv[envComputerUse] = "1"
 		serverEnv[envComputerUseTarget] = target
 	}
-	if m.canvasEnabled(ctx) {
-		serverEnv[envCanvas] = "1"
+	if scripts := m.browserScripts.Load(); scripts != nil && !scripts.enabled(ctx) {
+		serverEnv[envBrowserScripts] = "0"
+	}
+	if m.backgroundCIEnabled(ctx) {
+		serverEnv[envBackgroundCI] = "1"
 	}
 	if a2uiChatFor(harness) {
 		serverEnv[envA2UIChat] = a2uiGuide(m.dataDir)
@@ -1033,6 +1041,9 @@ func (m *Manager) resumeChatControllerWithWorkspace(
 		return RestoreResult{}, errors.Errorf("%s %s: %w: chat mode is not available in this build",
 			operation, rec.ID, ports.ErrChatUnsupported)
 	}
+	if ports.InRemovedCloudSandbox(ws.Path) {
+		return RestoreResult{}, errors.Errorf("%s %s: %w", operation, rec.ID, ports.ErrCloudSandboxRemoved)
+	}
 	if !reconnectOnly {
 		moved, releaseMove, err := m.moveToOpenCode2(ctx, operation, rec, project, ws.Path)
 		if err != nil {
@@ -1053,7 +1064,7 @@ func (m *Manager) resumeChatControllerWithWorkspace(
 
 	// Recomputed rather than persisted, matching the terminal path: a restored
 	// session keeps its standing instructions across the relaunch.
-	systemPrompt, err := m.buildSystemPrompt(ctx, rec.Kind, rec.ProjectID, rec.ID, rec.RequestedOutput, true)
+	systemPrompt, err := m.buildSystemPrompt(withPromptHarness(ctx, rec.Harness), rec.Kind, rec.ProjectID, rec.ID, rec.RequestedOutput, true)
 	if err != nil {
 		return RestoreResult{}, relaunchFailed("system prompt", errors.Errorf("%s %s: system prompt: %w", operation, rec.ID, err))
 	}

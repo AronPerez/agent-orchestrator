@@ -96,7 +96,7 @@ func TestSubagentSectionSaysHowTheSharedRulesApply(t *testing.T) {
 			t.Run(folder.name+"/"+string(mode), func(t *testing.T) {
 				m, st, _ := newChatManager(t, &recordingLauncher{})
 				m.SetOrchestratorMode(modeSetting(&mode))
-				prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", folder.isolated)
+				prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", subagentRole(false, folder.isolated))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -122,7 +122,7 @@ func TestSubagentSectionSaysHowTheSharedRulesApply(t *testing.T) {
 
 func TestSubagentOutsideAProjectGetsTheRules(t *testing.T) {
 	m, _, _ := newChatManager(t, &recordingLauncher{})
-	prompt, err := m.subagentSystemPrompt(context.Background(), domain.ProjectRecord{}, "", "scratch-1", false)
+	prompt, err := m.subagentSystemPrompt(context.Background(), domain.ProjectRecord{}, "", "scratch-1", subagentRole(false, false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestSubagentRulesReturnToV1WhenV2IsSwitchedOff(t *testing.T) {
 	m.SetOrchestratorMode(modeSetting(&mode))
 	build := func() string {
 		t.Helper()
-		prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", false)
+		prompt, err := m.subagentSystemPrompt(context.Background(), st.projects["mer"], chatTestProject, "mer-1", subagentRole(false, false))
 		if err != nil {
 			t.Fatal(err)
 		}

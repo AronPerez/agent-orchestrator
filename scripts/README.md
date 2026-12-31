@@ -1,5 +1,61 @@
 # scripts/
 
+## Start, end and clean an isolated QA lab
+
+On macOS, use Python 3 and an executable daemon build from your checkout.
+
+```sh
+scripts/ao-lab.sh start -- "$lab_binary" daemon
+scripts/ao-lab.sh list
+scripts/ao-lab.sh end "$lab_root"
+scripts/ao-lab.sh clean --dry-run "$lab_root"
+scripts/ao-lab.sh clean "$lab_root"
+```
+
+Use the exact canonical root printed by `start`. The lab gets its own home, data
+directory, run file and loopback port under the system temp directory. The
+registration and log stay in that root after `end`. Set `AO_LAB_PARENT` to an
+existing mode-0700 canonical directory inside `/tmp` to use a separate registry.
+
+Teardown checks the registered launch and the identity of owned descendants,
+including chat and PTY hosts that start separate process sessions. An
+unverified live host is reported and left alone. The process census covers
+the launch tree and the host records in the lab. Run the script with a trusted
+lab build in a disposable QA environment.
+
+A successful teardown means no identified lab process was left when the last
+census ran. Once the owned processes are gone, teardown rechecks any remaining
+unattributed candidates over about 10 seconds. Observed lab use or a failed
+required check prevents a successful end record. A fully detached process
+that drops its lab markers can outlive teardown (AO-801).
+
+Before previewing cleanup, move any QA evidence you need to retain into
+`"$lab_root/evidence/"` or a separate directory outside the lab. The preview
+lists the disposable contents of `data/`, `home/` and `tmp/`, their total
+logical file bytes, and the SHA-256 checksums for the daemon log and files in
+`evidence/`. Cleanup keeps the registration, sandbox directories and evidence.
+
+Cleanup requires a successful `end` and a lab started with a script that
+registers its lock file. Cleanup rechecks ownership, the previewed inventory
+and evidence. With a recorded successful end, cleanup also checks for working
+directories and open files under the root and for lab launch markers on
+unattributed processes. It reports the number of unattributed processes with
+no observed lab use. Processes whose details could not be read may be included
+in that count. Without a matching end record, an unattributed process still
+blocks cleanup. A changed file or evidence requires a fresh
+preview. Cleanup lists Codex's generated apply-patch aliases in the disposable
+home and removes only the previewed link entries without following their
+targets. Other links and unsupported file types are refused. If removal
+is interrupted, inspect the remaining files and `.cleanup-pending` for any
+entry moved aside but retained. A lab with that directory requires manual
+inspection before either cleanup command can run again.
+
+For a matched retest, record `du -sk "$lab_root"` and the retained evidence
+checksum before and after cleanup. Use `/usr/bin/time -p` around the same setup
+command in two fresh lab runs.
+
+## Local launchd service wrappers
+
 Source of truth for the local launchd service wrappers. These are **deployed by
 copy** to `~/.ao/` — launchd runs the copies, not this checkout. After editing a
 script here, re-copy and restart the job (see below).
@@ -89,6 +145,38 @@ open a database that a newer one migrated. Other Macs get only the app. With
 `--remote`, the desktop installer also runs `setup-self-hosted.sh --app` once
 using the newly installed app. This updates the service and CLI from the same
 build and enables LAN access. No separate setup command is needed.
+
+During a host-backed upgrade that opens the desktop, the app gets 30 seconds
+to take responsibility for starting the daemon. If it does, the installer waits
+up to 120 seconds from launch for readiness. Otherwise, the installer asks the
+user to check for a macOS prompt and gives the new background service up to 120
+seconds to become ready. Progress appears every 10 seconds. The desktop can
+take over the ready background service when startup continues.
+
+If startup times out, the installer prints a message and checks for readiness
+or safe rollback for up to 15 more seconds. If the upgraded service becomes
+ready during that check, it keeps the upgraded release. Otherwise it can wait
+up to 15 seconds for a failed background service to exit and up to 30 seconds
+for the previous service to become ready. It selects the previous release only
+after confirming the upgraded service is gone. If it cannot confirm exit, it
+leaves the selected release in place and prints retry guidance. The database
+stays in place. The older service can refuse to run if the new release already
+migrated the database beyond what the older release supports.
+
+If the exact new LaunchAgent process holds the data directory lock after the
+startup wait and readiness check, it gets up to 120 more seconds. Progress
+continues every 10 seconds. If it still holds the lock after that wait, the
+installer reports that startup is still in progress and exits with a nonzero
+status while leaving that service and release selected.
+
+If Orchestrator is already open, the installer asks it to quit and waits up to
+10 seconds. If a host-backed upgrade leaves the old desktop open, the installer
+selects the staged host release and replaces the installed bundle. The running
+app and daemon keep serving the old version, including with `--no-launch`.
+Restart the desktop when it offers to restart, or quit it from its menu bar
+icon and open it again to finish the update. The most recent staged installation
+wins. If the bundle cannot be replaced, the prior release stays selected and
+the running service continues.
 
 **Packaging.** The desktop installer switches to Node 24 for `npm run package`
 because Electron Forge can hang on Node 26. It re-signs local ad-hoc builds to

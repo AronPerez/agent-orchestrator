@@ -148,6 +148,31 @@ func (s *Store) ListLiveReviewerHandles(ctx context.Context) ([]domain.ReviewerH
 	return out, nil
 }
 
+// ClearStoppedReviewerHandle removes only the handle of the confirmed stopped generation.
+func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Review, at time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	n, err := s.qw.ClearStoppedReviewerHandle(ctx, gen.ClearStoppedReviewerHandleParams{
+		ID: review.ID, HandleID: review.ReviewerHandleID, LaunchID: review.ReviewerLaunchID,
+		Generation: review.ControllerGeneration, ProviderID: review.ProviderConversationID, StoppedAt: at,
+	})
+	return n != 0, err
+}
+
+// ReviewerTurnSettlement reports the newest completed turn time and whether all reviewer turns settled.
+func (s *Store) ReviewerTurnSettlement(ctx context.Context, reviewID, conversationID string) (time.Time, bool, error) {
+	row, err := s.qr.SelectReviewerTurnSettlement(ctx, gen.SelectReviewerTurnSettlementParams{
+		ConversationID: conversationID, ReviewID: nullableString(reviewID),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, true, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return row.CompletedAt.Time, row.State.Terminal() && row.CompletedAt.Valid, nil
+}
+
 // ClaimReviewChatController records ownership of a reviewer chat controller.
 func (s *Store) ClaimReviewChatController(ctx context.Context, id, providerID, generation string, now time.Time) (bool, error) {
 	s.writeMu.Lock()
@@ -318,6 +343,8 @@ func (s *Store) InsertReviewRun(ctx context.Context, r domain.ReviewRun) error {
 		CreatedAt:          r.CreatedAt,
 		AutoInjectReview:   r.AutoInjectReview,
 		ReviewerModel:      r.ReviewerModel,
+		ReviewerEffort:     r.ReviewerEffort,
+		Instructions:       r.Instructions,
 	})
 	if isSQLiteUnique(err) {
 		return errors.Errorf("insert review run for session %s pr %s sha %s: %w", r.SessionID, r.PRURL, r.TargetSHA, domain.ErrDuplicateReviewRun)
@@ -343,6 +370,7 @@ func (s *Store) TransitionReviewRun(ctx context.Context, id string, from []domai
 		GithubReviewID:     p.githubReviewID,
 		AutoInjectReview:   p.autoInjectReview,
 		ReviewerModel:      p.reviewerModel,
+		ReviewerEffort:     p.reviewerEffort,
 		FailureReason:      p.failureReason,
 		CancelledBy:        p.cancelledBy,
 		LaunchID:           p.launchID,
@@ -456,6 +484,7 @@ type reviewRunPatchSQL struct {
 	githubReviewID     sql.NullString
 	autoInjectReview   sql.NullBool
 	reviewerModel      sql.NullString
+	reviewerEffort     sql.NullString
 	failureReason      string
 	cancelledBy        string
 	launchID           string
@@ -485,6 +514,9 @@ func reviewRunPatchParams(p domain.ReviewRunPatch) reviewRunPatchSQL {
 	}
 	if p.ReviewerModel != nil {
 		out.reviewerModel = sql.NullString{String: *p.ReviewerModel, Valid: true}
+	}
+	if p.ReviewerEffort != nil {
+		out.reviewerEffort = sql.NullString{String: *p.ReviewerEffort, Valid: true}
 	}
 	out.launchingAt = timePtrToNullTime(p.LaunchingAt)
 	out.startedAt = timePtrToNullTime(p.StartedAt)
@@ -629,7 +661,7 @@ func (s *Store) ListSessionsWithPendingReviewRunNotices(ctx context.Context) ([]
 func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.MarkReviewRunNoticeSent(ctx, id)
+	n, err := s.qw.MarkReviewRunNoticeSent(ctx, gen.MarkReviewRunNoticeSentParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}
@@ -641,7 +673,7 @@ func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, e
 func (s *Store) ClearReviewRunNotice(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.ClearReviewRunNotice(ctx, id)
+	n, err := s.qw.ClearReviewRunNotice(ctx, gen.ClearReviewRunNoticeParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}
@@ -816,6 +848,8 @@ func reviewRunFromRow(r gen.ReviewRun) domain.ReviewRun {
 		DeliveredAt:             deliveredAt,
 		AutoInjectReview:        r.AutoInjectReview,
 		ReviewerModel:           r.ReviewerModel,
+		ReviewerEffort:          r.ReviewerEffort,
+		Instructions:            r.Instructions,
 		WorkerNotice:            reviewWorkerNotice(r.WorkerNotice, r.WorkerNoticeAttempts),
 		WorkerNoticeAttempts:    int(r.WorkerNoticeAttempts),
 		WorkerNoticeError:       r.WorkerNoticeError,

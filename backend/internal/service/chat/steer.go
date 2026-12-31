@@ -2,7 +2,9 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -365,8 +367,8 @@ func (c *Controller) PromoteQueuedTurn(
 }
 
 func (c *Controller) promoteQueuedTurnLocked(ctx context.Context, turnID, note string) (PromoteQueuedTurnResult, error) {
-	if c.handoffActive() {
-		return PromoteQueuedTurnResult{}, ErrControllerHandoff
+	if err := c.handoffErr(); err != nil {
+		return PromoteQueuedTurnResult{}, err
 	}
 
 	source, err := c.store.TurnByID(ctx, turnID)
@@ -450,8 +452,9 @@ func (c *Controller) promoteQueuedTurnLocked(ctx context.Context, turnID, note s
 	}
 	providerMessage := c.withSharedSkillInstructions(ctx, msg)
 	providerMessage.Text = reportsvc.AppendNoteToUserMessage(providerMessage.Text, note)
+	providerMessage = c.providerImages(excerptDeliveryMessage(providerMessage))
 	sentAt := c.now()
-	ref, err := steerer.Steer(ctx, target, excerptDeliveryMessage(providerMessage))
+	ref, err := steerer.Steer(ctx, target, providerMessage)
 	if err != nil {
 		classified := classify(err)
 		switch {
@@ -675,11 +678,14 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 	if err := hydrateExcerptReferences(ctx, c, &msg); err != nil {
 		return SteerResult{}, err
 	}
-	if c.handoffActive() {
+	if err := c.handoffErr(); err != nil {
+		if errors.Is(err, ErrNoController) {
+			return SteerResult{}, ErrNoController
+		}
 		return c.rejectSteerBeforeDispatch(ctx, msg.ClientMessageID, requestJSON,
 			durableSteerRefusal{
 				kind:           domain.ConversationSteerRejectedInterfaceTransition,
-				cause:          ErrControllerHandoff,
+				cause:          err,
 				reserveContext: "reserve interface-transition refusal",
 				persistContext: "persist interface-transition refusal",
 			})
@@ -707,6 +713,16 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 				reserveContext: "reserve refusal",
 				persistContext: "persist no-active-turn refusal",
 			})
+	}
+	// Only provider dispatch can give an unrecorded steer ownership of
+	// staged files. A failed look-up or reservation must leave them releasable.
+	keepFiles := false
+	if msg.UploadedFiles {
+		settle, holdErr := holdMessageAttachments(ctx, c.store, c.log, c.sessionID, []string{msg.Text})
+		if holdErr != nil {
+			return SteerResult{}, holdErr
+		}
+		defer func() { settle(keepFiles) }()
 	}
 	if msg.ClientMessageID != "" {
 		delivery, created, reserveErr := c.store.ReserveSteerDelivery(
@@ -756,9 +772,11 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 	}
 
 	ref, err := steerer.Steer(ctx, turn, providerMessage)
+	keepFiles = true
 	if err != nil {
 		kind, definitive, refused := classifySteerRejection(err)
 		if definitive {
+			keepFiles = false
 			if len(batch) > 0 {
 				if releaseErr := c.store.ReleaseQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID, queuedBatchIDs(batch)); releaseErr != nil {
 					return SteerResult{}, errors.Errorf("%w: release refused batch: %w", ErrSteerDeliveryUncertain, releaseErr)
@@ -951,7 +969,7 @@ func (c *Controller) SteerOrSend(
 				c.log.Error("failed to settle fallback batch", "error", failErr)
 			}
 			if c.neverSent(turn, err) {
-				c.returnNotes(ctx, queuedBatchIDs(batch)...)
+				c.returnUnsent(ctx, queuedBatchIDs(batch)...)
 			}
 		}
 		return SteerOrSendResult{}, err
@@ -1080,6 +1098,12 @@ func encodeSteerDeliveryRequest(msg ports.ChatUserMessage) (string, error) {
 	})
 	if err != nil {
 		return "", errors.Errorf("encode steer delivery request: %w", err)
+	}
+	if msg.UploadedFiles {
+		// Reservation is not acceptance. Store only the replay identity so
+		// the draft trigger doesn't commit files before provider dispatch.
+		// The steer activity itself retains the message and its previews.
+		return fmt.Sprintf(`{"uploadSHA256":"%x"}`, sha256.Sum256(encoded)), nil
 	}
 	return string(encoded), nil
 }

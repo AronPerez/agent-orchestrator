@@ -595,7 +595,7 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 	}
 	subagentsOnly := fromSubagents == len(reporters)
 	for _, rec := range recs {
-		if rec.IsTaskPreparation || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
+		if rec.IsTaskPreparation || rec.IsTabChat() || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
 			continue
 		}
 		if rec.Manager() != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
@@ -1206,14 +1206,14 @@ func (b PreparedBatch) Render() string {
 	var out strings.Builder
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)
 		}
 	}
 	if len(own) > 0 || len(users) == 0 {
-		out.WriteString("Reports since your previous turn:")
+		out.WriteString(reportsLead)
 		b.renderReports(&out, own)
 	}
 	if len(users) > 0 {
@@ -1295,7 +1295,7 @@ func (c *Coordinator) sessionArtifactDir(session domain.SessionRecord) string {
 func (b PreparedBatch) RenderByWorker() string {
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)

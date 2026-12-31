@@ -7,6 +7,7 @@ import { Button } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { CollapsibleHumanBody } from "./CollapsibleHumanBody";
 import { ConversationContentItems } from "./ConversationContentItems";
+import { holdsPicture, MessagePictureField, type MessagePictureFieldHandle } from "./MessagePictureField";
 import {
 	humanVisibleText,
 	IMAGE_ATTACHMENT_PATH,
@@ -80,23 +81,32 @@ export function HumanMessageEditor({
 	const [draft, setDraft] = useState(seed.body);
 	const [attachments, setAttachments] = useState(seed.attachments);
 	const [hidden, setHidden] = useState(seed.hidden);
-	const published = useRef<string | undefined>(undefined);
+	const published = useRef(text);
+	// Rises when the text comes from outside, which the picture field must take over.
+	const [revision, setRevision] = useState(0);
+	// Only a message with a picture in its words needs the field that draws it. Kept
+	// while its text is typed, so deleting the picture does not swap the box.
+	const [withPictures, setWithPictures] = useState(() => holdsPicture(seed.body, seed.attachments));
 	const box = useRef<HTMLDivElement>(null);
 	const textarea = useRef<HTMLTextAreaElement>(null);
+	const pictureField = useRef<MessagePictureFieldHandle>(null);
 	// The width the bubble had when editing began. Deleting text never narrows the
 	// box below it, so its edge stays put while the person types.
 	const [startWidth, setStartWidth] = useState<number>();
 	const branchNoteId = useId();
-	const composed = withAttachmentReferences(draft.trimEnd(), attachments);
 	const original = originalText === undefined ? undefined : stagedAttachmentParts(originalText);
-	const unchanged =
-		original !== undefined &&
-		!recoveryLabel &&
-		draft.trimEnd() === original.body.trimEnd() &&
-		attachments.join("\n") === original.attachments.join("\n");
-	const sendDisabled =
-		pending || sendBlocked || busy || unchanged || composed.trim().length === 0 || (locked && !recoveryLabel);
+	const compose = (body: string) => withAttachmentReferences(body.trimEnd(), attachments);
+	const canSend = (body: string) => {
+		const unchanged =
+			original !== undefined &&
+			!recoveryLabel &&
+			body.trimEnd() === original.body.trimEnd() &&
+			attachments.join("\n") === original.attachments.join("\n");
+		return !pending && !sendBlocked && !busy && !unchanged && compose(body).trim().length > 0 && (!locked || Boolean(recoveryLabel));
+	};
+	const sendDisabled = !canSend(draft);
 	const busyMessage = busy ? t("chat.edit.stopCurrentTurn") : undefined;
+	const describedBy = error || busyMessage ? undefined : branchNoteId;
 	// Delivery starts by recording the edit for recovery, which hands this editor
 	// Retry or Clear while the send is still in flight. Send keeps the label it was
 	// clicked with until the send settles, so the label under the spinner, and with
@@ -107,7 +117,8 @@ export function HumanMessageEditor({
 	// The bubble's fold is keyed by the text it shows; reading the same key opens the
 	// editor folded or open as the bubble was.
 	const [foldKey] = useState(() => originalText ?? text);
-	const hasImages = attachments.some((path) => IMAGE_ATTACHMENT_PATH.test(path));
+	const images = attachments.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
+	const hasImages = images.length > 0;
 	// A native image block is the same picture as its staged image; listing both
 	// would show it twice.
 	const otherContent = hasImages ? content.filter((item) => item.type !== "image") : content;
@@ -119,10 +130,13 @@ export function HumanMessageEditor({
 		// stale local seed. Text this editor published itself is skipped, so splitting
 		// it again cannot drop whitespace the person is still typing.
 		if (text === published.current) return;
+		published.current = text;
 		const parts = editorParts(text);
 		setDraft(parts.body);
 		setAttachments(parts.attachments);
 		setHidden(parts.hidden);
+		setWithPictures(holdsPicture(parts.body, parts.attachments));
+		setRevision((current) => current + 1);
 	}, [text]);
 
 	useLayoutEffect(() => {
@@ -143,12 +157,17 @@ export function HumanMessageEditor({
 		const next = attachments.filter((candidate) => candidate !== path);
 		setAttachments(next);
 		publish(draft, next);
-		textarea.current?.focus();
+		(pictureField.current ?? textarea.current)?.focus();
 	}
 
-	function submit() {
-		if (sendDisabled) return;
-		void Promise.resolve(onSend(composed + hidden)).catch(() => {});
+	function changeDraft(next: string) {
+		setDraft(next);
+		publish(next, attachments);
+	}
+
+	function submit(body = pictureField.current?.text() ?? draft) {
+		if (!canSend(body)) return;
+		void Promise.resolve(onSend(compose(body) + hidden)).catch(() => {});
 	}
 
 	function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -194,26 +213,39 @@ export function HumanMessageEditor({
 				{/* The bubble's own fold, so a long message keeps its height, folded or open.
 				    Folded, the editor scrolls instead of clipping, so all of it stays reachable. */}
 				<CollapsibleHumanBody stateKey={foldKey} scrollWhenFolded>
-					{/* A hidden copy of the draft sizes the field (see styles.css), so the box
-					    fits its text exactly as the bubble did and grows only with the text. */}
-					<div className="chat-human-edit-field" data-value={draft}>
-						<textarea
-							ref={textarea}
-							value={draft}
-							onChange={(event) => {
-								setDraft(event.target.value);
-								publish(event.target.value, attachments);
-							}}
-							onKeyDown={onKeyDown}
-							aria-label={t("chat.edit.label")}
-							aria-describedby={error || busyMessage ? undefined : branchNoteId}
-							disabled={pending || locked}
-							autoFocus
-							rows={1}
-							cols={1}
-							className="w-full min-w-0 resize-none overflow-hidden bg-transparent p-0 break-words whitespace-pre-wrap text-foreground outline-none"
+					{withPictures ? (
+						<MessagePictureField
+							ref={pictureField}
+							text={draft}
+							revision={revision}
+							images={images}
+							sessionId={sessionId}
+							apiBaseUrl={apiBaseUrl}
+							describedBy={describedBy}
+							readOnly={pending || locked}
+							onChange={changeDraft}
+							onCancel={onCancel}
+							onSubmit={submit}
 						/>
-					</div>
+					) : (
+						// A hidden copy of the draft sizes the field (see styles.css), so the box
+						// fits its text exactly as the bubble did and grows only with the text.
+						<div className="chat-human-edit-field" data-value={draft}>
+							<textarea
+								ref={textarea}
+								value={draft}
+								onChange={(event) => changeDraft(event.target.value)}
+								onKeyDown={onKeyDown}
+								aria-label={t("chat.edit.label")}
+								aria-describedby={describedBy}
+								disabled={pending || locked}
+								autoFocus
+								rows={1}
+								cols={1}
+								className="w-full min-w-0 resize-none overflow-hidden bg-transparent p-0 break-words whitespace-pre-wrap text-foreground outline-none"
+							/>
+						</div>
+					)}
 				</CollapsibleHumanBody>
 				{/* Below the field it belongs to, on its own line, so all of it reads. */}
 				{error ? (
@@ -263,7 +295,7 @@ export function HumanMessageEditor({
 								type="button"
 								variant="primary"
 								size="xs"
-								onClick={submit}
+								onClick={() => submit()}
 								disabled={sendDisabled}
 								aria-label={shownRecoveryLabel ?? t("chat.edit.send")}
 							>

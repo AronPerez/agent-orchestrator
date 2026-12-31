@@ -80,6 +80,11 @@ func reserveLaunchIntent(dataDir, sessionID string) (string, error) {
 	if err != nil {
 		return "", errors.Errorf("read system boot identity: %w", err)
 	}
+	ownershipLock, err := acquireHostOwnershipMutationLock(dataDir, sessionID)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = ownershipLock.Release() }()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
@@ -437,6 +442,10 @@ func retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID string, afte
 }
 
 func probeUnpublishedHost(dataDir, sessionID string) error {
+	return probeUnpublishedHostWith(dataDir, sessionID, probeLaunchToken)
+}
+
+func probeUnpublishedHostWith(dataDir, sessionID string, probe func(string, string, string) error) error {
 	dir, err := hostDir(dataDir, sessionID)
 	if err != nil {
 		return err
@@ -470,7 +479,7 @@ func probeUnpublishedHost(dataDir, sessionID string) error {
 	// Reported only after every record and the lock, so it hides no live host.
 	var exited error
 	for token := range tokens {
-		err := probeLaunchToken(dataDir, sessionID, token)
+		err := probe(dataDir, sessionID, token)
 		if _, only := onlyExited(err, false); only {
 			exited = errors.Join(exited, err)
 		} else if err != nil {

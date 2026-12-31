@@ -30,7 +30,7 @@ const subscribe = (listener: () => void) => {
 	return () => { listeners.delete(listener); };
 };
 const update = (sessionKey: string, next: PRTabsState) => {
-	if (next.open.length === 0 && !next.request && !next.sidebar) bySession.delete(sessionKey);
+	if (next.open.length === 0 && !next.active && !next.request && !next.sidebar) bySession.delete(sessionKey);
 	else bySession.set(sessionKey, next);
 	notify();
 };
@@ -147,7 +147,7 @@ export function isPRTabInFront(sessionKey: string, url: string): boolean {
 
 export function activatePRTab(sessionKey: string, url: string): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
-	if (!current.open.includes(url) || current.active === url) return;
+	if ((!current.open.includes(url) && !tabChatId(url)) || current.active === url) return;
 	update(sessionKey, { ...current, active: url });
 }
 
@@ -183,6 +183,15 @@ export const prTabKey = (url: string) => `pr:${url}`;
 
 export function prTabUrl(key: string | undefined): string | undefined {
 	return key?.startsWith("pr:") ? key.slice("pr:".length) : undefined;
+}
+
+const TAB_CHAT_PREFIX = "chat:";
+
+/** The id beside the chat of a chat the user opened in a tab. The daemon lists those, so they are never in `open`. */
+export const tabChatTab = (sessionId: string) => `${TAB_CHAT_PREFIX}${sessionId}`;
+
+export function tabChatId(tab: string | null | undefined): string | undefined {
+	return tab?.startsWith(TAB_CHAT_PREFIX) ? tab.slice(TAB_CHAT_PREFIX.length) : undefined;
 }
 
 /** Test helper: closes every PR tab. */

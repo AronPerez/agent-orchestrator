@@ -5,14 +5,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/go-chi/chi/v5/middleware"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
+	"github.com/aoagents/agent-orchestrator/backend/internal/caller"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
 )
@@ -33,6 +40,8 @@ type Server struct {
 	shutdownRequested chan struct{}
 	shutdownOnce      sync.Once
 	stopAgents        atomic.Bool
+	forceStopWorkers  atomic.Bool
+	explicitStop      atomic.Bool
 }
 
 // NewWithDeps constructs a Server with API dependencies supplied by the daemon
@@ -74,15 +83,59 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 	srv.router = NewRouterWithControl(cfg, log, termMgr, deps, ControlDeps{
 		RequestShutdown:      srv.requestShutdown,
 		RequestAgentShutdown: srv.requestAgentShutdown,
+		RequestForceStop:     srv.requestForceStop,
+		RequestExplicitStop:  srv.requestExplicitStop,
+		ActiveWorkers:        deps.ActiveWorkers,
 		IPv6Loopback:         srv.listen6 != nil,
 	})
 	srv.http = &http.Server{
-		Handler: loopbackHostGuard(srv.router),
 		// ReadHeaderTimeout guards against slow-loris even on loopback;
 		// per-request body/handler timeouts are applied per-surface.
 		ReadHeaderTimeout: 10 * time.Second,
 	}
+	primary := srv.router
+	if cfg.Pprof && cfg.Host == config.LoopbackHost {
+		profileCtx, cancelProfiles := context.WithCancel(context.Background())
+		srv.http.RegisterOnShutdown(cancelProfiles)
+		primary = withLoopbackProfiles(profileCtx, primary, deps.HostID)
+	}
+	srv.http.Handler = loopbackHostGuard(primary)
 	return srv, nil
+}
+
+func withLoopbackProfiles(profileCtx context.Context, router http.Handler, hostID string) http.Handler {
+	protect := func(profile http.HandlerFunc) http.Handler {
+		handler := caller.RefuseHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !localControlRequest(r) || !browserRequestAllowed(r, nil) {
+				envelope.WriteAPIError(w, r, http.StatusForbidden, "forbidden", "LOCAL_CONTROL_REQUIRED",
+					"Profiling requires a native local request.", nil)
+				return
+			}
+			ctx, cancel := context.WithCancel(r.Context())
+			defer cancel()
+			defer context.AfterFunc(profileCtx, cancel)()
+			profile(w, r.WithContext(ctx))
+		}))
+		if hostID != "" {
+			handler = expectedHostGuard(hostID)(handler)
+		}
+		return middleware.RequestID(handler)
+	}
+	cpu := protect(pprof.Profile)
+	heap := protect(pprof.Handler("heap").ServeHTTP)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && !strings.HasPrefix(agentBearer(r), access.TokenPrefix) {
+			switch r.URL.Path {
+			case "/debug/pprof/profile":
+				cpu.ServeHTTP(w, r)
+				return
+			case "/debug/pprof/heap":
+				heap.ServeHTTP(w, r)
+				return
+			}
+		}
+		router.ServeHTTP(w, r)
+	})
 }
 
 // bindIPv6Loopback also binds [::1] at the primary listener's port. The
@@ -252,3 +305,13 @@ func (s *Server) requestAgentShutdown(appRunID string) bool {
 
 // StopAgentsRequested records an explicit current-owner request to stop agents.
 func (s *Server) StopAgentsRequested() bool { return s.stopAgents.Load() }
+
+func (s *Server) requestForceStop() { s.forceStopWorkers.Store(true) }
+
+// ForceStopWorkersRequested reports whether forced worker termination was requested.
+func (s *Server) ForceStopWorkersRequested() bool { return s.forceStopWorkers.Load() }
+
+func (s *Server) requestExplicitStop() { s.explicitStop.Store(true) }
+
+// ExplicitStopRequested reports whether an explicit CLI daemon stop was requested.
+func (s *Server) ExplicitStopRequested() bool { return s.explicitStop.Load() }

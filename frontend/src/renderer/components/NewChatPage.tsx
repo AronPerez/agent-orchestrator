@@ -3,8 +3,8 @@ import { useTelemetrySurface } from "../lib/ui-usage-telemetry";
 import { apiErrorException } from "../lib/api-error-exception";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { Cloud, Folder, Monitor, Plus, Smartphone, StickyNote } from "@/components/app-icons";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Cloud, Folder, FolderPlus, Monitor, Plus, Smartphone, StickyNote } from "@/components/app-icons";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useRemoteHostWorkspacesQuery, useRemoteWorkspaces, useWorkspaceQuery } from "../hooks/useWorkspaceQuery";
@@ -23,12 +23,16 @@ import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchReques
 import { pruneHeldFiles, releaseLostStagedFiles } from "../lib/held-files";
 import { rememberAttachmentName } from "../lib/chat-attachment-names";
 import { labelForHost } from "../lib/host-clients";
+import { useLeftSidebarV2Enabled } from "../lib/left-sidebar-v2";
 import { LOCAL_HOST, refKey } from "../lib/hosts";
 import { hostsWithRepo } from "../lib/repo-hosts";
+import { offlineReason } from "../lib/remote-host-offline";
+import { savedRemoteHosts, subscribeSavedRemoteHosts } from "../lib/saved-remote-hosts";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
 import { refreshAfterCreate } from "../lib/created-session";
 import { openComposerModelPicker, toggleComposerDictation } from "../lib/composer-shortcuts";
 import { useSessionShortcut } from "../hooks/useAppShortcut";
+import { useLatestCallback } from "../hooks/useStable";
 import { CLOUD_PROJECT_KIND, CLOUD_STANDALONE_WORKSPACE_ID, isScratchpadWorkspace, sessionLastMessageTimestamp, STANDALONE_WORKSPACE_ID, type WorkspaceSummary } from "../types/workspace";
 import { useCloudMeUserId } from "../hooks/useCloudMeUserId";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
@@ -51,7 +55,7 @@ import { sessionUiKey } from "../lib/hosts";
 import { startingConversationSnapshot } from "./chat/OrchestratorStartingChat";
 import { LaunchSettingsBar, rememberLaunchSettings, rememberOpeningStart, type LaunchSettings } from "./chat/LaunchSettingsBar";
 import { hasProviderPermissionMode, partitionConfigOptions, TRIGGER_CLASS, TurnSettingsBar, withUltracode } from "./chat/TurnSettingsBar";
-import { DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "./ui/dropdown-menu";
+import { DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger } from "./ui/dropdown-menu";
 import { SettingsOptionMenu } from "./settings/SettingsOptionMenu";
 import { fetchDevices, isPhone, mobileDevicesQueryKey } from "./settings/MobileDevicesSection";
 import { goalNeedsTimeLimit, useNewTaskGoalStore, workerGoal, type NewTaskGoalDraft } from "../stores/new-task-goal-store";
@@ -62,11 +66,12 @@ import { HomeLists, useOpenOrchestratorShortcut } from "./HomeRecents";
 import { ProjectIcon } from "./ProjectIcon";
 import { NewTaskGoalFields } from "./NewTaskGoalFields";
 import { useNewTaskSwarm } from "./swarm/NewTaskSwarm";
-import { useLaunchCheck } from "./useLaunchCheck";
+import { useLaunchCheck, type SentWith } from "./useLaunchCheck";
 import { LaunchCheckContext } from "./chat/LaunchCheckContext";
 import { useGoalAgain } from "./swarms/useGoalAgain";
 import { SwarmBoxContext } from "./swarm/SwarmBoxContext";
 import { SessionTabsTopbar } from "./PageTopbar";
+import { FilterChip } from "./PageToolbar";
 import { isTaskPreparationAlive, useTaskLaunch, type DelegateTaskBody, type LaunchReplay } from "./TaskComposer";
 import { agentAccountChoiceOption, agentAccountUsable, oneRowPerLogin, useAgentAccounts } from "../hooks/useAgentAccounts";
 import { switchEffort, type AccountChoice } from "./chat/AgentSwitchPicker";
@@ -78,6 +83,9 @@ import { isWindowsPlatform } from "../lib/platform";
 import { isWindowsWorkspacePath } from "../lib/workspace-file-path";
 import { MAX_CLOUD_CP_BINARY_BYTES } from "../../shared/cloud-binary";
 import { TryCloudNudge } from "./nudges/Nudges";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { Input } from "./ui/input";
+import { folderScope, useProjectFolders, type FolderScope, type ListedFolder } from "../hooks/useSessionFolders";
 
 /**
  * New task as a chat that has no session yet. The first send creates the
@@ -86,7 +94,8 @@ import { TryCloudNudge } from "./nudges/Nudges";
  */
 // A page opened from Report a problem is `report`: its agent runs on Scratchpad only.
 // `home` is the same page as Home ("/"), with the recent orchestrators under the composer.
-export function NewChatPage({ projectId, hostId, report, home = false }: { projectId: string; hostId?: string; report?: boolean; home?: boolean }) {
+// `managerId` is the session the new one reports to.
+export function NewChatPage({ projectId, hostId, report, managerId, home = false }: { projectId: string; hostId?: string; report?: boolean; managerId?: string; home?: boolean }) {
 	useTelemetrySurface("new_chat");
 	const { t } = useTranslation();
 	const navigate = useNavigate();
@@ -94,8 +103,12 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const queryClient = useQueryClient();
 	// Picks made here stay on this page: Home keeps its recents.
 	const pagePath = home ? "/" : "/new";
+	const managerTitle = useManagerTitle(projectId, hostId);
 	// A Cloud task's session starts spinning up as the page opens (not Coder's).
-	const task = useTaskLaunch({ projectId, hostId });
+	const task = useTaskLaunch({ projectId, hostId, managerSessionId: report ? undefined : managerId, managerTitle });
+	const folder = useNewChatFolder(projectId, hostId, !report);
+	const folderRef = useRef(folder.request);
+	folderRef.current = folder.request;
 	// ao:// links in the echoed brief open in place, as in every other chat.
 	const openSessionLink = useSessionLinkNavigation(hostId);
 	const hostAccounts = useAgentAccounts(Boolean(task.account), hostId);
@@ -182,7 +195,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			const staged = attachments.filter(({ path }) => path).length;
 			if (staged > 0) showGlobalToast(t("newTask.attachmentsStay", { count: staged }));
 		}
-		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost }, replace: true });
+		// A manager leads sessions of its own project on its own computer only.
+		const manager = nextHost === hostId && nextProject === projectId ? managerId : undefined;
+		void navigate({ to: pagePath, search: { project: nextProject, host: nextHost, manager }, replace: true });
 	};
 	const [echo, setEcho] = useState<ConversationLocalEcho>();
 	// A follow-up typed while the session is created goes on to the session's composer.
@@ -295,12 +310,6 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			: t("newTask.cloudProjectNoFiles", { defaultValue: "Files can't start a task in this Cloud project yet. Remove them to continue." })
 		: undefined;
 	const workspaceReady = Boolean(preparedId && workspaceFiles.data);
-	// Files staged into one project's worktree do not exist in another's.
-	const attachmentsProject = useRef(projectId);
-	if (attachmentsProject.current !== projectId) {
-		attachmentsProject.current = projectId;
-		writeChatAttachments(draftScope, []);
-	}
 	// "/" skills come from this computer's agent; a Cloud task's agent runs in its sandbox without them.
 	// The host reads the agent's skill folders, so a first chat with an agent lists
 	// them too; the list a session of this agent last reported comes first.
@@ -369,8 +378,13 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const checkedStagedFiles = useRef<ChatDraftScope | undefined>(undefined);
 	if (checkedStagedFiles.current !== draftScope) {
 		checkedStagedFiles.current = draftScope;
-		releaseLostStagedFiles(draftScope, isTaskPreparationAlive);
+		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
 	}
+	// Files staged into one project's worktree do not exist in another's. After the box that is closing saved its
+	// last typing, which can still name a staged picture, and before the new box takes the draft.
+	useLayoutEffect(() => {
+		releaseLostStagedFiles(draftScope, (preparation) => isTaskPreparationAlive(preparation, projectId));
+	}, [draftScope, projectId]);
 	// A send whose response was lost is retried with the same request id. It is saved
 	// with its project and request, so the retry repeats exactly that request, even
 	// after a reload; the page returns to that project until it is resolved.
@@ -427,7 +441,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		if (!pendingLaunch || pendingLaunch.projectId === projectId || pendingLaunch.clientMessageId === startedLaunch.current) return;
 		void navigate({
 			to: pagePath,
-			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report },
+			search: { project: pendingLaunch.projectId === STANDALONE_WORKSPACE_ID ? undefined : pendingLaunch.projectId, host: hostId, report, manager: pendingLaunch.replay.managerSessionId },
 			replace: true,
 		});
 	}, [hostId, navigate, pagePath, pendingLaunch, projectId, report]);
@@ -455,6 +469,13 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		clearPendingLaunch(hostKey, clientMessageId);
 		setLaunchRevision((revision) => revision + 1);
 	};
+	const chooseManager = (manager?: string) => void navigate({ to: pagePath, search: { project: projectId, host: hostId, manager }, replace: true });
+	const restoreTarget = useLatestCallback((sent: SentWith, waited: boolean) => {
+		if (report || sent.projectId !== projectId) return;
+		if (sent.folder === null || typeof sent.folder === "string") folder.restore(sent.folder, waited);
+		const manager = waited ? managerId ?? sent.managerId : sent.managerId;
+		if (manager !== managerId) chooseManager(manager);
+	});
 	const { check: launchCheck, showStarted } = useLaunchCheck({
 		hostId,
 		hostKey,
@@ -471,6 +492,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			resolveLaunch(clientMessageId);
 		},
 		clearGoal,
+		restoreTarget,
 		onNeverStarted: (clientMessageId) => setLostSend((lost) => lost?.id === clientMessageId ? { ...lost, neverStarted: true } : lost),
 	});
 
@@ -609,6 +631,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			resetRequested: false,
 			detached: false,
 			goalDraft: storesGoal(taskRef.current.isCloudProject, targetRef.current.projectId) ? useNewTaskGoalStore.getState().drafts[hostKey] : undefined,
+			managerId: report || taskRef.current.isCloudProject ? undefined : managerId,
 			release,
 			terminal: terminalSubmission.current,
 		};
@@ -635,6 +658,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 
 	const startTask = async (text: string, attachments: FileAttachmentPayload[] | undefined, clientMessageId: string, live: LiveSend) => {
 		const target = live.terminal?.target ?? { ...targetRef.current };
+		const folderAtSend = folderRef.current;
+		folder.hold();
 		let saved = readPendingLaunch(hostKey, draftScope, clientMessageId);
 		if (!saved && terminalPending.current?.clientMessageId === clientMessageId && (terminalPending.current.settings.hostId ?? "local") === hostKey) saved = terminalPending.current;
 		live.retry = Boolean(saved);
@@ -669,6 +694,9 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				markHeldSend(hostKey);
 			}
 			if (!mounted.current || !taskRef.current.canSubmit) {
+				if (mounted.current && !saved && !live.terminal && !live.report && !taskRef.current.isCloudProject && targetRef.current.hostId === target.hostId) {
+					restoreTarget(live, false);
+				}
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
 				setReportedLoadError(taskRef.current.remoteLoadError);
 				throw Object.assign(new Error(taskRef.current.remoteLoadError ?? t("newTask.unableToStart")), { code: "TASK_NOT_READY" });
@@ -684,9 +712,15 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			live.goalDraft = live.terminal?.goalDraft ?? live.goalDraft;
 			const replay = saved?.replay ?? live.terminal?.replay ?? {
 				...launch.launchSnapshot(),
+				...(folderAtSend ? { folder: folderAtSend } : {}),
 				...(storesGoal(launch.isCloudProject, target.projectId) ? workerGoal(live.goalDraft) : undefined),
 			};
+			if (!saved && !live.terminal) {
+				if (live.managerId && !launch.isCloudProject) replay.managerSessionId = live.managerId;
+				else delete replay.managerSessionId;
+			}
 			if (!replay.goal) live.goalDraft = undefined;
+			live.managerId = replay.managerSessionId;
 			setLaunched(settings);
 			const attempt: PendingLaunch = saved ?? { clientMessageId, projectId: target.projectId, replay, settings, ...(launch.isCloudProject ? { cloud: 1 } : {}), ...(live.terminal ? { terminal: 1, opening: brief } : {}) };
 			if (live.terminal) live.attempt = attempt;
@@ -704,7 +738,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				}
 			// Ultracode is the one saved with the send, so a retry asks for it as the first try did.
 			const launching = launch.launch(settings.ultracode ? withUltracode(text) : text, {
-				clientRequestId: clientMessageId, replay, attachments,
+				clientRequestId: clientMessageId, replay, attachments, folder: replay.folder,
 				...(live.terminal ? {
 					terminalRequest,
 					beforeTerminalRequest: async (body: DelegateTaskBody) => {
@@ -795,7 +829,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		fallbackInFlight.current = true;
 		const target = { ...targetRef.current };
 		if (task.fallbackAction === "tui" && !task.isCloudProject && projectId !== STANDALONE_WORKSPACE_ID && projectId !== CLOUD_STANDALONE_WORKSPACE_ID) {
-			terminalSubmission.current = { target, replay: { ...task.launchSnapshot(true), ...(takesGoal ? workerGoal(goalDraft) : {}) }, settings: barSettings, goalDraft };
+			terminalSubmission.current = { target, replay: { ...task.launchSnapshot(true), ...(folderRef.current ? { folder: folderRef.current } : {}), ...(takesGoal ? workerGoal(goalDraft) : {}) }, settings: barSettings, goalDraft };
 			setFallbackFailed(false);
 			setFallbackStarting(true);
 			setLaunched(barSettings);
@@ -823,7 +857,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 		setEcho(brief);
 		setLaunched(settings);
 		try {
-			const sessionId = await task.launchFallback(settings.ultracode ? withUltracode(text) : text, clientMessageId, heldAttachments, ...(goal ? [goal] : []));
+			const sessionId = await task.launchFallback(settings.ultracode ? withUltracode(text) : text, clientMessageId, heldAttachments, folderRef.current, ...(goal ? [goal] : []));
 			opening.showInSession(sessionId);
 			fallbackRequest.current = undefined;
 			writeChatComposerText(draftScope, "");
@@ -879,6 +913,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const frozenSettings = launched ?? pendingLaunch?.settings;
 	// A send whose answer was lost repeats what it was saved with, so that is what shows.
 	const frozenReplay = pendingLaunch?.replay ?? liveSend.current?.terminal?.replay ?? terminalSubmission.current?.replay;
+	const shownManager = report || task.isCloudProject ? undefined : frozenReplay ? frozenReplay.managerSessionId : managerId;
 	const awaitingLaunch = pending && !pendingLaunch && Boolean(liveSend.current && !liveSend.current.inFlight);
 	const savedGoal: NewTaskGoalDraft | undefined = frozenReplay?.goal
 		? { goal: frozenReplay.goal, timeboxSeconds: frozenReplay.timeboxSeconds }
@@ -929,6 +964,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 	const loadErrorInComposer = task.remoteLoadError === reportedLoadError;
 	// The composer already shows a refused send's reason with its brief: the notice keeps only the way out.
 	const sendErrorInComposer = task.error !== undefined && task.error === reportedSendError;
+	const showFallback = !swarmBox.on && task.fallbackAction !== undefined;
 	// A lost send is being asked about, so its recovery has nothing to report yet.
 	const notice = pending ? null : failedRecovery && !(recoveryId && launchCheck.quiet) ? (
 		<p role="alert" className="px-1 text-xs text-destructive">{t("chat.draft.saveFailed")}</p>
@@ -944,12 +980,12 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 					className="min-w-0 max-w-40 rounded border border-current bg-background px-2 py-1 text-foreground"
 				/> : null}
 				<Button size="sm" variant="ghost" disabled={Boolean(task.errorAction.input && !task.errorAction.input.value.trim())} onClick={task.errorAction.onClick}>{task.errorAction.label}</Button>
-				{task.fallbackAction ? <Button size="sm" variant="secondary" disabled={attachmentsPreparing} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button> : null}
+				{showFallback ? <Button size="sm" variant="secondary" disabled={attachmentsPreparing} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button> : null}
 			</div> : null}
 		</div>
 	) : task.status ? (
 		<p role="status" className="px-1 text-xs text-foreground">{task.status}</p>
-	) : task.fallbackAction ? (
+	) : showFallback ? (
 		<div className="flex items-center justify-end">
 				<Button size="sm" variant="secondary" disabled={!task.canSubmit || attachmentsPreparing || goalIncomplete || pendingLaunch?.terminal === 1 || probingRecovery || failedRecovery} onClick={() => void sendFallback()}>{task.fallbackLabel}</Button>
 		</div>
@@ -994,7 +1030,7 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 			<SwarmBoxContext.Provider value={goalAgain.filesNotice ? { ...swarmBox, filesNotice: goalAgain.filesNotice } : swarmBox}>
 			<ChatWorkspace
 				// A different project is a different worktree: the composer reloads its
-				// draft (text kept, staged files dropped above). So does a draft written
+				// draft (text and files kept, staged files released above). So does a draft written
 				// from outside this page.
 				key={`${projectId}:${draftRevision}`}
 				snapshot={snapshot}
@@ -1005,6 +1041,8 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				assetBaseUrl={remoteBase}
 				assetSessionId={preparedId ?? ""}
 				remoteHostId={hostId}
+				startsInCloud={task.isCloudProject}
+				startsInProjectId={projectId}
 				// The pending launch below tracks its own unanswered send.
 				parkUnsentSends={false}
 				// The session is titled after its brief, so the tab already reads that way.
@@ -1036,7 +1074,23 @@ export function NewChatPage({ projectId, hostId, report, home = false }: { proje
 				composerTray={
 					<>
 						<NewChatProjectPicker orchestrators={orchestrators} projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} />
+						{folder.folders ? (
+							<NewChatFolderPicker
+								folders={folder.folders}
+								choice={pendingLaunch ? folderChoiceOf(pendingLaunch.replay.folder, folder.folders) : folder.choice}
+								disabled={frozen}
+								onChange={folder.choose}
+							/>
+						) : null}
 						{developerMode && !orchestrators ? <NewChatHostPicker projectId={projectId} hostId={hostId} disabled={frozen || report} onChange={switchHost} /> : null}
+						{/* A swarm goes to the project's orchestrator; the manager waits for Swarm to go off. */}
+						{shownManager && (frozen || !swarmBox.on) ? (
+							<NewChatManager
+								title={managerTitle(shownManager)}
+								disabled={frozen}
+								onClear={() => chooseManager()}
+							/>
+						) : null}
 						{hostId ? null : <MobileConnected />}
 					</>
 				}
@@ -1195,6 +1249,7 @@ type LiveSend = {
 	detached: boolean;
 	followUp?: ComposerHandoff;
 	goalDraft?: NewTaskGoalDraft;
+	managerId?: string;
 	release: () => void;
 	settled?: Promise<unknown>;
 };
@@ -1229,7 +1284,7 @@ function reportBackgroundStartFailure(t: TFunction, live: LiveSend, hostId: stri
 		}
 		if (live.goalDraft) useNewTaskGoalStore.getState().setDraft(hostId ?? "local", live.goalDraft);
 		useUiStore.setState((state) => ({ newChatDraftRevision: state.newChatDraftRevision + 1 }));
-		useUiStore.getState().requestNewTask(live.projectId, hostId, { report: live.report });
+		useUiStore.getState().requestNewTask(live.projectId, hostId, { report: live.report, managerId: live.managerId });
 	};
 	useUiStore.getState().showGlobalToast(
 		t(uncertain ? "newTask.backgroundStartMaybe" : "newTask.backgroundStartFailed", { name: live.name }),
@@ -1335,9 +1390,11 @@ function catalogModelFor(choice: { value: string; name: string }, harness: strin
 
 function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onChange }: { orchestrators: boolean; projectId: string; hostId?: string; disabled?: boolean; onChange: (hostId: string | undefined, projectId: string) => void }) {
 	const { t } = useTranslation();
+	const savedHosts = useSyncExternalStore(subscribeSavedRemoteHosts, savedRemoteHosts, savedRemoteHosts);
 	const localWorkspaces = useWorkspaceQuery().data ?? [];
 	const remoteWorkspaces = useRemoteWorkspaces().data ?? [];
-	const workspaces = orchestrators ? [...localWorkspaces, ...remoteWorkspaces]
+	const everyMachine = orchestrators || savedHosts.length > 0;
+	const workspaces = everyMachine ? [...localWorkspaces, ...remoteWorkspaces]
 		: hostId ? remoteWorkspaces.filter((workspace) => workspace.hostId === hostId) : localWorkspaces;
 	const offering = useCloudOffering(orchestrators || !hostId);
 	const cloudStandalone = (orchestrators || !hostId) && offering.ready && Boolean(offering.org) && offering.features.includes(STANDALONE_AGENTS_FEATURE);
@@ -1360,9 +1417,16 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 		value: refKey({ host: host ?? LOCAL_HOST, id }), id, host, label, project,
 		machine: project?.kind === CLOUD_PROJECT_KIND || id === CLOUD_STANDALONE_WORKSPACE_ID ? "cloud" : host ?? LOCAL_HOST,
 	});
+	const savedHost = (id: string) => savedHosts.find((host) => host.hostId === id);
+	const hostStatus = (id: string) => {
+		const host = savedHost(id);
+		if (!host || host.status === "connected") return undefined;
+		return t(host.status === "connecting" ? "remote.reconnectingUnnamed" : "remote.offline");
+	};
 	const options = [
-		...(orchestrators && hostId ? [destination(STANDALONE_WORKSPACE_ID, undefined, t("standalone.sessionOption"))] : []),
-		destination(STANDALONE_WORKSPACE_ID, hostId, t("standalone.sessionOption")),
+		...(everyMachine || !hostId ? [destination(STANDALONE_WORKSPACE_ID, undefined, t("standalone.sessionOption"))] : []),
+		...(everyMachine ? savedHosts.map((host) => ({ ...destination(STANDALONE_WORKSPACE_ID, host.hostId, t("standalone.sessionOption")), disabled: host.status !== "connected" })) : []),
+		...(hostId && !(everyMachine && savedHost(hostId)) ? [destination(STANDALONE_WORKSPACE_ID, hostId, t("standalone.sessionOption"))] : []),
 		...(cloudStandalone || projectId === CLOUD_STANDALONE_WORKSPACE_ID
 			? [destination(CLOUD_STANDALONE_WORKSPACE_ID, undefined, t("standalone.cloudWorkspaceName"))]
 			: []),
@@ -1373,22 +1437,28 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 	const selected = byKey.get(value);
 	const current = selected?.project ?? projects.find((project) => project.id === projectId && project.hostId === hostId);
 	const selectedProjectName = selected?.label ?? current?.name ?? t(orchestrators ? "newTask.selectOrchestrator" : "newTask.selectProject");
-	const hostLabel = hostId ? labelForHost(hostId) ?? hostId : undefined;
+	const machineLabel = (id: string) => labelForHost(id) ?? savedHost(id)?.label ?? id;
+	const hostLabel = hostId ? machineLabel(hostId) : undefined;
 	const requestCreateProject = useUiStore((state) => state.requestCreateProject);
+	const requestCreateProjectOn = useUiStore((state) => state.requestCreateProjectOn);
 	const projectAvatars = useProjectAvatars(orchestrators ? [] : projects);
 	const projectIcon = (id: string, project: WorkspaceSummary | undefined, size: string, className?: string) => {
 		if (orchestrators && project?.identity) return <BotMascot color={project.identity.color} size="xs" className={size} />;
 		return <NewChatProjectIcon project={project} projectId={id} avatarUrl={project ? projectAvatars.get(projectAvatarKey(project)) : undefined} size={size} className={className} />;
 	};
 	const machines = new Set(options.map((option) => option.machine));
-	const showFilter = orchestrators && machines.size > 1;
+	const showFilter = everyMachine && machines.size > 1;
 	const filter = showFilter && machines.has(machine) ? machine : "";
 	const machineName = (id: string) => {
 		if (!id) return t("artifacts.locationAll");
 		if (id === LOCAL_HOST) return t("remote.thisComputer");
 		if (id === "cloud") return t("shell.cloudProjectBadge");
-		return labelForHost(id) ?? id;
+		return machineLabel(id);
 	};
+	const filteredHost = filter ? savedHost(filter) : undefined;
+	const createOn = filter || hostId || LOCAL_HOST;
+	const createHost = createOn === LOCAL_HOST ? undefined : createOn;
+	const createOffered = createOn !== "cloud" && (!createHost || savedHost(createHost)?.status === "connected");
 	return (
 		<SettingsOptionMenu
 			aria-label={`${t(orchestrators ? "newTask.orchestrator" : "newTask.project")}: ${selectedProjectName}`}
@@ -1411,11 +1481,13 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 								{["", ...machines].map((id) => (
 									<DropdownMenuRadioItem key={id} value={id} onSelect={(event) => event.preventDefault()}>
 										{machineName(id)}
+										{hostStatus(id) ? <DropdownMenuShortcut>{hostStatus(id)}</DropdownMenuShortcut> : null}
 									</DropdownMenuRadioItem>
 								))}
 							</DropdownMenuRadioGroup>
 						</DropdownMenuSubContent>
 					</DropdownMenuSub>
+					{filteredHost?.status === "offline" ? <DropdownMenuLabel role="status">{offlineReason(filteredHost, t)}</DropdownMenuLabel> : null}
 					<DropdownMenuSeparator />
 				</>
 			)}
@@ -1427,12 +1499,11 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 			showCaret={false}
 			// Icon and label share the row's colour, so hover changes both together.
 			menuItemClassName="gap-2! [&_svg]:text-current!"
-			// Adding a project opens the local Add Project flow, so remote hosts skip it.
-			action={hostId || (filter && filter !== LOCAL_HOST) ? undefined : {
+			action={createOffered ? {
 				label: t("newTask.createNew"),
 				icon: <Plus aria-hidden="true" className="size-icon-sm shrink-0" />,
-				onSelect: requestCreateProject,
-			}}
+				onSelect: createHost ? () => requestCreateProjectOn(createHost) : requestCreateProject,
+			} : undefined}
 			renderTrigger={() => (
 				<span className="inline-flex min-w-0 items-center gap-1.5">
 					{projectIcon(projectId, current, "size-icon-sm", "text-muted-foreground")}
@@ -1451,13 +1522,176 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 						{option.project?.kind === CLOUD_PROJECT_KIND ? <CloudMark className="ml-auto" /> : null}
 						{showFilter && option.host ? (
 							<DropdownMenuShortcut className="max-w-1/2">
-								<span className="block truncate">{machineName(option.host)}</span>
+								<span className="block truncate">{hostStatus(option.host) ? `${machineName(option.host)} · ${hostStatus(option.host)}` : machineName(option.host)}</span>
 							</DropdownMenuShortcut>
 						) : null}
 					</>
 				);
 			}}
 		/>
+	);
+}
+
+/** A new session's folder: an existing one by id, a new one by name, or none. */
+type FolderChoice = { id: string } | { name: string } | null;
+
+const NEW_FOLDER_OPTION = "new-folder";
+// The daemon reads a name shaped like a folder id as that id.
+const FOLDER_ID_SHAPE = /^fld_[0-9a-f]{12}$/u;
+
+function folderChoiceOf(request: string | undefined, folders: readonly ListedFolder[]): FolderChoice {
+	if (!request) return null;
+	return FOLDER_ID_SHAPE.test(request) || folders.some((folder) => folder.id === request) ? { id: request } : { name: request };
+}
+
+/**
+ * The folder a new session is filed in, in the list that will show it. Until the
+ * user picks, it is the folder of the session they last had open, when that is
+ * one of this list's folders, so the picker always shows what a send files.
+ */
+function useNewChatFolder(projectId: string, hostId: string | undefined, enabled: boolean) {
+	const local = useWorkspaceQuery().data;
+	const remote = useRemoteWorkspaces().data;
+	const project = (hostId ? remote : local)?.find((workspace) => workspace.id === projectId && workspace.hostId === hostId);
+	const projectFound = Boolean(project);
+	const { cloudOrgId, kind: projectKind, shared, standaloneAgent } = project ?? {};
+	const sidebarShowsFolders = useLeftSidebarV2Enabled() && enabled;
+	const scope = useMemo((): FolderScope | null => {
+		if (!sidebarShowsFolders) return null;
+		if (projectId === STANDALONE_WORKSPACE_ID) return { key: sessionUiKey(STANDALONE_WORKSPACE_ID, hostId), projectId: STANDALONE_WORKSPACE_ID, hostId };
+		if (!projectFound) return null;
+		return folderScope({ cloudOrgId, id: projectId, hostId, kind: projectKind, shared, standaloneAgent });
+	}, [cloudOrgId, hostId, projectFound, projectId, projectKind, shared, sidebarShowsFolders, standaloneAgent]);
+	const folders = useProjectFolders(scope);
+	const lastOpenSessionKey = useUiStore((state) => state.lastOpenSessionKey);
+	const [pick, setPick] = useState<{ scopeKey: string; choice: FolderChoice | string }>();
+	const [held, setHeld] = useState(false);
+	const suggested = lastOpenSessionKey ? folders?.find((each) => each.sessionKeys.includes(lastOpenSessionKey)) : undefined;
+	const selected = scope && pick?.scopeKey === scope.key ? pick.choice : suggested && !held ? { id: suggested.id } : null;
+	const picked = typeof selected === "string" ? folderChoiceOf(selected, folders ?? []) : selected;
+	const pickedId = picked && "id" in picked ? picked.id : undefined;
+	const choice = pickedId && !folders?.some((each) => each.id === pickedId) ? null : picked;
+	return {
+		folders,
+		choice,
+		request: choice ? ("id" in choice ? choice.id : choice.name) : undefined,
+		restore: (request: string | null, waited: boolean) => {
+			const scopeKey = sessionUiKey(projectId, hostId);
+			setPick((current) => waited && current?.scopeKey === scopeKey ? current : { scopeKey, choice: request });
+		},
+		choose: (next: FolderChoice) => {
+			if (scope) setPick({ scopeKey: scope.key, choice: next });
+		},
+		hold: () => {
+			setHeld(true);
+			if (scope) setPick({ scopeKey: scope.key, choice });
+		},
+	};
+}
+
+/** Picks the sidebar folder a new session starts in. A new folder is named here and made with the session. */
+function NewChatFolderPicker({ folders, choice, disabled, onChange }: { folders: readonly ListedFolder[]; choice: FolderChoice; disabled?: boolean; onChange: (choice: FolderChoice) => void }) {
+	const { t } = useTranslation();
+	const [naming, setNaming] = useState(false);
+	const options = [
+		{ value: "", label: t("newTask.noFolder") },
+		...folders.map((each) => ({ value: each.id, label: each.name })),
+		...(choice && "name" in choice ? [{ value: NEW_FOLDER_OPTION, label: choice.name }] : []),
+	];
+	const value = !choice ? "" : "id" in choice ? choice.id : NEW_FOLDER_OPTION;
+	const label = options.find((option) => option.value === value)?.label ?? t("newTask.noFolder");
+	return (
+		<>
+			<SettingsOptionMenu
+				aria-label={`${t("newTask.folder")}: ${label}`}
+				value={value}
+				options={options}
+				onChange={(next) => {
+					if (next === NEW_FOLDER_OPTION) return;
+					onChange(next ? { id: next } : null);
+				}}
+				disabled={disabled}
+				menuAlign="start"
+				menuClassName="max-h-72 w-48"
+				triggerVariant="ghost"
+				// oxlint-disable-next-line shadcn/require-static-classes -- the tray's shared pill (TRIGGER_CLASS), as on the project picker beside it
+				triggerClassName={cn(TRIGGER_CLASS, "w-fit shrink-0")}
+				showCaret={false}
+				action={{
+					label: t("shell.newFolder"),
+					icon: <FolderPlus aria-hidden="true" className="size-icon-sm shrink-0" />,
+					onSelect: () => setNaming(true),
+				}}
+				renderTrigger={() => (
+					<span className="inline-flex min-w-0 items-center gap-1.5">
+						<Folder aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground" />
+						<span className="min-w-0 truncate">{label}</span>
+					</span>
+				)}
+			/>
+			<NewFolderDialog
+				folders={folders}
+				open={naming}
+				onOpenChange={setNaming}
+				onConfirm={(name) => {
+					const existing = folders.find((each) => each.name.toLocaleLowerCase() === name.toLocaleLowerCase());
+					onChange(existing ? { id: existing.id } : { name });
+				}}
+			/>
+		</>
+	);
+}
+
+const MAX_FOLDER_NAME_LEN = 80;
+
+function NewFolderDialog({ folders, open, onOpenChange, onConfirm }: { folders: readonly ListedFolder[]; open: boolean; onOpenChange: (open: boolean) => void; onConfirm: (name: string) => void }) {
+	const { t } = useTranslation();
+	const inputRef = useRef<HTMLInputElement>(null);
+	const [draft, setDraft] = useState("");
+	const [wasOpen, setWasOpen] = useState(open);
+	if (open !== wasOpen) {
+		setWasOpen(open);
+		if (open) {
+			const taken = new Set(folders.map((each) => each.name.toLocaleLowerCase()));
+			let initial = t("shell.newFolder");
+			for (let n = 2; taken.has(initial.toLocaleLowerCase()); n += 1) initial = `${t("shell.newFolder")} ${n}`;
+			setDraft(initial);
+		}
+	}
+	useEffect(() => {
+		if (!open) return;
+		const frame = requestAnimationFrame(() => inputRef.current?.select());
+		return () => cancelAnimationFrame(frame);
+	}, [open]);
+	const name = draft.trim().replace(/\s+/gu, " ");
+	const usable = Boolean(name) && !FOLDER_ID_SHAPE.test(name);
+	const save = () => {
+		onOpenChange(false);
+		onConfirm(name);
+	};
+	return (
+		<ConfirmDialog
+			confirmDisabled={!usable}
+			confirmLabel={t("createProject.create")}
+			description={t("newTask.newFolderNote")}
+			onConfirm={save}
+			onOpenChange={onOpenChange}
+			open={open}
+			title={t("shell.newFolder")}
+		>
+			<Input
+				aria-label={t("shell.folderName")}
+				maxLength={MAX_FOLDER_NAME_LEN}
+				onChange={(event) => setDraft(event.target.value)}
+				onKeyDown={(event) => {
+					if (event.key !== "Enter" || event.nativeEvent.isComposing || !usable) return;
+					event.preventDefault();
+					save();
+				}}
+				ref={inputRef}
+				value={draft}
+			/>
+		</ConfirmDialog>
 	);
 }
 
@@ -1492,6 +1726,28 @@ function NewChatHostPicker({ projectId, hostId, disabled, onChange }: { projectI
 				</span>
 			)}
 		/>
+	);
+}
+
+/** What this page calls a session of its project: its title, or its ID while it is not known. */
+function useManagerTitle(projectId: string, hostId?: string): (id: string) => string {
+	const local = useWorkspaceQuery({ enabled: !hostId }).data;
+	const remote = useRemoteWorkspaces().data;
+	const workspaces = hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local;
+	const sessions = workspaces?.find((workspace) => workspace.id === projectId)?.sessions;
+	return (id) => sessions?.find((session) => session.id === id)?.title ?? id;
+}
+
+/** The manager this task is started for, until the person clears it. */
+function NewChatManager({ title, disabled, onClear }: { title: string; disabled: boolean; onClear: () => void }) {
+	const { t } = useTranslation();
+	const label = t("fleet.manager");
+	if (disabled) return <span className="min-w-0 truncate text-xs text-muted-foreground">{`${label}: ${title}`}</span>;
+	// Nothing else in this row gives way, so a long name does.
+	return (
+		<div className="flex min-w-0 *:min-w-0 *:shrink">
+			<FilterChip label={label} value={title} removeLabel={`${label}: ${title}. ${t("newTask.clearManager")}`} onRemove={onClear} />
+		</div>
 	);
 }
 

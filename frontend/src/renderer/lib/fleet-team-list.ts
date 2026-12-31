@@ -1,4 +1,4 @@
-import type { FleetSessionNode, FleetTreeSession } from "@aoagents/product-ui";
+import type { FleetReportLine, FleetSessionAddress, FleetSessionNode, FleetTreeSession } from "@aoagents/product-ui";
 
 export type FleetTeamRow<Session extends FleetTreeSession> = { key: string; parentKey: string; node: FleetSessionNode<Session> };
 
@@ -16,7 +16,7 @@ export type FleetTeam<Row> = {
  * The tree as one level of teams, in drawn order (`rows` depth first). A team that reports to another
  * follows it. Sessions with no lead here close their project, together only if they report to the same one.
  */
-export function fleetTeams<Row extends FleetTeamRow<FleetTreeSession>>(rows: readonly Row[]): FleetTeam<Row>[] {
+export function fleetTeams<Row extends FleetTeamRow<FleetTreeSession & FleetReportLine & { startedBy?: FleetSessionAddress }>>(rows: readonly Row[]): FleetTeam<Row>[] {
 	const places = new Map<string, { led: Map<string, FleetTeam<Row>>; loose: Map<string, FleetTeam<Row>> }>();
 	const drawn = new Set(rows.map((row) => row.key));
 	let placeKey = "";
@@ -25,7 +25,7 @@ export function fleetTeams<Row extends FleetTeamRow<FleetTreeSession>>(rows: rea
 		if (isRoot) placeKey = row.parentKey;
 		const place = places.get(placeKey) ?? { led: new Map(), loose: new Map() };
 		places.set(placeKey, place);
-		const { parentAddress, role } = row.node;
+		const { role, session } = row.node;
 		if (role !== "worker") {
 			place.led.set(row.key, { key: row.key, placeKey, lead: row, members: [] });
 			continue;
@@ -34,7 +34,8 @@ export function fleetTeams<Row extends FleetTeamRow<FleetTreeSession>>(rows: rea
 			place.led.get(row.parentKey)?.members.push(row);
 			continue;
 		}
-		const key = JSON.stringify([placeKey, parentAddress?.machineId, parentAddress?.sessionId]);
+		const { reportsToId, startedBy } = session;
+		const key = JSON.stringify(reportsToId ? [placeKey, reportsToId] : [placeKey, startedBy?.machineId, startedBy?.sessionId]);
 		const team = place.loose.get(key) ?? { key, placeKey, members: [] };
 		team.members.push(row);
 		place.loose.set(key, team);

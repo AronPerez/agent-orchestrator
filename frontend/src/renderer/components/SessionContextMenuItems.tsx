@@ -13,6 +13,7 @@ import { useMoveSession, useMoveTargets } from "../hooks/useMoveSession";
 import { usePinSession, useUnpinSession } from "../hooks/usePinSession";
 import { cloudSessionsQueryKey, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { useCloudCp } from "../hooks/useCloudCp";
+import { apiErrorCode } from "../lib/api-client";
 import { aoBridge } from "../lib/bridge";
 import { withMoveStateText } from "../lib/cloud-move-state";
 import { moveKey, useMoveStore } from "../lib/move-runner";
@@ -113,6 +114,8 @@ export function useSessionMenuEntries(session: WorkspaceSession | undefined, { o
 			: resumeAgentOnOpen(session.id, session.hostId);
 		void request
 			.catch((error: unknown) => {
+				const code = apiErrorCode(error);
+				if (code === "AGENT_NOT_EXITED" || code === "AGENT_RESUME_IN_PROGRESS") return;
 				showGlobalToast(t("inspector.resumeAgent"), error instanceof Error ? error.message : undefined, "error");
 			})
 			.finally(() => {

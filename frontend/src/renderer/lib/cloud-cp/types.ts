@@ -212,6 +212,8 @@ export interface CloudCpOrgMember {
 	userId: string;
 	email: string;
 	displayName: string;
+	/** Profile photo from the sign-in provider, absent when unavailable. */
+	avatarUrl?: string;
 	role: string;
 	createdAt: string;
 }
@@ -321,11 +323,13 @@ export interface CloudCpAsideReplyNotificationMetadata {
 /** A person or team named in a message or steer, as the composer sends it. */
 export type CloudCpMentionToken =
 	| { kind: "person"; userId: string }
-	| { kind: "team"; teamId: string };
+	| { kind: "team"; teamId: string }
+	| { kind: "orchestrator"; projectId: string };
 
 /** A mention as a message's or steer's event records it, with the name it had then. */
 export interface CloudCpEventMention {
-	kind: "person" | "team";
+	/** An orchestrator's id is its project's. */
+	kind: "person" | "team" | "orchestrator";
 	id: string;
 	name: string;
 }
@@ -348,6 +352,14 @@ export interface CloudCpMentionTeam {
 export interface CloudCpMentionCandidates {
 	people: CloudCpMentionPerson[];
 	teams: CloudCpMentionTeam[];
+	/** Other Orchestrator V2 orchestrators of the organization the caller can write to (feature mentions.orchestrators). */
+	orchestrators?: CloudCpMentionOrchestrator[];
+}
+
+export interface CloudCpMentionOrchestrator {
+	projectId: string;
+	name: string;
+	look: string;
 }
 
 export interface CloudCpMentionCandidatesQuery {
@@ -626,8 +638,8 @@ export type CloudCpUpdateComputeConnectionRequest = UpdateComputeConnectionInput
 export type CloudCpSessionCompute = SessionCompute;
 /** Whose failure a session's startup error was. */
 export type CloudCpSessionFailureOwner = SessionFailureOwner;
-import type { Project as CloudProjectSchema, OrchestratorMode as CloudOrchestratorModeSchema, ProjectRoutineList, ProjectFollowUpList, OrchestratorIdentityView as CloudOrchestratorIdentitySchema, SetOrchestratorIdentityInput, CreateOrchestratorInput, ProjectRepositoryEntry, ProjectRepositoryChange, EnsureChatOrchestratorInput, EnsureChatOrchestratorResult, ProjectConfig, ProjectAgentConfig, ProjectSettingsInput, ProjectRoleConfig, ProjectReviewer, ProjectEnvironment, ProjectIntakeStatus, ProjectTrackerIntake, BrowserSignins, Automation, AutomationRun, AutomationList, AutomationRunList, CreateAutomationInput, UpdateAutomationInput, ServiceKey, ServiceKeyLevel, ServiceKeyList, ServiceKeyComputer, SetServiceKeyComputersInput, CreateServiceKeyInput, CreatedServiceKey, Secret, SecretList, SecretMode, SecretInjection, CreateSecretInput, UpdateSecretInput } from "../../../../../packages/cloud-client/src/types";
-export type { ProjectRoutineList as CloudCpProjectRoutineList, ProjectFollowUpList as CloudCpProjectFollowUpList };
+import type { Project as CloudProjectSchema, OrchestratorMode as CloudOrchestratorModeSchema, ProjectRoutineList, ProjectFollowUpList, NeedsYouList, OrchestratorIdentityView as CloudOrchestratorIdentitySchema, SetOrchestratorIdentityInput, CreateOrchestratorInput, ProjectRepositoryEntry, ProjectRepositoryChange, EnsureChatOrchestratorInput, EnsureChatOrchestratorResult, ProjectConfig, ProjectAgentConfig, ProjectSettingsInput, ProjectRoleConfig, ProjectReviewer, ProjectEnvironment, ProjectIntakeStatus, ProjectTrackerIntake, BrowserSignins, Automation, AutomationRun, AutomationList, AutomationRunList, CreateAutomationInput, UpdateAutomationInput, ServiceKey, ServiceKeyLevel, ServiceKeyList, ServiceKeyComputer, SetServiceKeyComputersInput, CreateServiceKeyInput, CreatedServiceKey, Secret, SecretList, SecretMode, SecretInjection, CreateSecretInput, UpdateSecretInput, RepositoryRequest, SessionCommandRun, SessionCommandRunList, RunSessionCommandInput } from "../../../../../packages/cloud-client/src/types";
+export type { ProjectRoutineList as CloudCpProjectRoutineList, ProjectFollowUpList as CloudCpProjectFollowUpList, NeedsYouList as CloudCpNeedsYouList };
 
 export type CloudCpProjectAgentConfig = ProjectAgentConfig;
 /** A project's environment variables; `value` only for an owner or admin (`editable`). */
@@ -638,6 +650,9 @@ export type CloudCpSecretMode = SecretMode;
 export type CloudCpSecretInjection = SecretInjection;
 export type CloudCpCreateSecretRequest = CreateSecretInput;
 export type CloudCpUpdateSecretRequest = UpdateSecretInput;
+export type CloudCpCommandRun = SessionCommandRun;
+export type CloudCpCommandRunList = SessionCommandRunList;
+export type CloudCpRunCommandRequest = RunSessionCommandInput;
 /** Whose secrets: a project's, by id, or the signed-in person's own in the org. */
 export type CloudCpSecretScope = { projectId: string } | "me";
 export type CloudCpProjectIntakeStatus = ProjectIntakeStatus;
@@ -794,6 +809,7 @@ export type CloudCpCreateOrchestratorRequest = Omit<CreateOrchestratorInput, "co
 export type CloudCpProjectRepository = ProjectRepositoryEntry;
 /** A repository change's answer: the project and its repositories after it. */
 export type CloudCpProjectRepositoryChange = Omit<ProjectRepositoryChange, "project"> & { project: CloudCpProject };
+export type CloudCpRepositoryRequest = RepositoryRequest;
 export type CloudCpEnsureChatRequest = EnsureChatOrchestratorInput;
 /** Where the project's orchestrator is (POST .../orchestrator/ensure-chat). */
 export type CloudCpEnsureChatResult = Omit<EnsureChatOrchestratorResult, "session"> & { session?: CloudCpSession };
@@ -946,6 +962,8 @@ export interface CloudCpCreateSessionRequest {
 	 * control plane rejects the whole create.
 	 */
 	branch?: string;
+	/** Sidebar folder to file a worker in: its id, or a name (made when new). Sent only when the session list carries folders. */
+	folder?: string;
 	/**
 	 * A conversation uploaded to transcript-imports/{id}, which the session
 	 * resumes instead of starting from prompt. Only sent when
@@ -960,6 +978,11 @@ export interface CloudCpCreateSessionRequest {
 export interface CloudCpSessionStartResponse {
 	state: "starting" | "placed" | "failed";
 	error?: { code: string; message: string };
+}
+
+export interface CloudCpSessionMoveCancelled {
+	branchMayBePushed: boolean;
+	agentStopped: boolean;
 }
 
 export interface CloudCpSessionRepo {
@@ -1592,6 +1615,14 @@ export interface CloudCpInterfaceTransition {
 	completedAt?: string;
 }
 
+export interface CloudCpSavedTerminal {
+	movedAt?: string;
+	kept: boolean;
+	cols?: number;
+	rows?: number;
+	data?: string;
+}
+
 export interface CloudCpInterfaceTransitionStatusResponse {
 	supported: boolean;
 	targetMode: CloudCpInterfaceMode;
@@ -1639,105 +1670,23 @@ export interface CloudCpUpdateSessionPreferencesRequest {
 	terminateOnPrMerge?: boolean;
 }
 
+/** A folder grouping a project's worker sessions in the sidebar, the same for everyone in the project. */
+export interface CloudCpSessionFolder {
+	id: string;
+	projectId: string;
+	name: string;
+	sessionIds: string[];
+	createdBy: "user" | "agent";
+	createdBySessionId?: string;
+	createdByUserId?: string;
+	createdAt: string;
+}
+
 export interface CloudCpSessionListResponse {
 	items: CloudCpSession[];
+	/** Absent after the first page, and from a control plane without folders. */
+	folders?: CloudCpSessionFolder[];
 	page: CloudCpPageInfo;
-}
-
-// ---------------------------------------------------------------------------
-// Docker workspace review (`workspace_handlers.go`)
-// ---------------------------------------------------------------------------
-
-/** One changed file in a cloud workspace. */
-export interface CloudCpWorkspaceDiffFile {
-	path: string;
-	status: "unmodified" | "modified" | "added" | "deleted" | "renamed" | "untracked" | "copied" | "changed";
-	additions: number;
-	deletions: number;
-	binary: boolean;
-}
-
-/** Changed-file summary, compared with the session's HEAD. */
-export interface CloudCpWorkspaceDiff {
-	files: CloudCpWorkspaceDiffFile[];
-	diffBaseRef: string;
-	diffBaseSha?: string;
-	truncated: { combined: boolean; stats: boolean };
-}
-
-/** Selected-file review details. */
-export interface CloudCpWorkspaceDiffFileDetail extends CloudCpWorkspaceDiffFile {
-	size: number;
-	deleted: boolean;
-	content: string;
-	contentTruncated: boolean;
-	diff: string;
-	diffTruncated: boolean;
-}
-
-// ---------------------------------------------------------------------------
-// Provider-neutral workspace review (`workspace_review_handlers.go`)
-// ---------------------------------------------------------------------------
-
-export type CloudCpWorkspaceReviewScope = "combined" | "committed" | "staged" | "unstaged" | "untracked";
-export type CloudCpWorkspaceReviewStatus = "unmodified" | "modified" | "added" | "deleted" | "renamed" | "copied" | "untracked";
-export type CloudCpWorkspaceReviewSide = "before" | "after";
-
-export interface CloudCpWorkspaceReviewRevisionQuery {
-	path: string;
-	scope?: CloudCpWorkspaceReviewScope;
-	side?: CloudCpWorkspaceReviewSide;
-}
-
-export interface CloudCpWorkspaceReviewRevisionResponse {
-	path: string;
-	side: CloudCpWorkspaceReviewSide;
-	revision?: string;
-	workspaceVersion: string;
-	mediaType?: string;
-	encoding?: string;
-	size: number;
-	exists: boolean;
-	binary: boolean;
-	truncated: boolean;
-	content: string;
-}
-
-export interface CloudCpWorkspaceReviewTreeResponse {
-	path: string;
-	entries: Array<{
-		name: string;
-		path: string;
-		type: "file" | "dir";
-		status?: CloudCpWorkspaceReviewStatus;
-		hasChanges?: boolean;
-		size?: number;
-		binary?: boolean;
-	}>;
-	truncated: boolean;
-}
-
-export interface CloudCpWorkspaceReviewSearchQuery {
-	query: string;
-	cursor?: string;
-	limit?: number;
-	/** "path": ranked paths only; an older control plane refuses it (400). */
-	mode?: "content" | "path";
-}
-
-export interface CloudCpWorkspaceReviewSearchResponse {
-	query: string;
-	results: Array<{
-		path: string;
-		status: CloudCpWorkspaceReviewStatus;
-		size: number;
-		binary: boolean;
-		fileFingerprint: string;
-		/** With mode "content": the matching lines, 1-based. */
-		matches?: Array<{ line: number; text: string }>;
-	}>;
-	nextCursor?: string;
-	truncated: boolean;
 }
 
 /** `POST conversation/file-references/resolve`: a sent chat reference, plus the sibling repository it names. */
@@ -1925,7 +1874,13 @@ export interface CloudCpAOReviewRun {
 	createdAt: string;
 	deliveredAt?: string;
 	autoInjectReview: boolean;
+	reviewerModel?: string;
+	reviewerEffort?: string;
+	/** What this pass was asked to focus on. */
+	instructions?: string;
 }
+
+export type CloudCpTriggerReviewsRequest = import("../../../../../packages/cloud-client/src/schema").components["schemas"]["TriggerSessionReviewsRequest"];
 
 /** The reviewer conversation a Cloud session shows: its newest review that runs in Chat. */
 export interface CloudCpReviewerSurface {
@@ -1962,6 +1917,8 @@ export interface CloudCpSessionReviewState {
 	runs: CloudCpAOReviewRun[];
 	/** Absent from an older control plane, whose reviews all run in a terminal. */
 	reviewerSurface?: CloudCpReviewerSurface;
+	/** Whether a review can be given one pull request and a focus; an older control plane ignores both. */
+	scopedReviews?: boolean;
 }
 
 export interface CloudCpHarnessStatus {
@@ -2072,11 +2029,6 @@ export interface CloudCpDataRetention {
 	options: number[];
 	/** When the user last chose the period; null while they never chose one. */
 	updatedAt: string | null;
-	/**
-	 * False while the deployment only records what retention would remove and
-	 * removes nothing. Absent from a control plane that does not say.
-	 */
-	enforced?: boolean;
 }
 
 /** PUT /me/default-interface: the user's current default worker session interface. */
@@ -2096,61 +2048,6 @@ export interface CloudCpPutDataRetentionRequest {
 export interface CloudCpDataRetentionChange extends CloudCpDataRetention {
 	/** The user's sessions older than the requested period whose content is not deleted yet. */
 	sessionsToDelete: number;
-}
-
-/** GET /me/profile: the signed-in person's name and picture, as Cloud shows them. */
-export interface CloudCpProfile {
-	id: string;
-	email: string;
-	/** The name Cloud shows: the person's own, or the sign-in provider's. */
-	displayName: string;
-	providerDisplayName: string;
-	/** True while the person chose a name of their own. */
-	displayNameCustom: boolean;
-	avatarUrl: string | null;
-	avatarSource: "uploaded" | "provider" | "none";
-	avatarUpload: {
-		/** False when the control plane stores no pictures. */
-		enabled: boolean;
-		maxBytes: number;
-		/** The most pixels on each side. */
-		maxDimension: number;
-		contentTypes: string[];
-	};
-}
-
-/** An organization deleting the account deletes, leaves or is blocked by. */
-export interface CloudCpAccountDeletionOrganization {
-	id: string;
-	displayName: string;
-	kind: string;
-	role: string;
-	/** The organization is deleted with the account and its subscription is canceled. */
-	subscriptionCanceled?: boolean;
-	/** The others in an organization the account is the only owner of. */
-	otherMembers?: number;
-}
-
-/** GET /me/deletion: what deleting the account deletes, and what blocks it. */
-export interface CloudCpAccountDeletionPreview {
-	/** What the person types to confirm: their email. */
-	confirmation: string;
-	organizationsDeleted: CloudCpAccountDeletionOrganization[];
-	organizationsLeft: CloudCpAccountDeletionOrganization[];
-	blockers: CloudCpAccountDeletionOrganization[];
-	sessions: number;
-	personalSkills: number;
-	/**
-	 * True until the person has signed in within the last few minutes, which
-	 * deleting requires. Absent from a control plane that does not require it.
-	 */
-	reauthenticationRequired?: boolean;
-}
-
-/** POST /me/deletion's answer: deleted, or deleted with cleanup still running. */
-export interface CloudCpAccountDeletion {
-	status: "deleted" | "finishing";
-	deletedAt: string;
 }
 export interface CloudCpListSessionsQuery extends CloudCpListQuery {
 	/** Restrict the listing to one project. */
@@ -2287,6 +2184,8 @@ export interface CloudCpSendMessageRequest {
 	mentions?: CloudCpMentionToken[];
 	/** Continues the turn a Stop interrupted (offering turn-continue); else 409 CONTINUATION_UNAVAILABLE. */
 	continuation?: boolean;
+	/** The command run whose output `text` quotes (offering session.commandRuns). */
+	quotedCommandRunId?: string;
 }
 
 /** POST /orgs/{orgId}/sessions/{sessionId}/turns/{turnId}/steer. */
@@ -2383,14 +2282,7 @@ export interface CloudCpChatModelsResponse {
 	sessionOnlyMarked?: boolean;
 }
 
-export interface CloudCpClientEvent {
-	sessionId: string;
-	sequence: number;
-	type: string;
-	/** Raw event payload (Go `json.RawMessage`); shape depends on `type`. */
-	payload: unknown;
-	createdAt: string;
-}
+export type CloudCpClientEvent = import("../../../../../packages/shared/cloud/conversation-types").CloudClientEvent;
 
 export interface CloudCpSendMessageResponse {
 	event: CloudCpClientEvent;
@@ -2459,15 +2351,7 @@ export interface CloudCpChatEventsQuery {
 }
 
 /** GET /orgs/{orgId}/sessions/{sessionId}/chat-events */
-export interface CloudCpChatEventsResponse {
-	events: CloudCpClientEvent[];
-	hasMore: boolean;
-	nextAfter: number;
-	/** Only on a page read with `before`: older events remain above `after`. */
-	hasOlder?: boolean;
-	/** Only on a page read with `before`: the `before` of the next older page. */
-	nextBefore?: number;
-}
+export type CloudCpChatEventsResponse = import("../../../../../packages/shared/cloud/chat-history").CloudChatEventsPage;
 
 /** POST /orgs/{orgId}/sessions/{sessionId}/chat/prompt-suggestion */
 export interface CloudCpPromptSuggestionRequest {
@@ -2509,7 +2393,7 @@ export interface CloudCpTerminalTicketResponse {
 // ---------------------------------------------------------------------------
 
 /** Coding-agent providers the control plane accepts (`validAgentProvider`). */
-export type CloudCpAgentProvider = "claude-code" | "codex" | "cursor" | "opencode" | "agy";
+export type CloudCpAgentProvider = "claude-code" | "codex" | "cursor" | "opencode" | "agy" | "grok";
 
 /**
  * Credential types by provider (`validAgentCredentialType`):
@@ -2982,8 +2866,59 @@ export interface CloudCpSessionLive {
 	canConfigure: boolean;
 	/** Changes whenever a merge request in the project is asked for or decided. */
 	mergeRequestsVersion?: string;
+	repositoryRequestsVersion?: string;
 	/** Work the agent left running, and tasks that just failed; absent while there is none and from an older control plane. */
 	backgroundTasks?: CloudCpBackgroundTask[];
+	/** How people write together. Absent, the composer lease applies: a terminal session, or a control plane without shared composers. */
+	collaboration?: CloudCpCollaboration;
+}
+
+/** Everyone who can write in the session sends whenever they like; messages wait their turn in the chat. */
+export interface CloudCpCollaboration {
+	/** Whose messages the person reading the stream may put into the running turn. */
+	steer: "none" | "own" | "any";
+	/** Everyone in `viewers`, in the same order. */
+	people: CloudCpCollaborator[];
+	/** The reader's own last request for write access, while they can only view. */
+	writeRequest?: CloudCpWriteRequest;
+	/** Pending requests, for whoever may decide them. */
+	writeRequests?: CloudCpWriteRequest[];
+}
+
+export interface CloudCpCollaborator {
+	userId: string;
+	/** Stands for them in this session; a name of the app's identity palette. */
+	color: string;
+	canWrite: boolean;
+	typing: boolean;
+	draft?: "visible" | "hidden";
+	selection?: CloudCpArtifactSelection;
+}
+
+/** Text selected in an artifact: which occurrence of quote (white space folded) in the artifact's text. */
+export interface CloudCpArtifactSelection {
+	path: string;
+	quote: string;
+	occurrence: number;
+}
+
+/** What someone is writing now. `revision` moves with every change. */
+export interface CloudCpSessionDraft {
+	userId: string;
+	revision: number;
+	text: string;
+	cursor: number;
+	hidden: boolean;
+}
+
+export interface CloudCpWriteRequest {
+	id: string;
+	sessionId: string;
+	requestedBy: CloudCpPersonRef;
+	status: "pending" | "approved" | "declined";
+	createdAt: string;
+	decidedAt?: string;
+	canAskAgainAt?: string;
 }
 
 /** One background task of the session's agent, shaped as the local daemon reports one. */
@@ -3115,6 +3050,8 @@ export interface CloudCpSharedProject {
 	sessionId?: string;
 	sessionName?: string;
 	sharedByName?: string;
+	/** Profile photo from the sign-in provider, absent when unavailable. */
+	sharedByAvatarUrl?: string;
 	/** The team this reaches the caller through, when not shared with them directly. */
 	viaTeamId?: string;
 	viaTeamName?: string;
@@ -3150,6 +3087,8 @@ export interface CloudCpTeamMember {
 	email?: string;
 	/** Absent until the person is known to the workspace. */
 	name?: string;
+	/** Profile photo from the sign-in provider, absent when unavailable. */
+	avatarUrl?: string;
 	role: "owner" | "member";
 	/** Added by email and hasn't opened AO since. */
 	invited: boolean;
@@ -3164,6 +3103,8 @@ export interface CloudCpShareSubject {
 	userId?: string;
 	email?: string;
 	name?: string;
+	/** Profile photo from the sign-in provider, only for a user; absent when unavailable. */
+	avatarUrl?: string;
 	teamId?: string;
 	teamName?: string;
 	memberCount?: number;
@@ -3242,6 +3183,8 @@ export interface CloudCpShareCandidate {
 	teamId?: string;
 	name: string;
 	email?: string;
+	/** Profile photo from the sign-in provider, only for a user; absent when unavailable. */
+	avatarUrl?: string;
 	memberCount?: number;
 	/** The first few people in a team, to tell similar teams apart. */
 	memberNames?: string[];

@@ -2,65 +2,41 @@ package daemon
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"log/slog"
 	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
-	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 type persistentChatSessionStore interface {
-	ListAllSessions(context.Context) ([]domain.SessionRecord, error)
-	ListRecoverableChatReviews(context.Context) ([]domain.Review, error)
+	GetSession(context.Context, domain.SessionID) (domain.SessionRecord, bool, error)
+	GetReviewByID(context.Context, string) (domain.Review, bool, error)
 }
 
-// reconcilePersistentChatHosts removes hosts only when durable state proves
-// there is no live Chat session to adopt. An unreadable session set is not
-// evidence that any host is orphaned.
-func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunIDs ...string) error {
-	records, err := store.ListAllSessions(ctx)
-	if err != nil {
-		return errors.Errorf("list sessions for persistent chat hosts: %w", err)
-	}
-	reviews, err := store.ListRecoverableChatReviews(ctx)
-	if err != nil {
-		return errors.Errorf("list reviews for persistent chat hosts: %w", err)
-	}
-	keep := persistentChatHostKeepSet(records, reviews)
-	if len(appRunIDs) > 0 && appRunIDs[0] != "" {
-		keepLaunchSideHosts(dataDir, appRunIDs[0], keep)
-	}
-	return persistenthost.Reconcile(ctx, dataDir, keep)
+func retirePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
+	return persistenthost.RetireOrphanHosts(ctx, dataDir, persistentHostProtection(store, appRunID, false), log)
 }
 
-func persistentChatHostKeepSet(records []domain.SessionRecord, reviews []domain.Review) map[string]struct{} {
-	keep := make(map[string]struct{})
-	for _, rec := range records {
-		if rec.IsTerminated || rec.HibernatedAt != nil || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
-			continue
+func reconcilePersistentChatHosts(ctx context.Context, dataDir string, store persistentChatSessionStore, appRunID string, log *slog.Logger) error {
+	return persistenthost.Reconcile(ctx, dataDir, persistentHostProtection(store, appRunID, true), log)
+}
+
+func persistentHostProtection(store persistentChatSessionStore, appRunID string, keepDurableOwner bool) func(context.Context, string) (bool, error) {
+	return func(ctx context.Context, key string) (bool, error) {
+		session, exists, err := store.GetSession(ctx, domain.SessionID(key))
+		if err != nil {
+			return false, err
 		}
-		keep[string(rec.ID)] = struct{}{}
-	}
-	for _, review := range reviews {
-		keep["review-"+review.ID] = struct{}{}
-	}
-	return keep
-}
-
-// Launch identity in the host name preserves side providers until Electron
-// restores its RAM snapshot. A fresh desktop launch has a different identity,
-// so the existing authenticated reconciliation retires its predecessor's hosts.
-func keepLaunchSideHosts(dataDir, runID string, keep map[string]struct{}) {
-	entries, err := os.ReadDir(filepath.Join(dataDir, "chat-hosts"))
-	if err != nil {
-		return
-	}
-	prefix := "btw-" + runID + "-"
-	for _, entry := range entries {
-		if entry.IsDir() && strings.HasPrefix(entry.Name(), prefix) {
-			keep[entry.Name()] = struct{}{}
+		if exists {
+			liveChat := !session.IsTerminated && session.HibernatedAt == nil && domain.NormalizeSessionMode(session.Mode) == domain.SessionModeChat
+			return keepDurableOwner || liveChat, nil
 		}
+		if id, ok := strings.CutPrefix(key, "review-"); ok {
+			review, exists, err := store.GetReviewByID(ctx, id)
+			recoverableChat := review.InterfaceMode == domain.ReviewerInterfaceChat && review.ProviderConversationID != ""
+			return exists && !review.IsArchived && (keepDurableOwner || recoverableChat), err
+		}
+		return strings.HasPrefix(key, "btw-") && (appRunID == "" || strings.HasPrefix(key, "btw-"+appRunID+"-")), nil
 	}
 }

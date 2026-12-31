@@ -1,5 +1,5 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { isSupportedImageAttachment, type FileAttachment, type FileAttachmentPayload } from "../../hooks/useFileAttachments";
 import { useLatestCallback } from "../../hooks/useStable";
@@ -8,6 +8,7 @@ import { agentLabel } from "../../lib/agent-options";
 import { getApiBaseUrl } from "../../lib/api-client";
 import { INLINE_ATTACHMENT_BYTES, readBlobAsBase64, type OutgoingAttachment } from "../../lib/attachment-uploads";
 import { readChatSessionDraft, type ChatDraftAttachment, type ChatDraftScope } from "../../lib/chat-drafts";
+import { heldFileSaved } from "../../lib/held-files";
 import { LOCAL_HOST } from "../../lib/hosts";
 import { sessionNavigateTarget } from "../../lib/navigate-to-session";
 import { useUiStore } from "../../stores/ui-store";
@@ -20,7 +21,7 @@ import type { SwarmBox, SwarmCardView } from "./SwarmBoxContext";
 import { SwarmSuggestionNotice, SwarmUsageLimit } from "./SwarmStrips";
 import { SwarmWorkerRows } from "./SwarmWorkerRows";
 import {
-	checkSwarm, dropSwarmRequest, forgetSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
+	checkSwarm, dropSwarmRequest, forgetSwarmRequest, keepSwarmRequest, readRecord, restoreSwarmRequest, retrySwarm, saveInsteadOfSwarmRequest, saveSwarmWorkers, setSwarmOn, setSwarmSuggestedFor, setSwarmWorkers, startSwarm, takenFiles, useSwarmStore,
 	type ReadStagedFile, type SwarmFile, type SwarmRequest, type SwarmWorker,
 } from "./swarm-request";
 import { useOrchestratorLimit } from "./useOrchestratorLimit";
@@ -31,7 +32,7 @@ const NO_WORKERS: SwarmWorker[] = [];
 const NO_SENT: SwarmRequest[] = [];
 const BOX_RETRY_MS = 200;
 
-const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path });
+const restoredFile = ({ id, path, name, mimeType, bytes }: ChatDraftAttachment): FileAttachment => ({ id, name, mimeType, bytes, stagedPath: path || undefined });
 
 /** The goal as the card and the strip show it, with images named rather than pathed. */
 function shownGoal(request: SwarmRequest): string {
@@ -77,6 +78,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const remote = useRemoteWorkspaces().data;
 	const workspaces = (hostId ? remote?.filter((workspace) => workspace.hostId === hostId) : local) ?? [];
 	const orchestrator = findProjectOrchestrator(workspaces, projectId);
+	const sendsHere = sourceSessionId !== undefined && sourceSessionId === orchestrator?.id;
 	const draftId = draftScope.sessionId;
 	const workers = useSwarmStore((state) => state.workers[draftId]) ?? NO_WORKERS;
 	const saved = useSwarmStore((state) => Boolean(state.on[draftId]));
@@ -147,6 +149,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 				...(heldAttachments ?? []).map((held): SwarmFile => ({ mimeType: held.mimeType, read: async () => held })),
 			],
 			boxFiles: staged,
+			heldFiles: draft.attachments.filter(({ id, path }) => !path && heldFileSaved(draftScope, id)),
 			boxSessionId: stagedFrom.sessionId,
 			afterSequence: latestSequence,
 			take: () => {
@@ -167,20 +170,44 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	// Nothing was sent: the text, rows and files go back. The box may be holding a
 	// recalled or queued message just then, and leaves it without drawing this again.
 	const back = request?.back ? request : undefined;
+	const inBox = useRef<SwarmRequest>(undefined);
 	useEffect(() => {
 		if (!back) return;
 		const put = () => {
 			if (useSwarmStore.getState().requests[requestKey] !== back) return;
+			if (inBox.current === back) return letGo();
 			const held = takenFiles.get(requestKey);
-			if (!composerRef.current?.putBack?.(draftId, back.draftText, held ?? back.boxFiles.map(restoredFile))) return;
+			// Opened again, this page still has the text and rows as they were left; only the files may be missing.
+			const again = back.back?.inBox;
+			if (!composerRef.current?.putBack?.(draftId, again ? "" : back.draftText, held ?? [...back.boxFiles, ...(back.heldFiles ?? [])].map(restoredFile))) return;
+			if (!again) {
+				setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
+				setSwarmSuggestedFor(draftId, back.suggestedFor);
+				setSwarmOn(draftId, true);
+				// A restart lost the files that had no saved copy.
+				const lost = back.unsavedFiles && !held;
+				setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
+			}
+			inBox.current = back;
+			letGo();
+		};
+		// Until the draft is saved, only the goal names its files after a restart.
+		const letGo = () => {
+			const save = () => composerRef.current?.saveDraft?.(draftId);
+			const workers = saveSwarmWorkers();
+			const box = save();
+			if (workers && box?.text && box.files) forgetSwarmRequest(requestKey);
+			else {
+				const kept = keepSwarmRequest(requestKey, back, { workers, text: Boolean(box?.text), attached: box?.attached });
+				inBox.current = kept;
+				// The goal itself may be what fills the storage.
+				const saved = saveInsteadOfSwarmRequest(requestKey, kept, () => {
+					const retried = save();
+					return Boolean(retried?.text && retried.files);
+				});
+				if (!saved) return;
+			}
 			takenFiles.delete(requestKey);
-			setSwarmWorkers(draftId, [...back.workers, ...(useSwarmStore.getState().workers[draftId] ?? NO_WORKERS)]);
-			setSwarmSuggestedFor(draftId, back.suggestedFor);
-			setSwarmOn(draftId, true);
-			// A restart lost the files that had no saved copy.
-			const lost = back.unsavedFiles && !held;
-			setError(lost ? [back.back?.error, t("newTask.backgroundFilesNotRestored")].filter(Boolean).join(" ") : back.back?.error);
-			forgetSwarmRequest(requestKey);
 		};
 		put();
 		const timer = window.setInterval(put, BOX_RETRY_MS);
@@ -314,8 +341,8 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 		endSuggestions(draftId);
 	} : undefined), [saved, shown, draftId]);
 	const box = useMemo<SwarmBox>(
-		() => ({ draftSessionId: draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
-		[draftId, on, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
+		() => ({ draftSessionId: draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, error: refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown }),
+		[draftId, on, sendsHere, blocked, send, turnOff, menuItem, rows, strip, limit, suggestionNotice, refusal, dismissError, sendTitle, sendOff, cards, retry, discard, undo, openOrchestrator, dropUnshown],
 	);
 
 	return { box };

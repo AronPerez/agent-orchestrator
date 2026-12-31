@@ -18,6 +18,7 @@ import (
 // hashed into the file's name: a list from an earlier boot, which ended all it
 // names, is known for one even when it cannot be read.
 const leftoversPrefix = "forced-end."
+const leftoversDigestBytes = 8
 
 type leftover struct {
 	PID   int    `json:"pid"`
@@ -129,5 +130,18 @@ func leftoversName() (string, error) {
 		return "", errors.Errorf("read the boot identity: %w", err)
 	}
 	sum := sha256.Sum256([]byte(boot))
-	return leftoversPrefix + hex.EncodeToString(sum[:8]) + ".json", nil
+	return leftoversPrefix + hex.EncodeToString(sum[:leftoversDigestBytes]) + ".json", nil
+}
+
+func priorBootLeftoversReceipt(name string) bool {
+	digest, hasPrefix := strings.CutPrefix(name, leftoversPrefix)
+	digest, hasSuffix := strings.CutSuffix(digest, ".json")
+	if !hasPrefix || !hasSuffix || len(digest) != hex.EncodedLen(leftoversDigestBytes) || digest != strings.ToLower(digest) {
+		return false
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return false
+	}
+	current, err := leftoversName()
+	return err == nil && name != current
 }

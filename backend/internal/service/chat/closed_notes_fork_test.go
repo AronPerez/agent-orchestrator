@@ -20,16 +20,16 @@ func (n *queuedNotes) endRunningTurn(state domain.TurnState) {
 }
 
 // refuseSends has the agent answer every send with err, nil to take them again.
-func (n *queuedNotes) refuseSends(err error) {
-	n.conv.mu.Lock()
-	defer n.conv.mu.Unlock()
-	n.conv.sendErr = err
+func (q *queuedReports) refuseSends(err error) {
+	q.conv.mu.Lock()
+	defer q.conv.mu.Unlock()
+	q.conv.sendErr = err
 }
 
 // awaitFailed waits until the message in turnID has failed.
-func (n *queuedNotes) awaitFailed(turnID string) {
-	n.t.Helper()
-	n.awaitSnapshot(n.t, func(s store.ConversationSnapshot) bool {
+func (q *queuedReports) awaitFailed(turnID string) {
+	q.t.Helper()
+	q.awaitSnapshot(q.t, func(s store.ConversationSnapshot) bool {
 		turn, ok := turnByID(s, turnID)
 		return ok && turn.State == domain.TurnStateFailed
 	})
@@ -144,8 +144,8 @@ func TestNotesOfAQueuedMessageThatFailsUnsentGoWithTheNextMessage(t *testing.T) 
 			n.reopen()
 			return n
 		},
-		"the chat cannot wake":          failWake,
-		"sent now, but no longer valid": sendInvalidNow,
+		"the chat cannot wake":          func(t *testing.T) *queuedNotes { return failWake(t) },
+		"sent now, but no longer valid": func(t *testing.T) *queuedNotes { return sendInvalidNow(t) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := fail(t)
@@ -157,11 +157,15 @@ func TestNotesOfAQueuedMessageThatFailsUnsentGoWithTheNextMessage(t *testing.T) 
 }
 
 // failQueuedSwitch queues a message for another agent, which cannot start when
-// its turn comes. The agent before it comes back unless restoreErr is set.
-func failQueuedSwitch(t *testing.T, restoreErr error) *queuedNotes {
+// its turn comes. The agent before it comes back unless restoreErr is set. The
+// message carries reports.
+func failQueuedSwitch(t *testing.T, restoreErr error, reports ...string) *queuedNotes {
 	t.Helper()
 	h, _, driver := newEditHarness(t, false)
 	n := queueNotesOn(t, h)
+	for _, note := range reports {
+		n.report(note)
+	}
 	turn, switched, err := switchAndSend(context.Background(), h, testSession,
 		domain.ProviderSwitchRequest{TargetHarness: domain.HarnessClaudeCode, IdempotencyKey: "other-agent", QueueWhenBusy: true},
 		ports.ChatUserMessage{Text: "first try", ClientMessageID: "first try", Origin: domain.MessageOriginHuman})
@@ -178,8 +182,9 @@ func failQueuedSwitch(t *testing.T, restoreErr error) *queuedNotes {
 }
 
 // failWake sends a message to an orchestrator that was stopped for a new prompt
-// and cannot start because it is signed out. After that it can start again.
-func failWake(t *testing.T) *queuedNotes {
+// and cannot start because it is signed out. After that it can start again. The
+// message carries reports, which must start nothing in between.
+func failWake(t *testing.T, reports ...string) *queuedNotes {
 	t.Helper()
 	ctx := context.Background()
 	resumed := newFakeConversation()
@@ -205,19 +210,28 @@ func failWake(t *testing.T) *queuedNotes {
 		t.Fatalf("restart for a new prompt = %v, %v", stopped, err)
 	}
 	awaitWake()
+	for _, note := range reports {
+		n.report(note)
+	}
 	turnID := n.send("first try")
 	n.has(turnID, 1)
 	n.awaitFailed(turnID)
 	awaitWake()
+	if len(reports) > 0 {
+		n.staysHeld(1, reports...)
+	}
 	wakeOnNewRelease(t, h, before, nil)
 	return n
 }
 
-// sendInvalidNow sends a held message that cannot be read any more.
-func sendInvalidNow(t *testing.T) *queuedNotes {
+// sendInvalidNow sends a held message that cannot be read any more and carries reports.
+func sendInvalidNow(t *testing.T, reports ...string) *queuedNotes {
 	t.Helper()
 	ctx := context.Background()
 	n := newQueuedNotes(t)
+	for _, note := range reports {
+		n.report(note)
+	}
 	turnID := n.send("first try")
 	n.has(turnID, 1)
 	n.failRunningTurn()

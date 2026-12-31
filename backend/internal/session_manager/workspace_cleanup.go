@@ -95,9 +95,10 @@ func ReplacementCleanupBudget(project domain.ProjectRecord) time.Duration {
 
 // runPreRemoveContext runs cleanup for the project as the session knows it:
 // a session made before its project changed shape cleans up the way it was
-// made (see loadSessionProject and sessionSetupView).
+// made (see loadSessionProject and sessionSetupView). In a removed-sandbox
+// worktree they would run the sandboxed agent's files, so none run.
 func (m *Manager) runPreRemoveContext(ctx context.Context, rec domain.SessionRecord, workspacePath string) error {
-	if workspacePath == "" {
+	if workspacePath == "" || ports.InRemovedCloudSandbox(workspacePath) {
 		return nil
 	}
 	projectID := rec.ProjectID
@@ -232,13 +233,6 @@ var runCleanupStep = runWorkspaceStep
 // cancellation; it does not impose a time limit on the running command.
 func runWorkspaceStep(ctx context.Context, workspacePath, command string, env map[string]string, output io.Writer) error {
 	cmd := workspaceStepCommand(ctx, command)
-	if box.Root(workspacePath) != "" {
-		argv, err := box.Wrap(ctx, workspacePath, cmd.Args)
-		if err != nil {
-			return err
-		}
-		cmd = aoprocess.CommandContext(ctx, argv[0], argv[1:]...)
-	}
 	aoprocess.ConfigureTreeCancellation(cmd)
 	cmd.Dir = workspacePath
 	cmd.Env = os.Environ()
@@ -577,11 +571,6 @@ func (m *Manager) DeleteSession(ctx context.Context, id domain.SessionID, cleanu
 		m.usageFlusher.Flush(ctx)
 	}
 	isFork := m.isSessionFork(ctx, id)
-	var forkNative string
-	if isFork {
-		// Resolve while the session still has its account binding.
-		forkNative = m.forkNativeSessionFile(ctx, rec)
-	}
 	if rec.Harness == domain.HarnessKimi && rec.Metadata.ImportSource != nil {
 		if agent, ok := m.agents.Agent(rec.Harness); ok {
 			if cleaner, ok := agent.(workspaceCleaner); ok {
@@ -609,10 +598,13 @@ func (m *Manager) DeleteSession(ctx context.Context, id domain.SessionID, cleanu
 		return errors.Errorf("delete %s: %w", id, ErrNotFound)
 	}
 	if isFork {
-		m.cleanupForkLeftovers(rec, forkNative)
+		m.cleanupForkLeftovers(rec)
 	}
 	m.cleanupSystemPromptDir(id)
 	m.cleanupAttachments(ctx, id)
+	if err := os.Remove(m.terminalHistoryPath(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		m.logger.Warn("remove a deleted session's terminal output", "sessionID", id, "error", err)
+	}
 	m.cleanupChatHost(ctx, id)
 	m.cleanupWalledHome(rec)
 	m.destroyBrowserForceBestEffort(ctx, id)
@@ -654,32 +646,9 @@ func (m *Manager) deleteSubagents(ctx context.Context, rec domain.SessionRecord,
 	return nil
 }
 
-// cleanupChatHost shuts down and removes a deleted session's persistent chat
-// host directory, including its background-task start times. The session record
-// is already gone, so nothing can resume the host or read the file again.
 func (m *Manager) cleanupChatHost(ctx context.Context, id domain.SessionID) {
-	if m.dataDir == "" || id == "" {
-		return
-	}
-	dir := filepath.Join(m.dataDir, "chat-hosts", string(id))
-	if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
-		return
-	}
-	err := persistenthost.Shutdown(ctx, m.dataDir, string(id))
-	if err != nil {
-		m.logger.Warn("chat host shutdown failed", "sessionID", id, "error", err)
-	}
-	if err != nil || m.chatLeftovers(m.dataDir, string(id)) {
-		// Retain host.json / host.lock while the host may still be running so AO
-		// can still track and stop it, and the list of what a forced end left;
-		// only drop the persisted task records.
-		if rmErr := os.Remove(filepath.Join(dir, "background-tasks.json")); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			m.logger.Warn("background task file cleanup failed", "sessionID", id, "error", rmErr)
-		}
-		return
-	}
-	if err := os.RemoveAll(dir); err != nil {
-		m.logger.Warn("chat host cleanup failed", "sessionID", id, "path", dir, "error", err)
+	if err := persistenthost.RemoveClosedFolder(ctx, m.dataDir, string(id)); err != nil {
+		m.logger.Warn("chat host cleanup skipped", "sessionID", id, "error", err)
 	}
 }
 

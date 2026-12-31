@@ -30,10 +30,13 @@ const EnvComputerUse = "AO_COMPUTER_USE"
 // CLI reads it.
 const EnvA2UIChat = "AO_A2UI_CHAT"
 
-// EnvCanvas is set to "1" on a chat session's `ao mcp` server when the design
-// canvas (Developer mode) was on as the session started; the server then
-// offers the canvas tools.
-const EnvCanvas = "AO_CANVAS"
+// EnvBrowserScripts is set to "0" on a chat session's `ao mcp` server when
+// browser scripts are off, so browser_run is not offered.
+const EnvBrowserScripts = "AO_BROWSER_SCRIPTS"
+
+// EnvBackgroundCI is set to "1" on a chat session's `ao mcp` server when
+// Background CI was on as the session started; the server then offers pr_subscribe.
+const EnvBackgroundCI = "AO_BACKGROUND_CI"
 
 // EnvConnectorToken carries a session's connector token to an agent CLI and to the ao-mcp it starts.
 const EnvConnectorToken = "AO_CONNECTOR_TOKEN" // #nosec G101 -- the name of an environment variable, not a credential.
@@ -170,6 +173,7 @@ type Config struct {
 	// ShutdownTimeout is the hard graceful-shutdown deadline.
 	ShutdownTimeout          time.Duration
 	InstallerShutdownTimeout time.Duration
+	Pprof                    bool
 	// RunFilePath is where the PID + port handshake file (running.json) is
 	// written so the Electron supervisor can discover and reap the daemon.
 	RunFilePath string
@@ -286,6 +290,7 @@ func (c Config) Addr() string {
 // Recognised variables:
 //
 //	AO_PORT              bind port           (default 3001)
+//	AO_PPROF             set to 1 to enable primary loopback CPU and heap profiling
 //	AO_REQUEST_TIMEOUT   per-request timeout (Go duration > 0, default 60s)
 //	AO_SHUTDOWN_TIMEOUT  shutdown deadline   (Go duration > 0, default 10s)
 //	AO_INSTALLER_SHUTDOWN_TIMEOUT harness installer drain (Go duration > 0, default systeminstall.DefaultShutdownTimeout)
@@ -317,6 +322,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		Host:            LoopbackHost,
 		Port:            DefaultPort,
+		Pprof:           os.Getenv("AO_PPROF") == "1",
 		RequestTimeout:  DefaultRequestTimeout,
 		ShutdownTimeout: DefaultShutdownTimeout,
 		Agent:           DefaultAgent,
