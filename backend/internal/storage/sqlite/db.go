@@ -174,6 +174,7 @@ func OpenWithDataDirLock(dataDir string, allowNewerSchema bool, lock *datadirloc
 	return (*HostUpdateStartup)(nil).OpenStore(dataDir, allowNewerSchema, lock)
 }
 
+// OpenStore opens the database with the snapshot guard for this startup attempt.
 func (s *HostUpdateStartup) OpenStore(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock) (*Store, error) {
 	return openWithTimestampOptions(dataDir, timestampOpenOptions{fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock, hostUpdate: s})
 }

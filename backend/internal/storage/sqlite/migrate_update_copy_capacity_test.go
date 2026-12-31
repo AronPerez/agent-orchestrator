@@ -4,6 +4,7 @@ package sqlite
 
 import (
 	"errors"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -14,6 +15,30 @@ import (
 
 	"golang.org/x/sys/unix"
 )
+
+func TestUpdateCopyFreeSpaceRejectsInvalidCapacity(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		blocks    uint64
+		blockSize int64
+	}{
+		{"positive result would wrap", 1<<62 + 1, 4},
+		{"block count cannot fit", math.MaxUint64, 1},
+		{"invalid block size", 1, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if free, err := updateCopyAvailableBytes(test.blocks, test.blockSize); err == nil || free != 0 {
+				t.Fatalf("free = %d, err = %v, want zero bytes and an error", free, err)
+			}
+		})
+	}
+	if free, err := updateCopyAvailableBytes(10, 4096); err != nil || free != 40960 {
+		t.Fatalf("free = %d, err = %v, want 40960 bytes", free, err)
+	}
+	if free, err := updateCopyFreeSpace(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, os.ErrNotExist) || free != 0 {
+		t.Fatalf("statfs failure: free = %d, err = %v, want zero bytes and not-exist error", free, err)
+	}
+}
 
 func TestUpdateDatabaseRefusesMigrationWhenCopyCannotFit(t *testing.T) {
 	const fixtureEnv = "AO_TEST_UPDATE_COPY_CAPACITY_FIXTURE"

@@ -3,7 +3,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -16,11 +15,13 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 )
 
+// HostUpdateRecovery identifies the selected predecessor and any preserved converted database.
 type HostUpdateRecovery struct {
 	PreviousExecutable string `json:"previous_executable"`
 	ConvertedDatabase  string `json:"converted_database"`
 }
 
+// RestoreHostUpdate recovers a verified failed attempt under the installer and data directory locks.
 func RestoreHostUpdate(ctx context.Context, executable, dataDir, runFile string, expectedPID int, installer bool) (HostUpdateRecovery, error) {
 	var result HostUpdateRecovery
 	release, err := hostRelease(executable)
@@ -354,7 +355,7 @@ func selectPriorHostRelease(current, previous string) error {
 		return err
 	}
 	if err := syncUpdateCopyDirectory(filepath.Dir(current)); err != nil {
-		return fmt.Errorf("sync prior host release selection: %w", err)
+		return errors.Errorf("sync prior host release selection: %w", err)
 	}
 	return nil
 }

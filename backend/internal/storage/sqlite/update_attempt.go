@@ -29,7 +29,7 @@ const (
 	hostUpdateStateName  = ".ao-update-state.json"
 )
 
-var hostReleaseName = regexp.MustCompile(`^[0-9]{14}-[0-9]+$`)
+var hostReleaseName = regexp.MustCompile(`^\d{14}-\d+$`)
 
 type hostUpdateRecord struct {
 	DataDir         string         `json:"data_dir"`
@@ -59,6 +59,7 @@ type hostUpdateState struct {
 	Restored      bool                      `json:"restored,omitempty"`
 }
 
+// HostUpdateStartup tracks the selected candidate and its durable recovery state.
 type HostUpdateStartup struct {
 	release string
 	record  hostUpdateRecord
@@ -81,6 +82,7 @@ func releaseExecutable(release string) string {
 	return filepath.Join(release, "resources", "daemon", "ao")
 }
 
+// PreviousHostExecutable verifies that the previous binary belongs to the same host installation.
 func PreviousHostExecutable(executable, previousExecutable string) (string, error) {
 	release, err := hostRelease(executable)
 	if err != nil || release == "" {
@@ -96,6 +98,7 @@ func PreviousHostExecutable(executable, previousExecutable string) (string, erro
 	return releaseExecutable(previous), nil
 }
 
+// PreviouslyServingHostExecutable finds the verified predecessor recorded by a staged release.
 func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid int) (string, error) {
 	selected, err := hostRelease(selectedExecutable)
 	if err != nil || selected == "" {
@@ -119,6 +122,7 @@ func PreviouslyServingHostExecutable(executable, selectedExecutable string, pid 
 	return previous, nil
 }
 
+// RecordHostUpdate prepares a release and reports whether the filesystem lacks file locking.
 func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPID int, desktop bool) (bool, error) {
 	if !updateCopyIdentitySupported {
 		return false, errUpdateCopyIdentity
@@ -132,7 +136,7 @@ func RecordHostUpdate(executable, dataDir, previousExecutable string, previousPI
 	}
 	data, err := filepath.EvalSymlinks(dataDir)
 	if err != nil {
-		return false, fmt.Errorf("locate update data directory: %w", err)
+		return false, errors.Errorf("locate update data directory: %w", err)
 	}
 	lockErr := datadirlock.CheckSupported(data)
 	lockUnsupported := errors.Is(lockErr, datadirlock.ErrUnsupported)
@@ -247,6 +251,7 @@ func (r hostUpdateRecord) previousProcessExited() bool {
 	return !current.IsZero() && !current.Equal(r.PreviousBorn)
 }
 
+// BeginHostUpdate claims an eligible startup attempt under the data directory lock.
 func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostUpdateStartup, error) {
 	update, err := loadHostUpdate(executable, dataDir, true)
 	if err != nil || update == nil {
@@ -296,6 +301,7 @@ func BeginHostUpdate(executable, dataDir string, lock *datadirlock.Lock) (*HostU
 	return update, nil
 }
 
+// ReadyToServe records that the candidate passed startup checks.
 func (s *HostUpdateStartup) ReadyToServe() error {
 	if s == nil {
 		return nil
@@ -320,6 +326,7 @@ func (s *HostUpdateStartup) pruneReadySnapshot() {
 	}
 }
 
+// RecordFailure records the database generation left by an unsuccessful startup.
 func (s *HostUpdateStartup) RecordFailure() error {
 	if s == nil {
 		return nil

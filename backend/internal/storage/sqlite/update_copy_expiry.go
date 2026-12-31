@@ -287,7 +287,13 @@ func (s *HostUpdateStartup) pruneSupersededCopy() error {
 		return err
 	}
 	previousBinary, err := statUpdateCopyFile(releaseExecutable(older.Attempt))
-	if err != nil || previousBinary != s.record.Previous || !resolvedUpdateCopy(s.record.DataDir, *older) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errUpdateCopyIdentity) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if previousBinary != s.record.Previous || !resolvedUpdateCopy(s.record.DataDir, *older) {
 		return nil
 	}
 	return removeSupersededUpdateCopy(dir, current, updateCopyReference{Name: older.Name, Copy: older.Copy})
