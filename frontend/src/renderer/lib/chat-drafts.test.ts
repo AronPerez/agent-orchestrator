@@ -127,6 +127,46 @@ it.each(["Then PICTURE too", "PICTURE", "Then this"])("keeps each picture in its
 	expect(composer.text).not.toContain("image-");
 });
 
+it.each([
+	["the same", "Add a PICTURE size filter", false],
+	["only the picture moved", "Add a size PICTURE filter", true],
+	["other words", "Add a PICTURE size filter now", true],
+] as const)("tells whether an unsent brief was edited before it goes out again: %s", (_change, next, edited) => {
+	const picture = { id: "a", path: "", name: "a.png", mimeType: "image/png", bytes: 4 };
+	const send = (storage: MemoryStorage, clientMessageId: string) => {
+		const { text, attachments } = readChatSessionDraft(newChatDraftScope(), storage).composer;
+		return prepareChatComposerDelivery(newChatDraftScope(), {
+			kind: "send", composerText: text, requestText: text, attachments, optimistic: true, clientMessageId,
+		}, storage);
+	};
+	for (const keepsId of [true, "unedited"] as const) {
+		const storage = new MemoryStorage();
+		const scope = newChatDraftScope();
+		const write = (words: string) => writeChatComposerText(scope, words.replace("PICTURE", heldPictureKey("a")), storage);
+		writeChatAttachments(scope, [picture], storage);
+		write("Add a PICTURE size filter");
+		send(storage, "first");
+		returnUnsentChatComposerDelivery(scope, "first", storage, keepsId);
+		write(next);
+		const { delivery } = send(storage, "second").draft.composer;
+		expect(delivery?.clientMessageId).toBe(edited && keepsId === "unedited" ? "second" : "first");
+		expect(delivery?.editedFrom !== undefined).toBe(edited && keepsId === true);
+	}
+});
+
+it("compares an unsent brief without a held picture as older versions saved it, and changes no file", () => {
+	const storage = new MemoryStorage();
+	const scope = newChatDraftScope();
+	const file = { id: "a", path: ".ao/attachments/attachment-a.png", name: "a.png", mimeType: "image/png", bytes: 4 };
+	const misplaced = { ...file, id: "b", path: "", inline: { at: 99, space: true } };
+	const text = ` Look at ${file.path} `;
+	prepareChatComposerDelivery(scope, { kind: "send", composerText: text, requestText: text, attachments: [file], optimistic: true, clientMessageId: "first" }, storage);
+	returnUnsentChatComposerDelivery(scope, "first", storage);
+	expect(readChatSessionDraft(scope, storage).composer.firstSent).toBe(JSON.stringify([text.trim(), "a"]));
+	prepareChatComposerDelivery(scope, { kind: "send", composerText: text, requestText: text, attachments: [misplaced], optimistic: true, clientMessageId: "second" }, storage);
+	expect(misplaced.inline).toEqual({ at: 99, space: true });
+});
+
 it("knows a retried save from a newer draft, with a held picture touching anything", () => {
 	const storage = new MemoryStorage();
 	const scope = newChatDraftScope();

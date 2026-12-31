@@ -1180,9 +1180,9 @@ function attachmentsEqual(
 	);
 }
 
-/** A draft's text and files, to tell whether it was edited since. */
+/** A draft's text, with its held pictures in place, and its files, to tell whether it was edited since. */
 const sentContent = ({ text, attachments }: { text: string; attachments: readonly ChatDraftAttachment[] }) =>
-	JSON.stringify([text.trim(), ...attachments.map(({ id }) => id)]);
+	JSON.stringify([newTaskEditorText({ text, attachments: attachments.map((file) => ({ ...file })) }).trim(), ...attachments.map(({ id }) => id)]);
 
 /**
  * Atomically proves the exact composer snapshot and its stable delivery id
