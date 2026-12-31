@@ -28,8 +28,9 @@ func (q *agentlessQueue) notePersonStop(by domain.QueueStop, cutoff time.Time) {
 }
 
 func (s *Service) agentlessQueue(id domain.SessionID) *agentlessQueue {
-	queue, _ := s.agentlessQueues.LoadOrStore(id, &agentlessQueue{})
-	return queue.(*agentlessQueue)
+	stored, _ := s.agentlessQueues.LoadOrStore(id, &agentlessQueue{})
+	queue, _ := stored.(*agentlessQueue)
+	return queue
 }
 
 // agentRuns reports an agent that can still send what waits. One that is going
@@ -124,12 +125,11 @@ func (s *Service) stopWaiting(ctx context.Context, conversationID string, harnes
 		return false, err
 	}
 	note(by, cutoff)
-	if turnID == "" {
-		return true, nil
-	}
-	// A queued switch to another agent, and what waits behind it, stay.
-	if target, err := s.store.TurnByID(ctx, turnID); err != nil || target.State == domain.TurnStateQueued {
-		return false, errors.Join(err, ErrNoActiveTurn)
+	if turnID != "" {
+		// A queued switch to another agent, and what waits behind it, stay.
+		if target, err := s.store.TurnByID(ctx, turnID); err != nil || target.State == domain.TurnStateQueued {
+			return false, errors.Join(err, ErrNoActiveTurn)
+		}
 	}
 	return true, nil
 }
