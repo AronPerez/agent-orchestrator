@@ -3356,11 +3356,21 @@ func (s *Service) activityOverlay(ctx context.Context, records []domain.SessionR
 	controller, _ := s.manager.(interface {
 		ChatControllerStopped(domain.SessionID) bool
 	})
+	var stopped []domain.SessionID
 	for id, pending := range s.sessionsAwaitingUser(ctx, ids) {
 		if !pending || !canAwaitUser(out[id]) {
 			continue
 		}
 		if controller == nil || !controller.ChatControllerStopped(id) {
+			out[id] = domain.ActivityWaitingInput
+		} else {
+			stopped = append(stopped, id)
+		}
+	}
+	// The ledger takes the answer to a decision card, so that needs no agent.
+	decisions, known := s.sessionsAwaitingDecision(ctx, stopped)
+	for _, id := range stopped {
+		if !known || decisions[id] {
 			out[id] = domain.ActivityWaitingInput
 		} else if out[id] == domain.ActivityWaitingInput {
 			out[id] = domain.ActivityIdle
@@ -3416,6 +3426,7 @@ func withActivityOverlay(rec domain.SessionRecord, overlay map[domain.SessionID]
 // awaitingUserLister is the optional store read behind activityOverlay.
 type awaitingUserLister interface {
 	ListSessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error)
+	ListSessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error)
 }
 
 func (s *Service) sessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) map[domain.SessionID]bool {
@@ -3431,6 +3442,19 @@ func (s *Service) sessionsAwaitingUser(ctx context.Context, ids []domain.Session
 		return nil
 	}
 	return awaiting
+}
+
+// sessionsAwaitingDecision reports false when it could not find out.
+func (s *Service) sessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, bool) {
+	lister, ok := s.store.(awaitingUserLister)
+	if !ok || len(ids) == 0 {
+		return nil, ok
+	}
+	awaiting, err := lister.ListSessionsAwaitingDecision(ctx, ids)
+	if err != nil && s.logger != nil {
+		s.logger.Warn("list sessions awaiting a decision", "err", err)
+	}
+	return awaiting, err == nil
 }
 
 // lastTurnError is the error a failed latest Chat turn carries on the read

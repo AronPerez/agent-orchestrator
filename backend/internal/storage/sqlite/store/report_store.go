@@ -811,12 +811,22 @@ WHERE EXISTS (
   SELECT 1 FROM conversation_activities a
   WHERE a.conversation_id = c.id
     AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
+    AND (NOT ? OR a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
     AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.id = a.turn_id AND t.rolled_back_at IS NOT NULL))
   AND (s.activity_state <> 'waiting_input' OR json_extract(c.account_json, '$.reauthRequiredAt') IS NULL)`
 
 // ListSessionsAwaitingUser finds open chat requests that can affect the display.
 // A recorded sign-in wait is independent of the pending chat request.
 func (s *Store) ListSessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return s.sessionsAwaitingUser(ctx, ids, false)
+}
+
+// ListSessionsAwaitingDecision is ListSessionsAwaitingUser for decision cards alone.
+func (s *Store) ListSessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return s.sessionsAwaitingUser(ctx, ids, true)
+}
+
+func (s *Store) sessionsAwaitingUser(ctx context.Context, ids []domain.SessionID, decisionsOnly bool) (map[domain.SessionID]bool, error) {
 	out := make(map[domain.SessionID]bool)
 	if len(ids) == 0 {
 		return out, nil
@@ -825,7 +835,7 @@ func (s *Store) ListSessionsAwaitingUser(ctx context.Context, ids []domain.Sessi
 	if err != nil {
 		return nil, errors.Errorf("marshal session ids: %w", err)
 	}
-	rows, err := s.readDB.QueryContext(ctx, sessionsAwaitingUserSQL, string(encoded))
+	rows, err := s.readDB.QueryContext(ctx, sessionsAwaitingUserSQL, string(encoded), decisionsOnly)
 	if err != nil {
 		return nil, errors.Errorf("list sessions awaiting the user: %w", err)
 	}

@@ -87,6 +87,35 @@ func TestPendingApprovalDoesNotOverrideAnotherWait(t *testing.T) {
 	}
 }
 
+// Only a decision card can be answered without the agent.
+func TestAwaitingDecisionFindsOnlyDecisionCards(t *testing.T) {
+	ctx := t.Context()
+	s, session, conversation := seededChatConversation(t)
+	ask := func(kind domain.ActivityKind, requestID string) {
+		t.Helper()
+		if err := s.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+			ID: requestID, Kind: kind, Status: domain.ActivityStatusPending, Summary: "?", RequestID: requestID, ProviderItemID: requestID,
+		}, testNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		ids := []domain.SessionID{session.ID}
+		if got, err := s.ListSessionsAwaitingUser(ctx, ids); err != nil || !got[session.ID] {
+			t.Errorf("awaiting the user = %v, %v, want it", got, err)
+		}
+		if got, err := s.ListSessionsAwaitingDecision(ctx, ids); err != nil || got[session.ID] != want {
+			t.Errorf("awaiting a decision = %v, %v, want %v", got, err, want)
+		}
+	}
+	ask(domain.ActivityKindUserInput, "question")
+	ask(domain.ActivityKindApproval, "approval")
+	check(false)
+	ask(domain.ActivityKindUserInput, domain.DecisionCardRequestID("dec_1"))
+	check(true)
+}
+
 func TestRollingBackAnOpenQuestionsTurnIsASessionChange(t *testing.T) {
 	ctx := t.Context()
 	s, session, conversation := seededChatConversation(t)
