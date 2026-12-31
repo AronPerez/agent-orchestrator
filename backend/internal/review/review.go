@@ -657,7 +657,11 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 	if configNamed && hadRunningReviewer && !modeChanging && len(due) > 0 {
 		// A running reviewer cannot change model. Hand it the work only when it
 		// already runs on the named one, and never end another PR's review.
-		switch serving, known := launchedReviewer(runs, harness, reviewRow.ReviewerLaunchID); {
+		serving, known, err := e.servingReviewer(ctx, runs, harness, reviewRow)
+		if err != nil {
+			return TriggerResult{}, err
+		}
+		switch {
 		case known && serving.ReviewerModel == reviewerModel(config) && (overrideConfig.Effort == "" || serving.ReviewerEffort == strings.TrimSpace(config.Effort)):
 			hasConfigOverride = false
 		case !inFlightRunsCovered(runs, harness, due):
@@ -736,9 +740,19 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 	// is still seen, and applied, on the next trigger. A surface that is being
 	// replaced anyway (config override, new checkout, outdated launch policy)
 	// gets a fresh reviewer on config.Model, so there is no serving model to keep.
-	serving, servingKnown := launchedReviewer(runs, harness, reviewRow.ReviewerLaunchID)
+	//
+	// A Chat that goes on is moved to the new choice instead, and forgets nothing.
+	serving, servingKnown, err := e.servingReviewer(ctx, runs, harness, reviewRow)
+	if err != nil {
+		return TriggerResult{}, err
+	}
+	chatGoesOn := servingKnown && selectedMode == domain.ReviewerInterfaceChat && !replaceSurface
+	if chatGoesOn {
+		config = keepUnsavedChoices(config, serving)
+	}
 	modelChanged := servingKnown && (serving.ReviewerModel != reviewerModel(config) || serving.ReviewerEffort != strings.TrimSpace(config.Effort))
 	keepServingReviewer := modelChanged && hadRunningReviewer && !replaceSurface
+	changesChatModel := modelChanged && chatGoesOn && !hadRunningReviewer
 	runModel, runEffort := reviewerModel(config), strings.TrimSpace(config.Effort)
 	if keepServingReviewer {
 		runModel, runEffort = serving.ReviewerModel, serving.ReviewerEffort
@@ -915,7 +929,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 	queueRuns = append(queueRuns, created...)
 	queue := reviewQueue(queueRuns, prs)
 	launchRun := queueRuns[0]
-	freshReviewer := replaceSurface || (modelChanged && !keepServingReviewer)
+	freshReviewer := replaceSurface || (modelChanged && !keepServingReviewer && !changesChatModel)
 	launchAgentSessionID := reviewRow.AgentSessionID
 	if freshReviewer || selectedMode == domain.ReviewerInterfaceChat {
 		launchAgentSessionID = ""
@@ -995,6 +1009,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		launchSpec.InterfaceMode = selectedMode
 		launchSpec.PriorFocus = priorFocus
 		launchSpec.DeferInitialMessage = deferInitialMessage
+		launchSpec.ChangesChatModel = changesChatModel
 		if staleLaunchPolicy && !modeChanging && reviewerHandleName(previousHandleID) == reviewerHandleID(workerID) {
 			launchSpec.ReplaceTerminalHandleID = previousHandleID
 		}
@@ -1029,6 +1044,7 @@ func (e *Engine) TriggerWithOptions(ctx stdctx.Context, workerID domain.SessionI
 		launchSpec := e.reviewLaunchSpec(worker, harness, config, reviewerRules, launchRun, queue, 0, reviewRow.AgentSessionID, reviewRow.ReviewerLaunchID)
 		launchSpec.InterfaceMode = selectedMode
 		launchSpec.PriorFocus = priorFocus
+		launchSpec.ChangesChatModel = changesChatModel
 		if err := e.launcher.Notify(ctx, handleID, launchSpec); err != nil {
 			return TriggerResult{}, failRuns(domain.ReviewFailureLaunchFailed, errors.Errorf("notify reviewer: %w", err))
 		}

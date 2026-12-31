@@ -122,7 +122,9 @@ type LaunchSpec struct {
 	// prompt. The engine uses this while replacing a live reviewer so the old
 	// process can be stopped before the replacement receives executable work.
 	DeferInitialMessage bool
-	activeRuns          func(context.Context, domain.SessionID) ([]domain.ReviewRun, error)
+	// ChangesChatModel moves a Chat that goes on to AgentConfig before it gets the pass.
+	ChangesChatModel bool
+	activeRuns       func(context.Context, domain.SessionID) ([]domain.ReviewRun, error)
 }
 
 // LaunchResult is the terminal/runtime state created by a reviewer launch.
@@ -165,6 +167,8 @@ type ReviewerChatController interface {
 	StopReviewChat(context.Context, string) error
 	// EndReviewChat stops the reviewer because its worker ends.
 	EndReviewChat(context.Context, string) error
+	// SetReviewChatModel changes the Chat's model and effort, and returns the previous ones.
+	SetReviewChatModel(context.Context, string, domain.AgentConfig) (domain.AgentConfig, error)
 }
 
 const reviewerChatHandlePrefix = domain.ReviewerChatHandlePrefix
@@ -1301,13 +1305,6 @@ func prependPathDir(dir, path string) string {
 		return dir
 	}
 	return dir + string(os.PathListSeparator) + path
-}
-
-func (l *agentLauncher) sendReviewChat(ctx context.Context, spec LaunchSpec, reviewID, message string) error {
-	if ok, err := spec.stillLaunching(ctx); err != nil || !ok {
-		return err
-	}
-	return l.chat.SendReviewChat(ctx, reviewID, message, spec.BatchID)
 }
 
 func (l *agentLauncher) Notify(ctx context.Context, handleID string, spec LaunchSpec) error {

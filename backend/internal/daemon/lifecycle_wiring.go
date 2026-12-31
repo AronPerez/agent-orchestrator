@@ -1056,6 +1056,10 @@ func (c chatLauncher) EndReviewChat(ctx context.Context, reviewID string) error 
 	return c.svc.EndReviewChat(ctx, reviewID)
 }
 
+func (c chatLauncher) SetReviewChatModel(ctx context.Context, reviewID string, choice domain.AgentConfig) (domain.AgentConfig, error) {
+	return c.svc.SetReviewChatModel(ctx, reviewID, choice)
+}
+
 func (c chatLauncher) StopReviewChat(ctx context.Context, reviewID string) error {
 	return c.svc.StopForOwner(ctx, domain.ReviewConversationOwner(reviewID))
 }
