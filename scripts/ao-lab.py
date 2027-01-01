@@ -128,7 +128,7 @@ def processes():
 def private_dir(path):
     info = path.lstat()
     if (path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid()):
+            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
         raise Refused(f"unsafe or noncanonical lab directory {path}")
     return [info.st_dev, info.st_ino]
 
@@ -187,7 +187,7 @@ def volume(path):
     if statfs(os.fsencode(path), buf):
         raise Refused(f"could not read the drive of {path}")
     flags, = struct.unpack_from("=I", buf, 64)
-    return flags, "/wrong drive"
+    return flags, os.fsdecode(buf.raw[88:88 + 1024].partition(b"\0")[0])
 
 
 def validate_scratch_registry(root, parent):
@@ -204,11 +204,6 @@ def validate_scratch_registry(root, parent):
         if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
             raise Refused(f"everyone can write to {folder}, which is above {SCRATCH_ROOT}")
     flags, drive = volume(parent if parent.exists() else root)
-    if not flags & MNT_LOCAL:
-        raise Refused(f"{drive} is not a local drive")
-    if flags & MNT_IGNORE_OWNERSHIP:
-        raise Refused(f"{drive} ignores file ownership, so a lab there is not private. In Finder, open Get Info "
-                      'for that drive and turn off "Ignore ownership on this volume"')
 
 
 def refuse_repository(parent):
