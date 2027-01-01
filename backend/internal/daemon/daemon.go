@@ -347,6 +347,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	steps.done(stepLockWait)
 	openLogFile(cfg.DataDir)
 	defer func() { _ = dataDirLock.Release() }()
+	status := newStartupStatus(cfg.RunFilePath, log)
+	status.clearLeftover(dataDirLock)
 
 	// Only the exclusive daemon can reclaim profiles left by an interrupted helper.
 	if dataDirLock != nil {
@@ -385,7 +387,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			}
 		}
 	}()
-	status := newStartupStatus(cfg.RunFilePath, log)
 	store, err := openStoreReporting(cfg, log, dataDirLock, hostUpdate, status.reportCopy)
 	status.clear()
 	if err != nil {
