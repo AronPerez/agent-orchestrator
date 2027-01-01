@@ -124,12 +124,13 @@ func requireOrderedCopyReports(t *testing.T, reports []UpdateCopyProgress) {
 	}
 }
 
-// setCloneDatabaseFile replaces the clone, and turns it on where the platform has none.
+// setCloneDatabaseFile replaces the clone, and turns it on where the platform or the file
+// system has none.
 func setCloneDatabaseFile(t *testing.T, clone func(source, target string) error) {
 	t.Helper()
-	previous, supported := cloneDatabaseFile, cloneSupported
-	cloneDatabaseFile, cloneSupported = clone, true
-	t.Cleanup(func() { cloneDatabaseFile, cloneSupported = previous, supported })
+	previous, supported, fileSystem := cloneDatabaseFile, cloneSupported, cloneFileSystem
+	cloneDatabaseFile, cloneSupported, cloneFileSystem = clone, true, func(string) bool { return true }
+	t.Cleanup(func() { cloneDatabaseFile, cloneSupported, cloneFileSystem = previous, supported, fileSystem })
 }
 
 // copyDatabaseFile stands in for a clone on every platform.

@@ -29,6 +29,7 @@ const copyProgressLogInterval = 10 * time.Second
 var (
 	cloneDatabaseFile          = platformCloneDatabaseFile
 	cloneSupported             = platformCloneSupported // false skips the clone attempt
+	cloneFileSystem            = platformCloneFileSystem
 	cloneFreeSpace             = updateCopyFreeSpace
 	backupStepPages      int32 = 16384       // 64 MB at 4 KiB pages
 	copyProgressInterval       = time.Second // minimum gap between progress reports
@@ -315,7 +316,7 @@ func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLeg
 	defer func() { _ = conn.Close() }()
 	finished := UpdateCopyProgress{Method: "clone", Finished: true}
 	cloned := false
-	if liveDataDir != "" && cloneSupported {
+	if liveDataDir != "" && cloneSupported && cloneFileSystem(filepath.Join(liveDataDir, "ao.db")) {
 		if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
 			slog.Info("database clone not used; copying instead", "reason", err)
 			if err := recreateUpdateCopyStage(partial); err != nil {

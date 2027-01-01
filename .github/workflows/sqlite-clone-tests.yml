@@ -63,16 +63,23 @@ jobs:
       - name: Test the clone on both disks
         run: |
           status=0
-          for fs in btrfs xfs; do
-            log=$RUNNER_TEMP/$fs.log
-            TMPDIR=$RUNNER_TEMP/$fs AO_TEST_DEMAND_CLONE=1 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m \
-              -test.run '^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)' 2>&1 | tee "$log" || status=1
+          run_tests() {
+            local disk=$1 log=$RUNNER_TEMP/tests.log passed failed skipped
+            TMPDIR=$2 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m -test.run "$3" 2>&1 | tee "$log" || status=1
             passed=$(grep -c '^--- PASS' "$log" || true)
             failed=$(grep -c '^--- FAIL' "$log" || true)
             skipped=$(grep -c '^ *--- SKIP' "$log" || true)
-            echo "RESULT $fs: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
+            echo "RESULT $disk: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
             if ((passed + failed == 0 || skipped > 0)); then status=1; fi
-          done
+          }
+          all='^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)'
+          # What an update must do on each disk is written here, never asked of the service.
+          AO_TEST_EXPECT_METHOD=clone run_tests "btrfs, must clone" "$RUNNER_TEMP/btrfs" "$all"
+          AO_TEST_EXPECT_METHOD=copy run_tests "xfs, must copy" "$RUNNER_TEMP/xfs" "$all"
+          # The machine's own disk cannot clone: an update there stays as it was, and a clone
+          # that fails must not cost the locks either.
+          AO_TEST_EXPECT_METHOD=copy run_tests "$(findmnt -n -o FSTYPE --target "$RUNNER_TEMP"), the machine's own disk, must copy" "$RUNNER_TEMP" \
+            '^Test(CloneLiveDatabaseKeepsTheLocksOfThisProcess|CopyDatabaseNeverTriesACloneOnAnotherFileSystem)$'
           exit "$status"
 
       # Measured once for the pull request; goes before it is merged. cp makes the same
@@ -80,10 +87,11 @@ jobs:
       - name: Time a clone of 1 GiB in many pieces
         if: ${{ !cancelled() }}
         run: |
+          drop_cache() { sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; }
           for fs in btrfs xfs; do
             file=$RUNNER_TEMP/$fs/big
             python3 - "$file" <<'PY'
-          import os, subprocess, sys
+          import os, subprocess, sys, time
           path, block, size = sys.argv[1], 4096, 1 << 30
           with open(path, "wb") as f:
               for _ in range(size >> 20):
@@ -91,7 +99,10 @@ jobs:
               f.flush()
               os.fsync(f.fileno())
           # Writing every second page of a shared file gives each its own piece.
+          subprocess.run(["sudo", "filefrag", path], check=True)
+          start = time.monotonic()
           subprocess.run(["cp", "--reflink=always", path, path + ".shared"], check=True)
+          print(f"{path}: clone in few pieces took {time.monotonic() - start:.3f} s")
           with open(path, "r+b", buffering=0) as f:
               page = os.urandom(block)
               for offset in range(0, size, 2 * block):
@@ -101,6 +112,10 @@ jobs:
           PY
             sudo filefrag "$file"
             echo "$fs: clone of $file"
+            drop_cache
             time cp --reflink=always "$file" "$file.clone"
-            rm "$file" "$file.shared" "$file.clone"
+            echo "$fs: plain copy of $file"
+            drop_cache
+            time (cp --reflink=never "$file" "$file.copy" && sync "$file.copy")
+            rm "$file" "$file.shared" "$file.clone" "$file.copy"
           done
