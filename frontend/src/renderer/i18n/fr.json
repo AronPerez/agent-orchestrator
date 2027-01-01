@@ -9600,6 +9600,8 @@
 	"swarm.feed.newCount_many": "{{count}} nouvelles actualités",
 	"swarm.feed.newCount_other": "{{count}} nouvelles actualités",
 	"swarm.feed.gaps": "Il manque peut-être des rapports plus anciens.",
+	"swarm.replay.fromHere": "Reprendre ici",
+	"swarm.replay.speed": "Vitesse de lecture {{speed}}×",
 	"swarm.replay.play": "Lancer la relecture",
 	"swarm.replay.pause": "Mettre la relecture en pause",
 	"swarm.replay.position": "Position de la relecture",

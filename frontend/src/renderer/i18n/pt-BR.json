@@ -9600,6 +9600,8 @@
 	"swarm.feed.newCount_many": "{{count}} novas atualizações",
 	"swarm.feed.newCount_other": "{{count}} novas atualizações",
 	"swarm.feed.gaps": "Relatórios anteriores podem estar faltando.",
+	"swarm.replay.fromHere": "Reproduzir a partir daqui",
+	"swarm.replay.speed": "Velocidade de reprodução {{speed}}×",
 	"swarm.replay.play": "Reproduzir repetição",
 	"swarm.replay.pause": "Pausar repetição",
 	"swarm.replay.position": "Posição da repetição",

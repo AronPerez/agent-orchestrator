@@ -275,7 +275,7 @@ test("@P1 Fleet fits every width while older updates load, with room to touch on
 	const fleet = swarmPanel.getByRole("tabpanel", { name: "Fleet" });
 	await expect(fleet.getByText("Loading earlier updates · 200 loaded")).toBeVisible();
 	await fleet.getByRole("button", { name: "Play replay" }).click();
-	await expect(fleet.getByText(/^1 \/ 200 · Message/)).toBeVisible();
+	await expect(fleet.getByText("1 / 200", { exact: true })).toBeVisible();
 	await fleet.getByRole("button", { name: "Pause replay" }).click();
 
 	for (const width of [1920, 1280, 768, 390, 320]) {

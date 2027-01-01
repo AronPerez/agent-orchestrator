@@ -279,7 +279,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const focusTab = (id: SwarmTab) => tabs.current?.querySelector<HTMLElement>(`[data-tab=${id}]`)?.focus();
 	// Both take away what had the keyboard, so it goes to the tab.
 	const showLatest = () => {
-		patchSwarmView(viewKey, { at: undefined, picked: undefined });
+		patchSwarmView(viewKey, { at: undefined, picked: undefined, anchor: undefined });
 		focusTab("fleet");
 	};
 	/** Escape in Fleet undoes one thing at a time: the picked worker, then Fleet itself. */
@@ -294,7 +294,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const takeFocus = useRef(false);
 	const showWorker = (sessionId: string) => {
 		takeFocus.current = true;
-		patchSwarmView(viewKey, { tab: "updates", picked: undefined, filter: sessionId, open: undefined });
+		patchSwarmView(viewKey, { tab: "updates", picked: undefined, filter: sessionId, open: undefined, anchor: undefined });
 	};
 	useEffect(() => {
 		if (visible) leaveOtherSwarms(viewKey);

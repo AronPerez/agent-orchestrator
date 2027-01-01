@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ChevronLeft } from "@/components/app-icons";
+import { ArrowDown, ChevronLeft, RotateCcw } from "@/components/app-icons";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { AgentAvatar } from "../AgentAvatar";
 import { Button } from "../ui/button";
@@ -13,8 +13,11 @@ import { isOlderEntry } from "./useSwarmFeed";
 const BOTTOM_SLACK_PX = 16;
 
 /** What two sides said, oldest at the top. A new line arrives at the bottom without moving someone who scrolled up. */
-export function SwarmConversation({ conversation, words, visible, readUpTo, agentOf, takeFocus, onRead, onBack, onOpenEntry }: {
+export function SwarmConversation({ conversation, words, visible, readUpTo, agentOf, takeFocus, onRead, onBack, onOpenEntry, anchor, onReplay, onClearAnchor }: {
 	conversation: Conversation;
+	anchor?: string;
+	onReplay: (id: string) => void;
+	onClearAnchor: () => void;
 	words: ReturnType<typeof useSwarmEntryWords>;
 	/** On screen: a panel held hidden has not been looked at. */
 	visible: boolean;
@@ -40,14 +43,15 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 
 	const back = useRef<HTMLButtonElement>(null);
 	useEffect(() => {
-		if (takeFocus.current) back.current?.focus();
+		if (takeFocus.current || anchor) back.current?.focus();
 		takeFocus.current = false;
-	}, [takeFocus]);
+	}, [takeFocus, anchor]);
 
 	const list = useRef<HTMLDivElement>(null);
 	const atBottom = useRef(true);
 	const fromBottom = useRef(0);
 	const firstId = useRef<string>(undefined);
+	const scrolledAnchor = useRef<string>(undefined);
 	const [away, setAway] = useState(false);
 	const measure = () => {
 		const element = list.current!;
@@ -56,6 +60,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 		setAway(!atBottom.current);
 	};
 	const toBottom = () => {
+		onClearAnchor();
 		const element = list.current!;
 		element.scrollTop = element.scrollHeight;
 		atBottom.current = true;
@@ -63,7 +68,13 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 	};
 	useLayoutEffect(() => {
 		const element = list.current!;
-		if (atBottom.current) element.scrollTop = element.scrollHeight;
+		const target = anchor ? Array.from(element.querySelectorAll<HTMLElement>("[data-entry-id]")).find((item) => item.dataset.entryId === anchor) : null;
+		if (!anchor) scrolledAnchor.current = undefined;
+		if (target && scrolledAnchor.current !== anchor) {
+			target.scrollIntoView?.({ block: "center" });
+			scrolledAnchor.current = anchor;
+			atBottom.current = false;
+		} else if (atBottom.current) element.scrollTop = element.scrollHeight;
 		// Older ones arrived above: keep what was being read where it was.
 		else if (updates[0]?.id !== firstId.current) element.scrollTop = element.scrollHeight - fromBottom.current;
 		fromBottom.current = element.scrollHeight - element.scrollTop;
@@ -137,19 +148,26 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 						);
 						const row = "flex w-full items-start gap-x-2 rounded-md px-1.5 py-2.5";
 						return (
-							<li key={update.id}>
+							<li key={update.id} data-entry-id={update.id} className={update.id === anchor ? "bg-interactive-hover" : undefined}>
 								{update.id === firstNew ? (
 									<p className="flex items-center gap-2 py-1 text-xs text-status-working before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
 										{t("swarm.feed.new")}
 									</p>
 								) : null}
-								{open ? (
-									<Pressable className={`${row} hover:bg-interactive-hover focus-visible:bg-interactive-hover`} onClick={open}>
-										{content}
-									</Pressable>
-								) : (
-									<div className={row}>{content}</div>
-								)}
+								<div className="flex items-start">
+									{open ? (
+										<Pressable className={`${row} min-w-0 hover:bg-interactive-hover focus-visible:bg-interactive-hover`} onClick={open}>
+											{content}
+										</Pressable>
+									) : (
+										<div className={`${row} min-w-0`}>{content}</div>
+									)}
+									{update.kind !== "question" || update.state === "resolved" ? (
+										<Button className="shrink-0 max-md:min-h-11 max-md:min-w-11" size="icon-sm" type="button" variant="quiet" aria-label={`${t("swarm.replay.fromHere")}, ${words.time(update)}`} title={`${t("swarm.replay.fromHere")}, ${words.time(update)}`} onClick={() => onReplay(update.id)}>
+											<RotateCcw aria-hidden="true" className="size-icon-sm" />
+										</Button>
+									) : null}
+								</div>
 							</li>
 						);
 					})}

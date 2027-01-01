@@ -9867,6 +9867,8 @@
 	"swarm.feed.newCount_many": "{{count}} новых обновлений",
 	"swarm.feed.newCount_other": "{{count}} новых обновлений",
 	"swarm.feed.gaps": "Ранние отчёты могут отсутствовать.",
+	"swarm.replay.fromHere": "Воспроизвести отсюда",
+	"swarm.replay.speed": "Скорость воспроизведения {{speed}}×",
 	"swarm.replay.play": "Запустить повтор",
 	"swarm.replay.pause": "Приостановить повтор",
 	"swarm.replay.position": "Позиция повтора",

@@ -88,6 +88,8 @@ export type SwarmViewState = {
 	filter?: string;
 	/** The conversation open in Updates. */
 	open?: string;
+	anchor?: string;
+	speed?: 1 | 2 | 4 | 8;
 	/** The entry Fleet stands on; absent follows the newest. */
 	at?: string;
 	/** The newest entry when the list of conversations was last looked at. */
@@ -110,7 +112,7 @@ export const patchSwarmView = (key: string, patch: Partial<SwarmViewState>) =>
 /** Showing one swarm puts the others' Updates back to every conversation. */
 export const leaveOtherSwarms = (key: string) =>
 	useStore.setState(({ views }) => ({
-		views: Object.fromEntries(Object.entries(views).map(([of, view]) => [of, of === key ? view : { ...view, filter: undefined, open: undefined }])),
+		views: Object.fromEntries(Object.entries(views).map(([of, view]) => [of, of === key ? view : { ...view, filter: undefined, open: undefined, anchor: undefined }])),
 	}));
 
 export const readSwarmView = (key: string) => useStore.getState().views[key] ?? START;
