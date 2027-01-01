@@ -143,7 +143,7 @@ import { pageHasTopbar } from "../lib/shell-topbar";
 import { forgetRemoteHost, syncRemoteCache } from "../lib/remote-chat-cache";
 import { watchRemoteUnpins } from "../lib/remote-session-unpins";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
-import { buildSidebarSessionOrder, orderedSidebarProjects, sessionWantsAttention, stepSessionNav, type SidebarNavSession } from "../lib/sidebar-order";
+import { buildSidebarSessionOrder, orderedSidebarProjects, sessionWantsAttention, stepSessionNav, type SidebarNavSession, withoutHiddenProjects } from "../lib/sidebar-order";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useAppMenuAvailable } from "../hooks/useAppMenuCommand";
 import { onDedicatedShortcut, useAppShortcut } from "../hooks/useAppShortcut";
@@ -1578,10 +1578,11 @@ function ShellLayout() {
 		if (useUiStore.getState().settingsModal?.scope === "global") return;
 		if (index === undefined) return;
 		if (orchestratorV2) {
-			const { projectOrder, pinnedProjectIds } = useSidebarOrderStore.getState();
-			const projects = orderedSidebarProjects(sidebarListsRef.current.workspaces, projectOrder, pinnedProjectIds);
+			const { projectOrder, pinnedProjectIds, hiddenProjectKeys } = useSidebarOrderStore.getState();
+			const projects = orderedSidebarProjects(withoutHiddenProjects(sidebarListsRef.current.workspaces, hiddenProjectKeys), projectOrder, pinnedProjectIds);
+			const remoteProjects = withoutHiddenProjects(sidebarListsRef.current.remoteWorkspaces, hiddenProjectKeys);
 			const view = useSidebarViewStore.getState();
-			const layout = orchestratorSidebarLayout(sidebarOrchestrators(projects, sidebarListsRef.current.remoteWorkspaces, { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, sidebarListsRef.current.remoteHosts, view.placeOrder);
+			const layout = orchestratorSidebarLayout(sidebarOrchestrators(projects, remoteProjects, { ...view, cloudUserId: cloudMeUserId }), view.pinnedOrchestratorIds, sidebarListsRef.current.remoteHosts, view.placeOrder);
 			const bots = useUiStore.getState().isSidebarOpen ? shownSidebarOrchestrators(layout, view) : [...layout.pinned, ...layout.places.flatMap((place) => place.projects)];
 			const bot = bots[index];
 			if (bot) void navigate(projectBotTarget(bot));
