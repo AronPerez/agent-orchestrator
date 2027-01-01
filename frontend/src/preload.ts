@@ -1,4 +1,3 @@
-import type { WrappedStats } from "./shared/wrapped";
 import type { GitHubIssueArtifact, GitHubIssueArtifactResult, GitHubIssueChoice } from "./shared/github-issue-artifact";
 import type { TriageResult } from "./main/triage-launch";
 import type { BrowserAgentTurn } from "./main/browser-host/types";
@@ -342,10 +341,6 @@ const localOnly = (() => {
 })();
 
 const api = {
-	wrapped: {
-		stats: () => ipcRenderer.invoke("wrapped:stats") as Promise<WrappedStats | null>,
-		prefetch: () => ipcRenderer.send("wrapped:prefetch"),
-	},
 	triage: {
 		launch: () => ipcRenderer.invoke("triage.launch") as Promise<TriageResult>,
 	},

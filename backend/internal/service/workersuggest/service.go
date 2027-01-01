@@ -107,7 +107,7 @@ func (s *Service) Suggest(ctx context.Context, id domain.ProjectID, goal string)
 	workers, err := s.run(ctx, project, agent, goal)
 	// A run that was ended answers for why it ended, even if a reply arrived.
 	if err != nil || ctx.Err() != nil {
-		return nil, failure(ctx, id, err)
+		return nil, failure(ctx, agent, err)
 	}
 	return workers, nil
 }
@@ -173,7 +173,7 @@ func (s *Service) begin(ctx context.Context, id domain.ProjectID) (context.Conte
 }
 
 func supported(agent ports.ProjectAgent) bool {
-	return agent.Harness == domain.HarnessClaudeCode && !agent.OwnSettings
+	return !agent.OwnSettings && (agent.Harness == domain.HarnessClaudeCode || agent.Harness == domain.HarnessCodex)
 }
 
 func unsupported() error {
@@ -181,7 +181,7 @@ func unsupported() error {
 }
 
 // failure gives a run error a code the app can tell apart; provider text is only logged.
-func failure(ctx context.Context, id domain.ProjectID, err error) error {
+func failure(ctx context.Context, agent ports.ProjectAgent, err error) error {
 	switch {
 	case errors.Is(context.Cause(ctx), errSuperseded):
 		return apierr.Conflict("WORKER_SUGGESTIONS_SUPERSEDED", "A newer request for this project replaced this one", nil)
@@ -193,13 +193,13 @@ func failure(ctx context.Context, id domain.ProjectID, err error) error {
 		return apierr.Unavailable("WORKER_SUGGESTIONS_UNREADABLE", "The agent's reply could not be read")
 	case errors.Is(err, ports.ErrChatAuthRequired), errors.Is(err, ports.ErrAgentAuthRequired),
 		errors.Is(err, ports.ErrAgentAccountDefaultUnusable), errors.Is(err, ports.ErrAgentAccountSignedOut):
-		return apierr.Conflict("CHAT_AUTH_REQUIRED", "The agent is signed out", nil)
+		return apierr.Conflict("CHAT_AUTH_REQUIRED", "The agent is signed out", map[string]any{"harness": string(agent.Harness)})
 	case errors.Is(err, ports.ErrChatUsageLimited):
-		return apierr.Conflict("CHAT_USAGE_LIMITED", "The agent's account is at its usage limit", nil)
+		return apierr.Conflict("CHAT_USAGE_LIMITED", "The agent's account is at its usage limit", map[string]any{"harness": string(agent.Harness)})
 	case errors.Is(err, ports.ErrChatUnsupported):
 		return unsupported()
 	default:
-		slog.Warn("suggest workers", "project", id, "error", err)
+		slog.Warn("suggest workers", "project", agent.ProjectID, "error", err)
 		return apierr.Unavailable("WORKER_SUGGESTIONS_FAILED", "Could not suggest workers")
 	}
 }

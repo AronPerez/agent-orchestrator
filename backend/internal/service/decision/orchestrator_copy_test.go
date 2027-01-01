@@ -2,6 +2,7 @@ package decision
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -81,6 +82,14 @@ func (d *operationDelivery) settled(state domain.TurnState) func() error {
 	return func() error {
 		return d.fixture.store.SettleTurnByID(context.Background(), copyTurn, state, "", d.clock)
 	}
+}
+
+func (d *operationDelivery) retried() error {
+	ctx, st := context.Background(), d.fixture.store
+	_, err := st.AppendRetryUserMessage(ctx, "project-chat", d.fixture.orch, "gen-1", domain.ConversationMessage{
+		ID: "retry", Text: "the answer", Origin: domain.MessageOriginAutomation, ClientMessageID: "retry",
+	}, "retry-turn", copyTurn, d.clock)
+	return errors.Join(err, st.MarkTurnProviderDeliveryAccepted(ctx, "retry-turn"))
 }
 
 func (d *operationDelivery) resumingAfterUsageLimit() error {
@@ -247,6 +256,9 @@ func TestDelivererRecordsAHandoverAcknowledgedSinceTheLastPass(t *testing.T) {
 			return []func() error{d.running, d.attempted, d.accepted}
 		}, true},
 		{"sent with another message that was acknowledged", sentWithAnother(leadAcknowledged), false},
+		{"never sent, then retried", func(d *operationDelivery) []func() error {
+			return []func() error{d.settled(domain.TurnStateFailed), d.retried}
+		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			d := newChatCopyDelivery(t)

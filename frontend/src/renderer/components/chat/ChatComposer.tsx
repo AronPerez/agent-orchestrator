@@ -1006,7 +1006,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const chatFollowUpMode = useUiStore((state) => state.chatFollowUpMode);
 	const [dragging, setDragging] = useState(false);
 	// The code says why, for telemetry; the message is what the composer shows.
-	const [sendError, setSendError] = useState<{ message: string; code: ComposerErrorCode } | null>(null);
+	const [sendError, setSendError] = useState<{ message: string; code: ComposerErrorCode; hideInSwarm?: boolean } | null>(null);
 	const [steerOutcomeNotice, setSteerOutcomeNotice] = useState<string | null>(null);
 	const [deliveryRecoveryNotice, setDeliveryRecoveryNotice] = useState<string | null>(null);
 	const [deliveryUncertain, setDeliveryUncertain] = useState(
@@ -3091,6 +3091,7 @@ export const ChatComposer = memo(function ChatComposer({
 		// A saved file with no tile yet would be left behind.
 		if (saved.text !== sent || saved.attachments.some(({ id }) => !files.some((file) => file.id === id))) return null;
 		rewriteDraft("");
+		setSendError((current) => current?.hideInSwarm ? null : current);
 		// Not released: the files come back if nothing is sent.
 		for (const file of files) fileAttachments.remove(file.id);
 		return files;
@@ -4065,9 +4066,11 @@ export const ChatComposer = memo(function ChatComposer({
 				setTextDraftPersistenceError(cleared.ok ? null : "chat.draft.saveFailed");
 				// A failed agent switch and a task that had started are said in their own strip above the box.
 				const code = apiErrorCode(error);
+				const hideInSwarm = code === "TASK_CREATE_FAILED" && Boolean((error as { hideInSwarm?: boolean } | null)?.hideInSwarm);
 				setSendError(code === AGENT_SWITCH_FAILED || code === TASK_ALREADY_STARTED ? null : {
 					message: code === "CHAT_OPEN_ELSEWHERE" ? "chat.draft.openElsewhere" : apiErrorMessage(error),
 					code: sendRejectionCode(code),
+					...(hideInSwarm ? { hideInSwarm: true } : {}),
 				});
 				return;
 			}
@@ -4575,7 +4578,7 @@ export const ChatComposer = memo(function ChatComposer({
 		(optimisticSend || launchCheck?.quiet && durableDelivery?.state === "dispatching" ? null : deliveryRecoveryNotice) ??
 		(attachmentsRefusal && fileAttachments.attachments.length > 0 && !durableDelivery ? attachmentsRefusal : null) ??
 		(blockedSendShown ? sendBlockedReason : null) ??
-		sendError?.message ??
+		(swarmSends && sendError?.hideInSwarm ? null : sendError?.message) ??
 		(!heldPending && fileAttachments.attachments.some(lacksBytes)
 			? "chat.draft.filesUnavailable" : null) ??
 		commandError;
@@ -4991,6 +4994,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</AttachmentStrip>
 				) : null}
 				{swarmOn && (stripReferences.length > 0 || pendingCanvasComments.length > 0) ? <StaysInDraft notes={draftNotes()} /> : null}
+				{swarmOn ? <span className="px-1.75 text-control font-medium text-muted-foreground">{t("chat.goal.dock")}</span> : null}
 
 				<ComposerEditor
 					ref={editor}

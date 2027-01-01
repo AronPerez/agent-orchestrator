@@ -150,6 +150,7 @@ func (s *Service) queueWithoutController(
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
 		ReportClaimToken:    msg.ReportClaimToken,
+		MovedFromTurnID:     msg.MovedFromTurnID,
 	}
 	created, err := s.store.AppendUserMessage(ctx, conversation.ID, record.ID, "", message, turnID, now)
 	if errors.Is(err, domain.ErrConversationRebound) {

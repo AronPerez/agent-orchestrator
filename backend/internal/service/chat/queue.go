@@ -47,17 +47,28 @@ func (s *Service) CancelQueuedTurn(
 	if _, err := s.requireChatSession(ctx, id); err != nil {
 		return err
 	}
-	controller, err := s.Controller(id)
+	var conversationID string
+	ran, err := s.withoutAgent(ctx, id, func(_ *agentlessQueue, conversation string, _ domain.AgentHarness) (bool, error) {
+		conversationID = conversation
+		return true, s.store.CancelQueuedTurnByID(ctx, conversation, turnID, s.now())
+	})
 	if err != nil {
 		return err
 	}
-	if err := controller.CancelQueuedTurn(ctx, turnID); err != nil {
-		return err
+	if !ran {
+		controller, err := s.Controller(id)
+		if err != nil {
+			return err
+		}
+		if err := controller.CancelQueuedTurn(ctx, turnID); err != nil {
+			return err
+		}
+		conversationID = controller.conversation.ID
 	}
 	// With nothing left queued, its worker reports are pending again and nothing
 	// else would wake a quiet coordinator. With messages still queued, a wake
 	// would send them.
-	if _, err := s.store.NextQueuedTurn(ctx, controller.conversation.ID); errors.Is(err, domain.ErrNoQueuedTurn) {
+	if _, err := s.store.NextQueuedTurn(ctx, conversationID); errors.Is(err, domain.ErrNoQueuedTurn) {
 		s.reports.Wake()
 	}
 	return nil

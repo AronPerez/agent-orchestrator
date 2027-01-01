@@ -11,7 +11,6 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as ShellRouteImport } from './routes/_shell'
 import { Route as ShellIndexRouteImport } from './routes/_shell.index'
-import { Route as ShellWrappedRouteImport } from './routes/_shell.wrapped'
 import { Route as ShellUsageRouteImport } from './routes/_shell.usage'
 import { Route as ShellThreadsRouteImport } from './routes/_shell.threads'
 import { Route as ShellSettingsRouteImport } from './routes/_shell.settings'
@@ -42,11 +41,6 @@ const ShellRoute = ShellRouteImport.update({
 const ShellIndexRoute = ShellIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => ShellRoute,
-} as any)
-const ShellWrappedRoute = ShellWrappedRouteImport.update({
-  id: '/wrapped',
-  path: '/wrapped',
   getParentRoute: () => ShellRoute,
 } as any)
 const ShellUsageRoute = ShellUsageRouteImport.update({
@@ -179,7 +173,6 @@ export interface FileRoutesByFullPath {
   '/settings': typeof ShellSettingsRoute
   '/threads': typeof ShellThreadsRoute
   '/usage': typeof ShellUsageRoute
-  '/wrapped': typeof ShellWrappedRoute
   '/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/projects/$projectId': typeof ShellProjectsProjectIdRoute
   '/sessions/$sessionId': typeof ShellSessionsSessionIdRoute
@@ -203,7 +196,6 @@ export interface FileRoutesByTo {
   '/settings': typeof ShellSettingsRoute
   '/threads': typeof ShellThreadsRoute
   '/usage': typeof ShellUsageRoute
-  '/wrapped': typeof ShellWrappedRoute
   '/': typeof ShellIndexRoute
   '/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/projects/$projectId': typeof ShellProjectsProjectIdRoute
@@ -231,7 +223,6 @@ export interface FileRoutesById {
   '/_shell/settings': typeof ShellSettingsRoute
   '/_shell/threads': typeof ShellThreadsRoute
   '/_shell/usage': typeof ShellUsageRoute
-  '/_shell/wrapped': typeof ShellWrappedRoute
   '/_shell/': typeof ShellIndexRoute
   '/_shell/orchestrators/$orchestratorId': typeof ShellOrchestratorsOrchestratorIdRoute
   '/_shell/projects/$projectId': typeof ShellProjectsProjectIdRoute
@@ -260,7 +251,6 @@ export interface FileRouteTypes {
     | '/settings'
     | '/threads'
     | '/usage'
-    | '/wrapped'
     | '/orchestrators/$orchestratorId'
     | '/projects/$projectId'
     | '/sessions/$sessionId'
@@ -284,7 +274,6 @@ export interface FileRouteTypes {
     | '/settings'
     | '/threads'
     | '/usage'
-    | '/wrapped'
     | '/'
     | '/orchestrators/$orchestratorId'
     | '/projects/$projectId'
@@ -311,7 +300,6 @@ export interface FileRouteTypes {
     | '/_shell/settings'
     | '/_shell/threads'
     | '/_shell/usage'
-    | '/_shell/wrapped'
     | '/_shell/'
     | '/_shell/orchestrators/$orchestratorId'
     | '/_shell/projects/$projectId'
@@ -344,13 +332,6 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof ShellIndexRouteImport
-      parentRoute: typeof ShellRoute
-    }
-    '/_shell/wrapped': {
-      id: '/_shell/wrapped'
-      path: '/wrapped'
-      fullPath: '/wrapped'
-      preLoaderRoute: typeof ShellWrappedRouteImport
       parentRoute: typeof ShellRoute
     }
     '/_shell/usage': {
@@ -536,7 +517,6 @@ interface ShellRouteChildren {
   ShellSettingsRoute: typeof ShellSettingsRoute
   ShellThreadsRoute: typeof ShellThreadsRoute
   ShellUsageRoute: typeof ShellUsageRoute
-  ShellWrappedRoute: typeof ShellWrappedRoute
   ShellIndexRoute: typeof ShellIndexRoute
   ShellOrchestratorsOrchestratorIdRoute: typeof ShellOrchestratorsOrchestratorIdRoute
   ShellProjectsProjectIdRoute: typeof ShellProjectsProjectIdRoute
@@ -561,7 +541,6 @@ const ShellRouteChildren: ShellRouteChildren = {
   ShellSettingsRoute: ShellSettingsRoute,
   ShellThreadsRoute: ShellThreadsRoute,
   ShellUsageRoute: ShellUsageRoute,
-  ShellWrappedRoute: ShellWrappedRoute,
   ShellIndexRoute: ShellIndexRoute,
   ShellOrchestratorsOrchestratorIdRoute: ShellOrchestratorsOrchestratorIdRoute,
   ShellProjectsProjectIdRoute: ShellProjectsProjectIdRoute,

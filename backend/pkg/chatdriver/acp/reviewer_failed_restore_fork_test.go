@@ -51,6 +51,7 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 	started, err := r.chat.svc.StartChat(ctx, chatsvc.StartConfig{
 		Owner: domain.ReviewConversationOwner(start.ReviewID), SessionID: start.WorkerID, ProjectID: start.ProjectID,
 		Kind: domain.KindWorker, Harness: start.Harness, DataDir: start.DataDir, WorkspacePath: start.WorkspacePath,
+		Model: start.Model, Effort: start.Effort,
 		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID, ReconnectOnly: start.ReconnectOnly,
 	})
 	if err != nil {
@@ -69,6 +70,10 @@ func (r reviewerChats) EndReviewChat(ctx context.Context, id string) error {
 
 func (r reviewerChats) StopReviewChat(ctx context.Context, id string) error {
 	return r.chat.svc.StopForOwner(ctx, domain.ReviewConversationOwner(id))
+}
+
+func (r reviewerChats) SetReviewChatModel(ctx context.Context, id string, choice domain.AgentConfig) (domain.AgentConfig, error) {
+	return r.chat.svc.SetReviewChatModel(ctx, id, choice)
 }
 
 func (r reviewerChats) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {

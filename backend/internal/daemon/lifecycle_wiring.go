@@ -1056,6 +1056,10 @@ func (c chatLauncher) EndReviewChat(ctx context.Context, reviewID string) error 
 	return c.svc.EndReviewChat(ctx, reviewID)
 }
 
+func (c chatLauncher) SetReviewChatModel(ctx context.Context, reviewID string, choice domain.AgentConfig) (domain.AgentConfig, error) {
+	return c.svc.SetReviewChatModel(ctx, reviewID, choice)
+}
+
 func (c chatLauncher) StopReviewChat(ctx context.Context, reviewID string) error {
 	return c.svc.StopForOwner(ctx, domain.ReviewConversationOwner(reviewID))
 }
@@ -1146,6 +1150,12 @@ func (c chatLauncher) HoldChatForMove(ctx context.Context, id domain.SessionID, 
 
 func (c chatLauncher) HasChatMessage(ctx context.Context, id domain.SessionID, clientMessageID string) (bool, error) {
 	return c.svc.HasChatMessage(ctx, id, clientMessageID)
+}
+
+var _ sessionmanager.MovedReportSettler = chatLauncher{}
+
+func (c chatLauncher) SettleMovedReports(ctx context.Context, id domain.SessionID, turnID, clientMessageID string, sent bool) error {
+	return c.svc.SettleMovedReports(ctx, id, turnID, clientMessageID, sent)
 }
 
 func (c chatLauncher) NoteUnsentForMove(ctx context.Context, id domain.SessionID, key string, message domain.SessionTransferMessage) error {

@@ -659,6 +659,9 @@ type ConversationTurn struct {
 	// HasRetryAttempt is a snapshot-only fact derived from every durable retry
 	// relation, including attempts outside the active provider branch.
 	HasRetryAttempt bool `json:"hasRetryAttempt,omitempty"`
+	// NeverSent is a snapshot-only fact: a person sent this failed message and the
+	// agent provably never got it, so Retry may send it without a ProviderTurnID.
+	NeverSent bool `json:"neverSent,omitempty"`
 	// HasHumanPrompt is a snapshot-only fact independent of timeline pagination.
 	HasHumanPrompt bool `json:"hasHumanPrompt,omitempty"`
 	HasEventPrompt bool `json:"hasEventPrompt,omitempty"`
@@ -960,6 +963,9 @@ type ConversationMessage struct {
 	// ReportClaimToken is an internal write fact: the claim of the worker reports
 	// the message carries.
 	ReportClaimToken string `json:"-"`
+	// MovedFromTurnID is an internal write fact: the queued message a move took
+	// and gave back as this one, which carries its worker reports again.
+	MovedFromTurnID string `json:"-"`
 	// InteractionAt is an internal write fact, independent of history CreatedAt.
 	InteractionAt  time.Time `json:"-"`
 	ID             string    `json:"id"`

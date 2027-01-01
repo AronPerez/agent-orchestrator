@@ -6,6 +6,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
 // stopLostReviewers stops the worker's Chat reviewers that have a turn open but
@@ -24,7 +25,7 @@ func (e *Engine) stopLostReviewers(ctx context.Context, workerID domain.SessionI
 	}
 	var errs []error
 	for _, handle := range handles {
-		if err := e.launcher.Destroy(ctx, handle); err != nil {
+		if err := e.launcher.Destroy(ctx, handle); err != nil && !errors.Is(err, ports.ErrReviewerNotProvenGone) {
 			errs = append(errs, errors.Errorf("stop a reviewer that lost its connection: %w", err))
 		}
 	}

@@ -3,6 +3,7 @@
 package acp
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -23,8 +24,13 @@ type reviewPasses struct {
 	reviewerChats
 	chatReviewers
 	engine *review.Engine
+	agent  domain.ReviewerHarness
 	model  string
+	effort string
 	head   string
+	// preparing runs once while a pass is prepared for its chat, and sending right
+	// before it is sent.
+	preparing, sending func()
 }
 
 func newReviewPasses(t *testing.T) *reviewPasses {
@@ -69,7 +75,7 @@ func newReviewPasses(t *testing.T) *reviewPasses {
 
 func (p *reviewPasses) GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
 	worker, ok, err := projectWorker{p.reviewedChat}.GetSession(ctx, id)
-	worker.ReviewerHarness, worker.ReviewerConfig = domain.ReviewerHarness(p.config.Harness), domain.AgentConfig{Model: p.model}
+	worker.ReviewerHarness, worker.ReviewerConfig = cmp.Or(p.agent, domain.ReviewerHarness(p.config.Harness)), domain.AgentConfig{Model: p.model, Effort: p.effort}
 	return worker, ok, err
 }
 
@@ -80,15 +86,31 @@ func (p *reviewPasses) ListPRsBySession(context.Context, domain.SessionID) ([]do
 func (p *reviewPasses) Reviewer(domain.ReviewerHarness) (ports.Reviewer, bool) { return p, true }
 
 func (p *reviewPasses) ReviewMessage(_ context.Context, inv ports.ReviewInvocation) (string, error) {
+	p.prepare()
 	return inv.Prompt, nil
+}
+
+func (p *reviewPasses) RestoreReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
+	p.prepare()
+	return p.reviewerChats.RestoreReviewChat(ctx, start)
+}
+
+func (p *reviewPasses) prepare() {
+	if preparing := p.preparing; preparing != nil {
+		p.preparing = nil
+		preparing()
+	}
 }
 
 func (p *reviewPasses) PreflightReviewChat(context.Context, domain.AgentHarness, string) error {
 	return nil
 }
 
-func (p *reviewPasses) SendReviewChat(ctx context.Context, _, message, batch string) error {
-	_, err := p.svc.SendForOwner(ctx, p.owner(), ports.ChatUserMessage{
+func (p *reviewPasses) SendReviewChat(ctx context.Context, id, message, batch string) error {
+	if p.sending != nil {
+		p.sending()
+	}
+	_, err := p.svc.SendForOwner(ctx, domain.ReviewConversationOwner(id), ports.ChatUserMessage{
 		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(batch),
 	})
 	return err

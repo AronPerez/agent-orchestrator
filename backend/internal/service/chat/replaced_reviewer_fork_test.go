@@ -25,7 +25,13 @@ type replacedReviewer struct {
 
 func newReplacedReviewer(t *testing.T, run domain.ReviewRunStatus) *replacedReviewer {
 	t.Helper()
-	r := &replacedReviewer{unprovenReviewer: newUnprovenReviewer(t), folder: t.TempDir()}
+	return newUnprovenReviewer(t).underEngine(t, run)
+}
+
+// underEngine gives the reviewer a pass in the state run and an engine over both.
+func (lost *unprovenReviewer) underEngine(t *testing.T, run domain.ReviewRunStatus) *replacedReviewer {
+	t.Helper()
+	r := &replacedReviewer{unprovenReviewer: lost, folder: t.TempDir()}
 	ctx, now := t.Context(), time.Now().UTC()
 	if ok, err := r.st.SetSessionReviewerConfig(ctx, testSession, domain.ReviewerCodex, domain.AgentConfig{}, now); err != nil || !ok {
 		t.Fatalf("choose the reviewer: ok=%v err=%v", ok, err)

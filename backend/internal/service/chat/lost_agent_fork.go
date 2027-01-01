@@ -48,11 +48,7 @@ func (s *Service) lookForLostAgent(c *Controller) {
 	}()
 }
 
-// awaitProviderHostGone looks a few times for proof that id can start again.
-func (s *Service) awaitProviderHostGone(id domain.SessionID) bool {
-	return s.awaitProof(id, s.providerHostGone)
-}
-
+// awaitProof looks a few times for proof that id's agent is gone.
 func (s *Service) awaitProof(id domain.SessionID, gone func(domain.SessionID) bool) bool {
 	for _, wait := range s.lostAgentWaits {
 		time.Sleep(wait)

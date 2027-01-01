@@ -4248,6 +4248,18 @@ func TestProjectOrchestratorAgentReportsOwnAgentSettings(t *testing.T) {
 	}
 }
 
+func TestProjectOrchestratorAgentChecksTheRunningCodexAccount(t *testing.T) {
+	m, st, _ := newChatManager(t, &recordingLauncher{})
+	project := st.projects[string(chatTestProject)]
+	project.Config.Env = map[string]string{"OPENAI_BASE_URL": "https://example.invalid"}
+	st.projects[string(chatTestProject)] = project
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: chatTestProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex}
+	agent, err := m.ProjectOrchestratorAgent(context.Background(), chatTestProject)
+	if err != nil || !agent.OwnSettings {
+		t.Fatalf("Codex project settings overlooked: %+v, %v", agent, err)
+	}
+}
+
 func TestProjectOrchestratorAgentReportsOwnAgentSettingsOfWorkspaceRepos(t *testing.T) {
 	m, st, _ := newChatManager(t, &recordingLauncher{})
 	project := st.projects[string(chatTestProject)]

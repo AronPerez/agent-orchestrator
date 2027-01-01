@@ -343,6 +343,49 @@ func TestEndingWorkerCancelsReviewerWake(t *testing.T) {
 	}
 }
 
+func TestArchivingReviewerCancelsItsWake(t *testing.T) {
+	for name, fails := range map[string]bool{"archived": false, "the archive fails": true} {
+		t.Run(name, func(t *testing.T) {
+			r := newStoppedReviewer(t)
+			msg := ports.ChatUserMessage{Text: "question", ClientMessageID: "one", Origin: domain.MessageOriginHuman}
+			sent := r.holdWake(msg)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			want := ports.ChatControllerStopped
+			if fails {
+				cancel()
+				want = ports.ChatControllerHibernated
+			}
+			if err := r.eng.ArchiveReviewer(ctx, r.session); (err != nil) != fails {
+				t.Fatalf("archive the reviewer: %v", err)
+			}
+			if err := <-sent; !errors.Is(err, context.Canceled) {
+				t.Fatalf("archiving should cancel the wake before its deadline, got %v", err)
+			}
+			r.expectPage("after the archive", want)
+			if got := r.written(); len(got) != 0 {
+				t.Fatalf("cancelled question stored: %v", got)
+			}
+			if !r.hostGone(r.reviewer.session) {
+				t.Fatal("the cancelled wake left an agent running")
+			}
+			r.reviewer.agent = t.TempDir()
+			if _, err := r.svc.SendForOwner(t.Context(), r.owner(), msg); (err == nil) != fails {
+				t.Fatalf("retry the question: %v", err)
+			}
+			if !fails {
+				r.expectPage("after the retry", ports.ChatControllerStopped)
+				return
+			}
+			r.reviewer.waitForPrompt(1)
+			r.expectResumedOnce()
+			if got := r.written(); !slices.Equal(got, []string{"one"}) {
+				t.Fatalf("retried question stored: %v", got)
+			}
+		})
+	}
+}
+
 func TestReviewerWakeSurvivesCancelledSend(t *testing.T) {
 	r := newStoppedReviewer(t)
 	request, cancel := context.WithCancel(t.Context())

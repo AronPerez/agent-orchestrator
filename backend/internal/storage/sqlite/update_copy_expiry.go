@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -8,14 +9,22 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
-const updateCopyWindow = 7 * 24 * time.Hour
+const (
+	updateCopyWindow = 7 * 24 * time.Hour
+
+	updateCopyReceiptLimit = 4096
+	// Kept free by listOlderCopies for the fields Healthy and Closed fill in later.
+	updateCopyReceiptReserve = 512
+)
 
 var (
 	errUpdateCopyIdentity = errors.New("update database copy file identity unavailable")
@@ -44,11 +53,13 @@ type updateCopyReceipt struct {
 	RetryWAL     updateCopyFile      `json:"retry_wal,omitzero"`
 	CaptureReady bool                `json:"capture_ready,omitempty"`
 	Superseded   updateCopyReference `json:"superseded,omitzero"`
-	Build        string              `json:"build"`
-	FirstHealthy time.Time           `json:"first_healthy"`
-	StoppedAt    time.Time           `json:"stopped_at"`
-	StoppedDB    updateCopyFile      `json:"stopped_db"`
-	Handoff      string              `json:"handoff"`
+	// OlderCopies names copies that only an expired window may remove. No list means unknown, not none.
+	OlderCopies  []updateCopyReference `json:"older_copies,omitempty"`
+	Build        string                `json:"build"`
+	FirstHealthy time.Time             `json:"first_healthy"`
+	StoppedAt    time.Time             `json:"stopped_at"`
+	StoppedDB    updateCopyFile        `json:"stopped_db"`
+	Handoff      string                `json:"handoff"`
 }
 
 type updateCopyReference struct {
@@ -156,10 +167,16 @@ func (s *UpdateCopyStartup) Healthy(now time.Time) (int64, error) {
 		}
 	}
 	if now.Sub(first) >= updateCopyWindow {
-		if err := removeUpdateCopyFile(copyPath, copyFile); err != nil {
-			return 0, keptUpdateCopyError(copyPath, err)
+		freed, left, err := removeOlderUpdateCopies(s.dir, receipt)
+		if err != nil {
+			receipt.Superseded, receipt.OlderCopies = updateCopyReference{}, left
+			s.healthy = receipt
+			return freed, errors.Join(err, writeUpdateCopyReceipt(s.dir, receipt))
 		}
-		return copyFile.Size, removeUpdateCopyReceipt(s.dir)
+		if err := removeUpdateCopyFile(copyPath, copyFile); err != nil {
+			return freed, keptUpdateCopyError(copyPath, err)
+		}
+		return freed + copyFile.Size, removeUpdateCopyReceipt(s.dir)
 	}
 	s.healthy = receipt
 	return 0, nil
@@ -175,7 +192,7 @@ func (s *UpdateCopyStartup) Closed(now time.Time, recordHandoff func(string) err
 		return err
 	}
 	receipt, err := readUpdateCopyReceipt(s.dir)
-	if err != nil || receipt != s.healthy {
+	if err != nil || !reflect.DeepEqual(receipt, s.healthy) {
 		return err
 	}
 	receipt.StoppedAt = now
@@ -216,6 +233,30 @@ func (r updateCopyReceipt) identifies(other updateCopyReceipt) bool {
 	return r.Name == other.Name && r.Attempt == other.Attempt && r.Copy == other.Copy && r.SourceDB == other.SourceDB
 }
 
+// listOlderCopies makes the new record r name every copy that the record it replaces named.
+func (r *updateCopyReceipt) listOlderCopies(dir string, older updateCopyReceipt) {
+	for _, ref := range append(slices.Clone(older.OlderCopies), older.Superseded, updateCopyReference{Name: older.Name, Copy: older.Copy}) {
+		if ref.Name == "" || ref.Name == r.Name || ref.Name == r.Superseded.Name {
+			continue
+		}
+		path := filepath.Join(dir, ref.Name)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if !older.SourceDB.sameFile(r.SourceDB) {
+			slog.Warn("an older update database copy stays without expiry tracking", "path", path, "reason", "the database was replaced since")
+			continue
+		}
+		listed := *r
+		listed.OlderCopies = append(slices.Clone(r.OlderCopies), ref)
+		if body, err := json.Marshal(listed); err != nil || len(body) > updateCopyReceiptLimit-updateCopyReceiptReserve {
+			slog.Warn("an older update database copy stays without expiry tracking", "path", path, "reason", "the record is full", "err", err)
+			continue
+		}
+		r.OlderCopies = listed.OlderCopies
+	}
+}
+
 func (s *HostUpdateStartup) checkSnapshotSpace(bytes int64) error {
 	dir := filepath.Dir(databaseCopyPath(s.record.DataDir))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -253,7 +294,11 @@ func (s *HostUpdateStartup) trackSnapshot() error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.Errorf("read the previous update snapshot receipt: %w", err)
 	}
-	if err := writeUpdateCopyReceipt(dir, s.state.Snapshot); err != nil {
+	receipt := s.state.Snapshot
+	if err == nil {
+		receipt.listOlderCopies(dir, current)
+	}
+	if err := writeUpdateCopyReceipt(dir, receipt); err != nil {
 		return errors.Errorf("save host update snapshot receipt: %w", err)
 	}
 	return nil
@@ -336,6 +381,35 @@ func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older upd
 	return syncUpdateCopyDirectory(dir)
 }
 
+// removeOlderUpdateCopies returns the bytes freed and the copies an error left in place.
+func removeOlderUpdateCopies(dir string, receipt updateCopyReceipt) (freed int64, left []updateCopyReference, failed error) {
+	older := slices.Clone(receipt.OlderCopies)
+	if receipt.Superseded.Name != "" {
+		older = append(older, receipt.Superseded)
+	}
+	for _, ref := range older {
+		path := filepath.Join(dir, ref.Name)
+		stamp, err := statUpdateCopyFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && stamp != ref.Copy {
+			slog.Warn("kept a file that is not the update database copy recorded under its name", "path", path)
+			continue
+		}
+		if err == nil {
+			err = removeSupersededUpdateCopy(dir, receipt, ref)
+		}
+		if _, statErr := os.Lstat(path); errors.Is(statErr, os.ErrNotExist) {
+			freed += ref.Copy.Size
+			continue
+		}
+		left = append(left, ref)
+		failed = errors.Join(failed, errors.Errorf("older update database copy %s was not removed: %w", path, cmp.Or(err, errUpdateCopyIdentity)))
+	}
+	return freed, left, failed
+}
+
 // keptUpdateCopyError names the kept copy on Windows. macOS and Linux keep the messages they had.
 func keptUpdateCopyError(path string, reason error) error {
 	if runtime.GOOS != "windows" {
@@ -375,7 +449,7 @@ func readUpdateCopyReceipt(dir string) (updateCopyReceipt, error) {
 		return receipt, err
 	}
 	defer func() { _ = file.Close() }()
-	body, err := io.ReadAll(io.LimitReader(file, 4096))
+	body, err := io.ReadAll(io.LimitReader(file, updateCopyReceiptLimit))
 	if err != nil {
 		return receipt, err
 	}

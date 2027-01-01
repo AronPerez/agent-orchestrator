@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -193,12 +194,26 @@ func buildTemplateDatabase() ([]byte, error) {
 	if err := store.Close(); err != nil {
 		return nil, fmt.Errorf("close template: %w", err)
 	}
+	if err := backdateMigrations(filepath.Join(dataDir, "ao.db")); err != nil {
+		return nil, fmt.Errorf("backdate template: %w", err)
+	}
 
 	data, err := os.ReadFile(filepath.Join(dataDir, "ao.db"))
 	if err != nil {
 		return nil, fmt.Errorf("read template: %w", err)
 	}
 	return data, nil
+}
+
+// backdateMigrations makes the template a database in use for a day: what a test
+// saves right away then comes after the migrations, whose times are whole seconds.
+func backdateMigrations(path string) error {
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE goose_db_version SET tstamp = datetime(tstamp, '-1 day')`)
+	return errors.Join(err, db.Close())
 }
 
 func writeExclusive(path string, data []byte) (err error) {

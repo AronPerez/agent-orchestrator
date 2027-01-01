@@ -9,8 +9,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
 
-// A review is listed while nothing owns its chat and a turn in it is open, also
-// once its reviewer is archived or works in a terminal.
+// A review is listed while a turn in its chat is open and nothing owns the chat, or its
+// worker has ended, also once its reviewer is archived or works in a terminal.
 func TestListReleasedReviewsWithOpenTurns(t *testing.T) {
 	ctx := context.Background()
 	release := func(w reviewedWorker) error { return w.s.ReleaseReviewChat(ctx, w.reviewID, testNow) }
@@ -27,6 +27,10 @@ func TestListReleasedReviewsWithOpenTurns(t *testing.T) {
 			return err
 		}}, true},
 		"still owned": {nil, false},
+		"owned, but its worker has ended": {[]func(reviewedWorker) error{func(w reviewedWorker) error {
+			w.worker.IsTerminated = true
+			return w.s.UpdateSession(ctx, w.worker)
+		}}, true},
 		"without an open turn": {[]func(reviewedWorker) error{func(w reviewedWorker) error {
 			_, err := w.s.CleanupOwnedReviewControllerWork(ctx, w.reviewID, w.reviewChat.ID, "review-generation", testNow.Add(time.Minute))
 			return err

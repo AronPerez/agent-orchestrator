@@ -228,10 +228,11 @@ export function FleetCanvas({
 		return { k, x: Math.max(margin.x, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: margin.y - (y + shift.y) * k };
 	};
 	const widthScale = () => Math.min(1, (size.width - 2 * margin.x) / layout.width);
-	const fittedScale = () => Math.max(MIN_ZOOM, Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height));
+	const fittedScale = () => Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height);
 	const fit = () => {
-		if (!size.width || !size.height || !layout.width) return;
-		applyTransform(drawnAtScale(fittedScale()));
+		const k = fittedScale();
+		if (!layout.width || k <= 0) return;
+		applyTransform(drawnAtScale(k));
 		view.current = "fit";
 		framedKey.current = undefined;
 	};
@@ -412,6 +413,8 @@ export function FleetCanvas({
 					view.current = "free";
 					framedKey.current = undefined;
 				}
+				// Fit may go below the limit; from there zooming by hand only goes in.
+				behavior.scaleExtent([Math.min(MIN_ZOOM, event.transform.k), MAX_ZOOM]);
 				setTransform({ x: event.transform.x, y: event.transform.y, k: event.transform.k });
 			});
 		const selection = select(surface);
@@ -770,14 +773,14 @@ export function FleetCanvas({
 	return (
 		<div
 			aria-label={label}
-			className="fleet-canvas relative min-h-0 min-w-0 flex-1 cursor-grab overflow-clip active:cursor-grabbing"
+			className="fleet-canvas relative min-h-0 min-w-0 flex-1 cursor-grab overflow-clip outline-none active:cursor-grabbing"
 			data-tiles={transform.k < TILE_ZOOM ? "" : undefined}
 			data-zoom={transform.k.toFixed(3)}
 			onBlur={() => setHasFocus(false)}
 			onClickCapture={stopClickOfDrag}
 			onDoubleClickCapture={stopClickOfDrag}
-			onFocus={({ target }) => {
-				setHasFocus(true);
+			onFocus={({ target, currentTarget }) => {
+				setHasFocus(target !== currentTarget);
 				if (!target.closest('[role="treeitem"]')) return;
 				focusFramedIfHidden(target);
 				framedKey.current = undefined;
@@ -798,6 +801,8 @@ export function FleetCanvas({
 				"--fleet-zoom": transform.k,
 				"--fleet-dot-spacing": `${GROUND_DOT_SPACING * transform.k}px`,
 			} as CSSProperties}
+			// A press on the empty map keeps the keyboard in Fleet, so Escape still works.
+			tabIndex={-1}
 		>
 			<div
 				className="fleet-canvas-tree absolute left-0 top-0 origin-top-left"
