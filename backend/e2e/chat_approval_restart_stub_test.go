@@ -361,6 +361,11 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 					t.Fatalf("the agent never started\n%s", d.tailLog())
 				}
 			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
 			d.kill()
 			db, err := sql.Open("sqlite", filepath.Join(dataDir, "ao.db"))
 			if err != nil {

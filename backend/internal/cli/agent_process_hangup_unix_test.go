@@ -86,7 +86,7 @@ const (
 	agentRuns       = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; exec sleep 60`
 	stubbornAgent   = `trap "" HUP TERM; ` + agentRuns
 	terminatedAgent = `trap "" HUP; ` + agentRuns
-	crashingAgent   = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; while [ ! -e "$F.crash" ]; do sleep 0.02; done; exit 3`
+	crashingAgent   = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; n=0; while [ ! -e "$F.crash" ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done; exit 3`
 	// Its command stays in its process group and is never told by the agent.
 	agentWithCommand = `sleep 60 & echo $! > "$F.command"; echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; wait`
 )
