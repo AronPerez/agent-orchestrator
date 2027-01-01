@@ -1216,7 +1216,18 @@ for _ in range(600):
             self.call("clean", "--dry-run", root)
             self.call("clean", root)
         self.assertTrue((store / "npm-cache" / "link").is_symlink())
+        # After a restart a kept record holds an earlier boot, so that lab cannot be verified and still blocks.
+        record = labs[0] / "lab.json"
+        record.write_text(json.dumps(dict(json.loads(record.read_text()), boot="an earlier boot")))
+        refusal = self.store("delete", ok=False)
+        self.assertIn(f"{labs[0]}: stale lab boot identity", refusal)
+        self.assertIn("move its folder out of the scratch root (never remove it, the evidence is kept)", refusal)
+        self.assertIn("End running labs with scripts/ao-lab.sh end", refusal)
+        self.assertTrue(store.is_dir())
+        # Doing what the refusal says lets the next delete through.
+        labs[0].rename(self.parent / "set-aside")
         self.assertIn(f"Deleted {store}", self.store("delete"))
+        (self.parent / "set-aside").rename(labs[0])
         self.assertEqual(sorted((self.parent / "registry").iterdir()), sorted(labs))
         self.assertEqual(kept.read_text(), "outside the store")
         self.assertIn("No dependency store", self.store("delete"))
