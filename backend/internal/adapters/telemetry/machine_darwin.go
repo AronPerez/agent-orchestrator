@@ -4,8 +4,9 @@ package telemetry
 
 import (
 	"context"
-	"os/exec"
 	"time"
+
+	aoprocess "github.com/aoagents/agent-orchestrator/backend/internal/process"
 )
 
 // machineID returns the hardware UUID (IOPlatformUUID), or "" when ioreg is
@@ -13,7 +14,7 @@ import (
 func machineID() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
+	out, err := aoprocess.CommandContext(ctx, "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
 	if err != nil {
 		return ""
 	}
