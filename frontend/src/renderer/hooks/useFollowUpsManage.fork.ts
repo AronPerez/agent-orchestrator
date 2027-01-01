@@ -8,10 +8,13 @@ import type { OrchestratorTarget } from "./useProjectBot";
 export type FollowUpInput = components["schemas"]["CreateProjectFollowUpRequest"];
 export type FollowUpChange = components["schemas"]["EditProjectFollowUpRequest"];
 
+const neverChanges = () => () => {};
+const noService = () => "";
+
 /** Creating and editing reminders and watches, once the orchestrator's service says it can; an older one is asked again now and then. */
 export function useFollowUpsManage(projectId: string, { hostId }: OrchestratorTarget, enabled: boolean, listKey: QueryKey) {
 	const queryClient = useQueryClient();
-	const localService = useSyncExternalStore(subscribeApiBaseUrl, getApiBaseUrl);
+	const localService = useSyncExternalStore(enabled ? subscribeApiBaseUrl : neverChanges, enabled ? getApiBaseUrl : noService);
 	const capability = useQuery({
 		queryKey: ["follow-ups-manage", hostId ?? localService],
 		queryFn: async () => {
