@@ -159,7 +159,7 @@ def inside(path, folder):
 
 def service_places():
     # A lab or a test often runs with its own HOME. The account's home still holds the real service.
-    for home in {Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir)}:
+    for home in {Path.home()}:
         state = home / ".ao"
         yield state.resolve()
         # Service data can be linked to the drive that the scratch root is on.
@@ -204,6 +204,11 @@ def validate_scratch_registry(root, parent):
         if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
             raise Refused(f"everyone can write to {folder}, which is above {SCRATCH_ROOT}")
     flags, drive = volume(parent if parent.exists() else root)
+    if not flags & MNT_LOCAL:
+        raise Refused(f"{drive} is not a local drive")
+    if flags & MNT_IGNORE_OWNERSHIP:
+        raise Refused(f"{drive} ignores file ownership, so a lab there is not private. In Finder, open Get Info "
+                      'for that drive and turn off "Ignore ownership on this volume"')
 
 
 def refuse_repository(parent):
