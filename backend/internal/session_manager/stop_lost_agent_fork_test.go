@@ -19,6 +19,10 @@ type countingLauncher struct {
 	end   func() error
 }
 
+func (c *countingLauncher) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (func(context.Context) error, error) {
+	return func(context.Context) error { return nil }, c.StopChat(ctx, id)
+}
+
 type movingLostChat struct {
 	*movedChat
 	lost *countingLauncher
@@ -27,6 +31,10 @@ type movingLostChat struct {
 
 func (c *movingLostChat) StopChat(ctx context.Context, id domain.SessionID) error {
 	return c.lost.StopChat(ctx, id)
+}
+
+func (c *movingLostChat) StopChatKeepingWaiting(ctx context.Context, id domain.SessionID) (func(context.Context) error, error) {
+	return c.lost.StopChatKeepingWaiting(ctx, id)
 }
 
 func (c *movingLostChat) SettleLostAgent(ctx context.Context, id domain.SessionID) error {
