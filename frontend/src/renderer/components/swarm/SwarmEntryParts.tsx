@@ -62,7 +62,7 @@ export function SwarmFeedError({ feed }: { feed: SwarmFeedState }) {
 	return (
 		<div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
 			<span className="text-destructive">{t("settings.credits.failed")}</span>
-			<Button size="sm" type="button" variant="secondary" onClick={feed.retry}>
+			<Button className="max-md:min-h-11" size="sm" type="button" variant="secondary" onClick={feed.retry}>
 				{t("decisions.retry")}
 			</Button>
 		</div>
