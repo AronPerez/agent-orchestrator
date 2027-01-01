@@ -7,7 +7,7 @@ import { isOlderEntry, isWaitingQuestion, type SwarmFeedEntry } from "./useSwarm
 /** The most of a text the service sends; the result is cut the same way. */
 const TEXT_LIMIT = 600;
 
-/** One line of Updates and one step of Replay. */
+/** One line of Updates and one step of Fleet. */
 export type SwarmUpdate = Omit<SwarmFeedEntry, "kind" | "mayBeOtherWork"> & {
 	/** An entry's kind, or the swarm's result. */
 	kind: SwarmFeedEntry["kind"] | "result";
@@ -74,7 +74,7 @@ export const isConversationOf = (conversation: SwarmConversation, sessionId: str
 /** The chat row an entry is: its id without the name of the table it is from. */
 export const entryMessageId = (id: string) => id.slice(id.indexOf(":") + 1);
 
-export type SwarmTab = "workers" | "updates" | "replay";
+export type SwarmTab = "workers" | "updates" | "fleet";
 
 /** How far someone has read. */
 export type SwarmFeedMark = { at: string; id: string };
@@ -88,13 +88,13 @@ export type SwarmViewState = {
 	filter?: string;
 	/** The conversation open in Updates. */
 	open?: string;
-	/** The entry Replay stands on; absent follows the newest. */
+	/** The entry Fleet stands on; absent follows the newest. */
 	at?: string;
 	/** The newest entry when the list of conversations was last looked at. */
 	seen?: SwarmFeedMark;
 	/** The newest entry read in each conversation. */
 	read?: Record<string, SwarmFeedMark>;
-	/** The worker picked in the graph. */
+	/** Whose latest message Fleet shows in place of a step. */
 	picked?: string;
 };
 

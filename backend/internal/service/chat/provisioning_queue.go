@@ -26,7 +26,7 @@ func (s *Service) QueueUserMessage(
 	if err != nil {
 		return domain.ConversationTurn{}, err
 	}
-	return s.queueWithoutController(ctx, record, s.resolveSteerSender(ctx, s.attributeBrief(ctx, msg)), false, true)
+	return s.queueWithoutController(ctx, record, s.resolveSteerSender(ctx, s.attributeBrief(ctx, msg)), false, false, true)
 }
 
 func (s *Service) queueWithoutController(
@@ -34,6 +34,7 @@ func (s *Service) queueWithoutController(
 	record domain.SessionRecord,
 	msg ports.ChatUserMessage,
 	behindAccountMove bool,
+	whileWaking bool,
 	asyncDrain bool,
 ) (domain.ConversationTurn, error) {
 	if msg.ClientPayloadHash == "" {
@@ -43,7 +44,7 @@ func (s *Service) queueWithoutController(
 			return domain.ConversationTurn{}, err
 		}
 	}
-	if !behindAccountMove && !record.ProvisionState.IsProvisioning() && record.HibernatedAt == nil {
+	if !behindAccountMove && !whileWaking && !record.ProvisionState.IsProvisioning() && record.HibernatedAt == nil {
 		return domain.ConversationTurn{}, ErrNotProvisioning
 	}
 	var releaseAppend func()
@@ -55,15 +56,7 @@ func (s *Service) queueWithoutController(
 				s.hibernatedAppends[record.ID]++
 				s.wakeMu.Unlock()
 				sessionID := record.ID
-				releaseAppend = func() {
-					s.wakeMu.Lock()
-					if s.hibernatedAppends[sessionID] <= 1 {
-						delete(s.hibernatedAppends, sessionID)
-					} else {
-						s.hibernatedAppends[sessionID]--
-					}
-					s.wakeMu.Unlock()
-				}
+				releaseAppend = func() { s.finishAgentlessAppend(sessionID) }
 				break
 			}
 			s.wakeMu.Unlock()
@@ -151,6 +144,7 @@ func (s *Service) queueWithoutController(
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
 		ReportClaimToken:    msg.ReportClaimToken,
 		MovedFromTurnID:     msg.MovedFromTurnID,
+		WhileWaking:         whileWaking,
 	}
 	created, err := s.store.AppendUserMessage(ctx, conversation.ID, record.ID, "", message, turnID, now)
 	if errors.Is(err, domain.ErrConversationRebound) {

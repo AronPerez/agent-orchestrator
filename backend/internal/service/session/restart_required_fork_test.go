@@ -40,6 +40,7 @@ func TestRestartAdviceIsShownOnlyWhenARestartUnblocks(t *testing.T) {
 		{"resume", resume, relaunch, "CHAT_RECOVERY_INCONCLUSIVE", ""},
 		{"restore of another block", restore, blocked, "CHAT_RECOVERY_INCONCLUSIVE", "Orchestrator could not safely reconnect"},
 		{"agent exit", exit, blocked, "CHAT_RECOVERY_INCONCLUSIVE", "Orchestrator could not safely reconnect"},
+		{"agent exit of a waiting chat", exit, errors.Join(sessionmanager.ErrRestartRequired, blocked), "CHAT_RECOVERY_INCONCLUSIVE", ""},
 		{"agent exit of a stopped chat", exit, stopped, "CHAT_RECOVERY_INCONCLUSIVE", ""},
 		{"archive", archive, blocked, "CHAT_RECOVERY_INCONCLUSIVE", "Orchestrator could not safely reconnect"},
 		{"refused archive", archive, refusedArchive, "AGENT_STOP_UNCONFIRMED", "The agent could not be stopped"},

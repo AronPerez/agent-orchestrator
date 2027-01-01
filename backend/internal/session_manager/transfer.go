@@ -217,6 +217,7 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 	}
 	reopen := func() {}
 	stopped := false
+	holdAttempted := false
 	defer func() {
 		if err == nil {
 			return
@@ -224,7 +225,9 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		if !stopped {
-			defer m.returnMovedQueue(id)
+			if holdAttempted {
+				defer m.returnMovedQueue(id)
+			}
 			defer reopen()
 		}
 		if retrying {
@@ -239,8 +242,13 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 	}()
 	err = func() error {
 		exitedChat := stopTurn && rec.Activity.State == domain.ActivityExited && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
+		controllerless := func(rec domain.SessionRecord) bool {
+			return domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat && rec.HibernatedAt == nil && m.chat != nil && !m.chat.HasLiveChatController(id) && m.agentMayStillRun(rec)
+		}
+		underOperation := exitedChat || controllerless(rec)
 		endedAgent := false
-		if exitedChat {
+		var closeWaiting func(context.Context) error
+		if underOperation {
 			if err := m.beginAgentOperation(ctx, id, agentOperationExit); err != nil {
 				if errors.Is(err, errAgentOperationInProgress) {
 					err = ErrAgentExitInProgress
@@ -256,7 +264,27 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			if rec, err = m.getRecord(ctx, id); err != nil {
 				return err
 			}
-			if m.StoppedAgentMayRun(rec) {
+			if !stopTurn {
+				if busy, err := m.midTurnForMove(ctx, rec); err != nil {
+					return err
+				} else if busy {
+					return ErrTransferAgentBusy
+				}
+			}
+			if controllerless(rec) {
+				keeper, ok := m.chat.(ChatWaitingKeeper)
+				if !ok {
+					return errors.Errorf("transfer %s: stop agent: %w", id, ErrRestartRequired)
+				}
+				closeWaiting, err = keeper.StopChatKeepingWaiting(ctx, id)
+				if m.agentMayStillRun(rec) {
+					return errors.Errorf("transfer %s: stop agent: %w: %w", id, ErrRestartRequired, errors.Join(errStoppedAgentMayRun, err))
+				}
+				if err != nil {
+					m.logger.Warn("transfer: agent ended after stop error", "sessionID", id, "error", err)
+				}
+				endedAgent = true
+			} else if m.StoppedAgentMayRun(rec) {
 				stopErr := m.stopAgentController(ctx, rec)
 				if m.agentMayStillRun(rec) {
 					return errors.Errorf("transfer %s: stop agent: %w: %w", id, ErrRestartRequired, errors.Join(errStoppedAgentMayRun, stopErr))
@@ -264,6 +292,7 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 				endedAgent = true
 			}
 		}
+		holdAttempted = true
 		hold, err := m.holdChatForMove(ctx, rec, transferID, stopTurn)
 		if err != nil {
 			if endedAgent {
@@ -272,6 +301,11 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			return err
 		}
 		reopen = hold
+		if closeWaiting != nil {
+			if err := closeWaiting(context.WithoutCancel(ctx)); err != nil {
+				return errors.Errorf("transfer %s: close stopped chat: %w", id, err)
+			}
+		}
 		if exitedChat && rec.Activity.State == domain.ActivityExited && !m.StoppedAgentMayRun(rec) {
 			m.settleLostAgent(ctx, id)
 		}
@@ -281,7 +315,7 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			}
 		}
 		stop := m.exitAgent
-		if exitedChat {
+		if underOperation {
 			stop = m.exitAgentUnderOperation
 		}
 		if _, err := stop(ctx, id, stopTurn, true); err != nil && !errors.Is(err, ErrAgentExited) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -837,6 +838,50 @@ func (c *movedChat) HoldChatForMove(_ context.Context, _ domain.SessionID, stopT
 	}
 	c.queue = nil
 	return nil
+}
+
+type orderedMoveChat struct {
+	*movedChat
+	steps []string
+}
+
+func (c *orderedMoveChat) HoldChatForMove(ctx context.Context, id domain.SessionID, stopTurn bool, keep func([]domain.SessionTransferMessage) error) error {
+	c.steps = append(c.steps, "hold")
+	return c.movedChat.HoldChatForMove(ctx, id, stopTurn, keep)
+}
+
+func (c *orderedMoveChat) StopChat(ctx context.Context, id domain.SessionID) error {
+	c.steps = append(c.steps, "stop")
+	return c.recordingLauncher.StopChat(ctx, id)
+}
+
+func TestMoveOfLiveChatKeepsHoldBeforeStop(t *testing.T) {
+	for _, busy := range []bool{false, true} {
+		for _, stopTurn := range []bool{false, true} {
+			t.Run(fmt.Sprintf("busy=%v/stop=%v", busy, stopTurn), func(t *testing.T) {
+				m, store, _, _ := newMoveManager(t)
+				rec := store.sessions["mer-1"]
+				rec.Mode = domain.SessionModeChat
+				rec.Activity.State = domain.ActivityIdle
+				if busy {
+					rec.Activity.State = domain.ActivityActive
+				}
+				store.sessions[rec.ID] = rec
+				chat := &orderedMoveChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{live: true}, midTurn: busy}}
+				m.chat = chat
+				_, err := m.PrepareTransfer(ctx, rec.ID, "trlive000", toB, stopTurn)
+				if busy && !stopTurn {
+					if !errors.Is(err, ErrTransferAgentBusy) || len(chat.steps) != 0 {
+						t.Fatalf("busy move = %v, steps %v", err, chat.steps)
+					}
+					return
+				}
+				if err != nil || !slices.Equal(chat.steps, []string{"hold", "stop"}) {
+					t.Fatalf("move = %v, steps %v, want hold then stop", err, chat.steps)
+				}
+			})
+		}
+	}
 }
 
 func TestAMoveAsksAnExitedChatForAnOpenQuestion(t *testing.T) {

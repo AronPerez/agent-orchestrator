@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { useNavigate } from "@tanstack/react-router";
-import { useContext, useEffect, useRef, type ReactNode } from "react";
+import { useContext, useEffect, useRef, type ReactNode, type KeyboardEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { Check, ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
 import { conversationQueryKey } from "../../hooks/useConversation";
@@ -65,15 +65,8 @@ function WorkerState({ state }: { state: keyof typeof WORKER_STATES }) {
 	);
 }
 
-function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; picked: boolean; onOpen: (sessionId: string) => void }) {
+function WorkerRow({ swarm, row, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; onOpen: (sessionId: string) => void }) {
 	const { t, i18n } = useTranslation();
-	const item = useRef<HTMLLIElement>(null);
-	// Picked in the replay's graph: bring it into view and put the keyboard on it.
-	useEffect(() => {
-		if (!picked) return;
-		item.current?.scrollIntoView({ block: "nearest" });
-		(item.current?.querySelector("button") ?? item.current)?.focus({ preventScroll: true });
-	}, [picked]);
 	if (row.state === "deleted") {
 		return <li className="px-2 py-3 text-sm text-muted-foreground wrap-anywhere">{t("swarm.worker.deletedName", { ...VALUES_AS_TYPED, name: row.name })}</li>;
 	}
@@ -99,7 +92,7 @@ function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWor
 		</>
 	);
 	return (
-		<li ref={item} tabIndex={picked && !row.canOpen ? -1 : undefined} data-picked={picked || undefined} className={picked ? "bg-interactive-active" : undefined}>
+		<li>
 			{row.canOpen ? (
 				<Pressable className="group flex w-full items-start gap-2 rounded-md px-2 py-3 hover:bg-interactive-hover focus-visible:bg-interactive-hover" onClick={() => onOpen(row.sessionId!)}>
 					{content}
@@ -270,9 +263,11 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 			if (update.chat && !isWaitingQuestion(update)) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
 		};
 	};
+	// Who a question or call waits for, as the Workers tab marks them, and the orchestrator with its own.
+	const waiting = new Set([...status.rows.flatMap((row) => (row.state === "needsYou" && row.sessionId ? [row.sessionId] : [])), ...status.questions.map((question) => question.sessionId)]);
 	const failure = status.state === "failed" || status.state === "stopped";
 	const reason = failure ? swarmReason(swarm, t) : undefined;
-	return { ...status, gone, open, openEntry, viewResult: onViewResult, reason };
+	return { ...status, gone, waiting, open, openEntry, viewResult: onViewResult, reason };
 }
 
 type SwarmSurface = ReturnType<typeof useSwarmSurface>;
@@ -304,14 +299,14 @@ function SwarmQuestions({ surface, hostId, showQuestions }: { surface: SwarmSurf
 	);
 }
 
-function SwarmWorkers({ swarm, surface, picked, onOpen }: { swarm: Swarm; surface: SwarmSurface; picked?: string; onOpen: (sessionId: string) => void }) {
+function SwarmWorkers({ swarm, surface, onOpen }: { swarm: Swarm; surface: SwarmSurface; onOpen: (sessionId: string) => void }) {
 	const { t } = useTranslation();
 	const { rows } = surface;
 	if (rows.length > 0) {
 		return (
 			<ul aria-label={t("swarm.workers")} className="-mx-2 flex flex-col divide-y divide-border">
 				{rows.map((row) => (
-					<WorkerRow key={row.key} swarm={swarm} row={row} picked={Boolean(picked) && row.sessionId === picked} onOpen={onOpen} />
+					<WorkerRow key={row.key} swarm={swarm} row={row} onOpen={onOpen} />
 				))}
 			</ul>
 		);
@@ -331,9 +326,9 @@ function ViewResult({ swarm, surface }: { swarm: Swarm; surface: SwarmSurface })
 	);
 }
 
-const TAB_KEYS = { workers: "swarm.workers", updates: "swarm.tab.updates", replay: "swarm.tab.replay" } as const satisfies Record<SwarmTab, string>;
+const TAB_KEYS = { workers: "swarm.workers", updates: "swarm.tab.updates", fleet: "fleet.tab" } as const satisfies Record<SwarmTab, string>;
 
-/** The right panel's view of one swarm: how it stands, and its workers, updates and replay. */
+/** The right panel's view of one swarm: how it stands, and its workers, updates and Fleet. */
 export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const { t } = useTranslation();
 	const visible = useContext(InspectorPanelVisibleContext);
@@ -345,6 +340,21 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const tabbed = feed.supported !== false;
 	const tab = tabbed ? view.tab : "workers";
 	const setTab = (next: string) => patchSwarmView(viewKey, { tab: next as SwarmTab, picked: undefined });
+	const tabs = useRef<HTMLDivElement>(null);
+	const focusTab = (id: SwarmTab) => tabs.current?.querySelector<HTMLElement>(`[data-tab=${id}]`)?.focus();
+	// Both take away what had the keyboard, so it goes to the tab.
+	const showLatest = () => {
+		patchSwarmView(viewKey, { at: undefined, picked: undefined });
+		focusTab("fleet");
+	};
+	/** Escape in Fleet undoes one thing at a time: the picked worker, then Fleet itself. */
+	const leaveFleet = (event: KeyboardEvent) => {
+		if (tab !== "fleet" || event.key !== "Escape" || event.defaultPrevented) return;
+		event.preventDefault();
+		if (view.picked) return showLatest();
+		setTab("updates");
+		focusTab("updates");
+	};
 	// A worker's row opens what it said. Without the feed there is only its chat.
 	const takeFocus = useRef(false);
 	const showWorker = (sessionId: string) => {
@@ -358,7 +368,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	return (
 		<div className="board-scrollbar h-full min-h-0 overflow-y-auto select-text" data-testid="swarm-panel">
 			{/* A full tab is far wider than the panel: keep the rows a readable length. */}
-			{/* Updates scrolls its own list, so it takes the height left rather than growing the panel. */}
+			{/* Updates scrolls its own list, so it takes the height left rather than growing the panel. Fleet fills it, and grows the panel where that is too little. */}
 			<div className={cn("mx-auto flex w-full max-w-180 flex-col px-3 pb-3", tab === "updates" ? "h-full min-h-120" : "min-h-full")}>
 				<header className="-mx-3 border-b border-border px-3">
 					<div className="flex min-h-9 items-center max-md:min-h-11">
@@ -368,16 +378,16 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 				</header>
 				<SwarmQuestions surface={surface} hostId={hostId} showQuestions={feed.supported === false} />
 				{tabbed ? (
-					<Tabs value={tab} onValueChange={setTab} className={cn("flex min-w-0 flex-col", tab === "updates" && "min-h-0 flex-1")}>
+					<Tabs ref={tabs} value={tab} onValueChange={setTab} onKeyDown={leaveFleet} className={cn("flex min-w-0 flex-col", tab === "updates" && "min-h-0 flex-1", tab === "fleet" && "flex-1")}>
 						<TabsList variant="underline" aria-label={t("swarm.views")}>
-							{(["workers", "updates", "replay"] as const).map((id) => (
-								<TabsTrigger key={id} value={id} className="flex-1 max-md:h-11">
+							{(["workers", "updates", "fleet"] as const).map((id) => (
+								<TabsTrigger key={id} value={id} data-tab={id} className="flex-1 max-md:h-11">
 									{t(TAB_KEYS[id])}
 								</TabsTrigger>
 							))}
 						</TabsList>
 						<TabsContent value="workers" className="mt-2">
-							<SwarmWorkers swarm={swarm} surface={surface} picked={view.picked} onOpen={showWorker} />
+							<SwarmWorkers swarm={swarm} surface={surface} onOpen={showWorker} />
 						</TabsContent>
 						<TabsContent value="updates" className="mt-2 flex min-h-0 flex-col">
 							<SwarmUpdates
@@ -395,17 +405,8 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 								}}
 							/>
 						</TabsContent>
-						<TabsContent value="replay" className="mt-2">
-							<SwarmReplay
-								swarm={swarm}
-								feed={feed}
-								viewKey={viewKey}
-								wide={false}
-								gone={surface.gone}
-								orchestratorAgent={surface.sessions.get(swarm.recipientSessionId)?.provider}
-								onPick={(picked) => patchSwarmView(viewKey, { tab: "workers", picked })}
-								onOpen={surface.open}
-							/>
+						<TabsContent value="fleet" className="mt-2 flex flex-col">
+							<SwarmReplay swarm={swarm} feed={feed} viewKey={viewKey} gone={surface.gone} waiting={surface.waiting} onShowLatest={showLatest} />
 						</TabsContent>
 					</Tabs>
 				) : (

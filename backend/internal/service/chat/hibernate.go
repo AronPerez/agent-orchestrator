@@ -1114,6 +1114,7 @@ func (s *Service) startBackgroundWakeWithDrain(id domain.SessionID, allowDrain b
 				return
 			}
 			s.log.Warn("chat session could not wake; failing its queued messages", "session", id, "err", err)
+			s.awaitAgentlessSaves(id)
 			s.failQueuedTurns(ctx, id, fmt.Sprintf("could not wake the agent: %v", err))
 			return
 		}
