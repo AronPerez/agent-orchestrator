@@ -30,10 +30,12 @@ UNATTRIBUTED_RECHECK_SECONDS = 10
 CTL_KERN = 1
 KERN_PROCARGS2 = 49
 PROC_UID_ONLY = 4
+PROC_PIDT_SHORTBSDINFO = 13
 PROC_PIDUNIQIDENTIFIERINFO = 17
 PROC_PIDT_BSDINFOWITHUNIQID = 18
 BSD_INFO_SIZE = 136
 UNIQUE_INFO_SIZE = 56
+SHORT_INFO_SIZE = 64
 SZOMB = 5
 LIB = None
 
@@ -448,6 +450,10 @@ def owned(root, manifest, verify_launch=True, *, refresh_census=True):
         recorded.update((entry["unique"], entry["pid"]) for entry in added)
         candidates = [entry for entry in candidates if entry["pid"] not in tree]
 
+    # A lab's programs are always younger than its service, so an older one comes from a wrong record.
+    if any(entry["unique"] < launched["unique"] for entry in (*manifest["tracked"], *tree.values())):
+        raise Refused("the lab record or process tree holds a program older than the lab's service")
+
     if launched["pid"] in unclear or (current is not None and not root_matches):
         remaining = sorted(pid for pid in tree if pid != launched["pid"])
         raise Refused(f"stale or unverified lab process identity. Verified remaining PIDs: {remaining}")
@@ -526,10 +532,26 @@ def lab_lock(parent, root, writable=False):
             yield folder, manifest, handle
 
 
+def own_ancestry():
+    """Unique IDs of this command and every program above it, launchd included, whoever owns them."""
+    unique_ids = set()
+    pid = os.getpid()
+    while pid > 1:
+        ids = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
+        info = ctypes.create_string_buffer(SHORT_INFO_SIZE)
+        for flavor, buf in ((PROC_PIDUNIQIDENTIFIERINFO, ids), (PROC_PIDT_SHORTBSDINFO, info)):
+            if LIB.proc_pidinfo(pid, flavor, ctypes.c_uint64(0), buf, len(buf)) != len(buf):
+                raise Refused("could not identify the programs that started this command")
+        unique_ids.update(struct.unpack_from("=QQ", ids, 16))
+        pid, = struct.unpack_from("=I", info, 4)
+    return unique_ids
+
+
 def end(parent, root):
     with lab_lock(parent, root) as (_, manifest, _):
         if manifest.get("ended"):
             raise Refused("lab has already ended")
+        ancestry = own_ancestry()
         captured = {entry["unique"]: entry for entry in manifest["tracked"]}
         deadline = time.monotonic() + WAIT_SECONDS
         verified = {}
@@ -542,6 +564,9 @@ def end(parent, root):
                 if private_dir(root) != manifest["directory"] or sandbox_ids(root) != manifest["sandbox"]:
                     raise Refused("lab sandbox identity changed")
                 verified, uncertain = owned(root, manifest, verify_launch)
+                if any(entry["unique"] in ancestry
+                       for entry in (manifest["process"], *manifest["tracked"], *verified.values())):
+                    raise Refused("the lab record or process tree holds this command or a program that started it")
                 verify_launch = False
                 now = time.monotonic()
                 if uncertain:
