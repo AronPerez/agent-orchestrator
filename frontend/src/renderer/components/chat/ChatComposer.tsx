@@ -2092,26 +2092,26 @@ export const ChatComposer = memo(function ChatComposer({
 		!savingQueuedEdit;
 	const modEnterHint = isMacPlatform() ? "⌘Enter" : "Ctrl+Enter";
 	const sendKeyHint = enterSends ? "Enter" : "Cmd/Ctrl+Enter";
-	const newlineHint = enterSends ? "Shift+Enter for newline" : "Enter for newline";
-	const primaryActionHint = menuOpen
+	const newlineHint = t("chat.sendHint.newline", { keys: enterSends ? "Shift+Enter" : "Enter" });
+	const primaryAction = menuOpen
 		? "insert"
 		: savingQueuedEdit
-			? "save edit"
+			? "saveEdit"
 			: showsSteer
 				? "steer"
 				: willQueue && !quietWork && !swarmSends
 					? "queue"
 					: "send";
 	const alternateHint = !sendsDirectly && !menuOpen && !savingQueuedEdit && !swarmSends && canSteerDraft && enterSends
-		? `; ${modEnterHint} to ${defaultSteers ? "queue" : "steer"}`
+		? `; ${t(defaultSteers ? "chat.sendHint.queue" : "chat.sendHint.steer", { keys: modEnterHint })}`
 		: "";
 	const sendHint = sendsDirectly && showsSteer
-		? `${sendKeyHint} to send; ${newlineHint}`
+		? `${t("chat.sendHint.send", { keys: sendKeyHint })}; ${newlineHint}`
 		: showsSteer && !menuOpen && enterSends && modifierHeld
-		? "Steer into running turn"
+		? t("chat.sendHint.steerNow")
 		: !showsSteer && !swarmSends && !menuOpen && enterSends && modifierHeld && defaultSteers
-			? "Queue for next turn"
-			: `${sendKeyHint} to ${primaryActionHint}${alternateHint}; ${newlineHint}`;
+			? t("chat.sendHint.queueNext")
+			: `${t(`chat.sendHint.${primaryAction}`, { keys: sendKeyHint })}${alternateHint}; ${newlineHint}`;
 	const runningPlaceholder = queuePlaceholder ?? (
 		canSteerDraft
 			? defaultSteers
@@ -5008,7 +5008,7 @@ export const ChatComposer = memo(function ChatComposer({
 					enterSends={enterSends}
 					concealed={preparingSend || (sendConcealed && !optimisticSend)}
 					messageBox
-					label="Message the agent"
+					label={t("chat.composer.name")}
 					savedMentions={readSavedMentions}
 					oneLine={swarmOn}
 					placeholder={

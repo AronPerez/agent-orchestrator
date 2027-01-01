@@ -6,6 +6,7 @@ import { SideComposer, appendReference } from "./IndependentSideChats";
 import { emptySideChatDraft } from "./sideChatDraft";
 import { lexicalEditorText, placeLexicalCaretAtEnd, typeAndPressInLexicalEditor, typeInLexicalEditor } from "../../test/lexical";
 import type { DictationEvent } from "../../../shared/dictation";
+import { appI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui-store";
 import { setDictationStreaming } from "../../lib/dictation-preferences";
 
@@ -156,6 +157,16 @@ describe("side composer dictation", () => {
 			useUiStore.setState({ developerMode: previous.developerMode, dictation: previous.dictation });
 		}
 	});
+});
+
+it("names the side chat's box in the app's language", async () => {
+	const { field } = renderSideComposer();
+	try {
+		await act(async () => { await appI18n.changeLanguage("de"); });
+		expect(field).toHaveAccessibleName("Frage im Side-Chat");
+	} finally {
+		await act(async () => { await appI18n.changeLanguage("en"); });
+	}
 });
 
 describe("side composer slash menu", () => {

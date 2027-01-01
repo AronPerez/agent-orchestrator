@@ -256,6 +256,23 @@ describe("send key preference", () => {
 		act(() => useUiStore.getState().setChatSendKeyMode("enter"));
 		expect(screen.getByRole("tooltip")).toHaveTextContent(`Enter to ${action}; Shift+Enter for newline`);
 	});
+
+	it.each([
+		{ action: "send", hint: "Enter zum Senden; Shift+Enter für eine neue Zeile", props: {} },
+		{ action: "queue", hint: "Enter zum Einreihen; Shift+Enter für eine neue Zeile", props: { willQueue: true } },
+		{ action: "queue or steer", hint: /^Enter zum Einreihen; (⌘|Ctrl\+)Enter zum Steuern; Shift\+Enter für eine neue Zeile/, props: { willQueue: true, canSteer: true, onSteer: vi.fn() } },
+	])("names the box and the $action hint in the app's language", async ({ hint, props }) => {
+		await act(() => appI18n.changeLanguage("de"));
+		try {
+			render(<ChatComposer onSend={vi.fn()} {...props} />);
+			const field = screen.getByRole("combobox", { name: "Nachricht an den Agenten" });
+			await typeInComposer(field, "hallo");
+			await userEvent.hover(field.closest("form")!.querySelector('[data-telemetry-id="composer.send"]')!);
+			expect(await screen.findByRole("tooltip")).toHaveTextContent(hint);
+		} finally {
+			await act(() => appI18n.changeLanguage("en"));
+		}
+	});
 });
 
 /* ---- the keyboard contract the composer already had ---------------------- */
