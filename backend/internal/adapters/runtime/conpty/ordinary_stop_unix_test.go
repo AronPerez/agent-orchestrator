@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty/ptyregistry"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -72,6 +73,14 @@ func (l *stopLab) signal(t *testing.T, pid int, sig syscall.Signal) {
 	if sig == syscall.SIGKILL {
 		waitUntil(t, "a process to end", func() bool { return !pidAlive(pid) })
 	}
+}
+
+// endAgent ends the leader of the agent's group and returns once its host has
+// collected it: until then its number still shows whose the rest of the group is.
+func (l *stopLab) endAgent(t *testing.T) {
+	t.Helper()
+	l.signal(t, l.agent, syscall.SIGKILL)
+	waitUntil(t, "the host to collect its agent", func() bool { return errors.Is(syscall.Kill(l.agent, 0), syscall.ESRCH) })
 }
 
 func waitUntil(t *testing.T, what string, done func() bool) {

@@ -5,6 +5,7 @@ package conpty
 
 import (
 	"context"
+	"log/slog"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -321,7 +322,8 @@ func (r *Runtime) LaunchCandidates(cfg ports.RuntimeConfig) ([]ports.RuntimeHand
 // The session remains registered until its PID is confirmed gone so callers
 // never receive a false-success teardown while a provider may still be alive.
 // Unknown/already-gone sessions remain idempotent. A pty-host that ends by
-// itself ends its agent; one that has to be killed leaves that here.
+// itself ends its agent; one that has to be killed leaves that here, as far as the
+// agent can be told apart for certain.
 func (r *Runtime) Destroy(ctx context.Context, handle ports.RuntimeHandle) error {
 	return r.destroy(ctx, handle, false)
 }
@@ -366,8 +368,7 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 	}
 
 	var forceErr error
-	killed := !exited
-	if killed {
+	if !exited {
 		if agentRuns {
 			sess.orphaned.Store(true)
 		}
@@ -385,15 +386,17 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 	if !exited {
 		return errors.Join(gracefulErr, forceErr, errors.Errorf("conpty: pty-host pid %d is still alive after teardown", sess.pid))
 	}
-	endAgent := sess.orphaned.Load() || lostAgent && (gone || killed)
-	if lostAgent && !endAgent {
-		// Something else may have ended the host since.
-		ended, err := sess.agent.Ended()
-		endAgent = err != nil || !ended
-	}
-	if endAgent {
+	// A cancelled move answers for all that is left of its agent's group, whoever
+	// ended the host or the group's leader.
+	if lostAgent || sess.orphaned.Load() {
 		if err := sess.agent.EndGroup(ctx, agentGrace); err != nil {
-			return errors.Errorf("conpty: end agent process %d of %q, which outlived its pty-host: %w: %w", sess.agent.PID, handle.ID, err, ports.ErrRuntimeProbeInconclusive)
+			err = errors.Errorf("conpty: end agent process %d of %q, which outlived its pty-host: %w: %w", sess.agent.PID, handle.ID, err, ports.ErrRuntimeProbeInconclusive)
+			if lostAgent {
+				return err
+			}
+			// Only a cancelled move has to answer for its agent. Any other stop ends
+			// the session, as it does where no agent was recorded.
+			slog.WarnContext(ctx, "conpty: a stopped session may have left its agent running", "error", err)
 		}
 	}
 

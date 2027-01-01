@@ -13,8 +13,8 @@ import (
 // supervisedSignals are what an agent's supervisor outlives: Ctrl-C.
 var supervisedSignals = []os.Signal{os.Interrupt}
 
-// passHangup is never called: a console sends no hangup.
-func passHangup(*os.Process) {}
+// outlive is never called: a console sends neither hangup nor terminate.
+func outlive(os.Signal, *os.Process, io.Reader) {}
 
 func terminalGone(io.Reader) bool { return false }
 

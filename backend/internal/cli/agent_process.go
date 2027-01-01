@@ -91,39 +91,44 @@ func (c *commandContext) runSupervisedProcess(ctx context.Context, sessionID, re
 	child.Stdout = c.deps.Out
 	child.Stderr = c.deps.Err
 
+	// The child shares the terminal foreground process group and therefore
+	// receives Ctrl-C directly. Consume the supervisor's copy so it remains
+	// alive long enough to reap the child and publish the exit observation.
+	// A stop hangs up on both and then tells both to end, and a terminal that goes
+	// away hangs up on its session leader alone, which is this supervisor. Outlive
+	// those too: our end would hang up on the child again, and a child that goes on
+	// keeps its group's leader, by which a stop can tell the group is ours.
+	signals := make(chan os.Signal, len(supervisedSignals))
+	for _, s := range supervisedSignals {
+		if !signal.Ignored(s) { // The child ignores it too, unless we catch it.
+			signal.Notify(signals, s)
+		}
+	}
 	if err := child.Start(); err != nil {
+		signal.Stop(signals)
 		_, _ = fmt.Fprintf(c.deps.Err, "ao: start managed agent: %v\n", err)
 		c.reportSupervisedExit(sessionID, reviewID, launchID, true)
 		return
 	}
 
-	// The child shares the terminal foreground process group and therefore
-	// receives Ctrl-C directly. Consume the supervisor's copy so it remains
-	// alive long enough to reap the child and publish the exit observation.
-	// A terminal that goes away hangs up on its session leader alone, which is
-	// this supervisor. The child would hear of it only from our death, so pass
-	// it on and stay: a child that ignores it keeps its group's leader, by which
-	// a stop can tell the group is ours.
-	signals := make(chan os.Signal, len(supervisedSignals))
-	signal.Notify(signals, supervisedSignals...)
-	hungUp := make(chan bool)
+	told := make(chan bool)
 	go func() {
 		heard := false
 		for s := range signals {
 			if s != os.Interrupt {
 				heard = true
-				passHangup(child.Process)
+				outlive(s, child.Process, c.deps.In)
 			}
 		}
-		hungUp <- heard
+		told <- heard
 	}()
 	failed := crashed(child.Wait())
 	signal.Stop(signals)
 	close(signals)
 
-	// An agent whose terminal was taken away did not end on its own, so there is
-	// nothing to report. It can end with its input before we hear of the hangup.
-	if <-hungUp || terminalGone(c.deps.In) {
+	// An agent that was told to end or lost its terminal did not end on its own, so
+	// there is nothing to report. It can end with its input before we hear of it.
+	if <-told || terminalGone(c.deps.In) {
 		return
 	}
 	c.reportSupervisedExit(sessionID, reviewID, launchID, failed)

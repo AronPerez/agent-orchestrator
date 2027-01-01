@@ -3,13 +3,16 @@
 package conpty
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -256,38 +259,103 @@ func TestLostHostIsAbsentForEverybodyElse(t *testing.T) {
 	requireNoEntries(t)
 }
 
-// An agent that ran when the stop began is the stop's to answer for, once it has
-// killed the host: until the group is proven gone.
-func TestStopThatKilledTheHostAnswersForItsAgent(t *testing.T) {
-	l := newStopLab(t)
-	l.rt.killHost = func(string) error {
-		// A host that hangs just after it ended the group's leader.
-		l.signal(t, l.host, syscall.SIGSTOP)
-		l.signal(t, l.agent, syscall.SIGKILL)
-		return nil
+// A stop that killed the host cannot end a group without its leader. Only a
+// cancelled move is refused for that: any other stop says so in the log and ends
+// the session, unless its request was cancelled.
+func TestStopThatCannotTellTheAgentOfAHostItKilled(t *testing.T) {
+	type stop = func(context.Context, ports.RuntimeHandle) error
+	for name, tc := range map[string]struct {
+		stop    func(*Runtime) stop
+		cancels bool
+		want    error
+		logged  int
+	}{
+		"ordinary stop":     {func(r *Runtime) stop { return r.Destroy }, false, nil, 1},
+		"cancelled request": {func(r *Runtime) stop { return r.Destroy }, true, context.Canceled, -1},
+		"cancelled move":    {func(r *Runtime) stop { return r.DestroyWithLostAgent }, false, ports.ErrRuntimeProbeInconclusive, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+			l := newStopLab(t)
+			l.rt.killHost = func(string) error {
+				// A host that hangs just after it ended the group's leader.
+				l.endAgent(t)
+				l.signal(t, l.host, syscall.SIGSTOP)
+				return nil
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancels {
+				go func() {
+					for deadline := time.Now().Add(10 * time.Second); pidAlive(l.host) && time.Now().Before(deadline); {
+						time.Sleep(time.Millisecond)
+					}
+					cancel()
+				}()
+			}
+			err := tc.stop(l.rt)(ctx, l.handle)
+			if !errors.Is(err, tc.want) || pidAlive(l.host) || !pidAlive(l.helper) {
+				t.Fatalf("stop = %v, host running %t, helper running %t, want %v and no signal to the helper", err, pidAlive(l.host), pidAlive(l.helper), tc.want)
+			}
+			if got := logs.String(); tc.logged >= 0 && (strings.Count(got, "\n") != tc.logged || tc.logged == 1 && !strings.Contains(got, strconv.Itoa(l.helper))) {
+				t.Fatalf("log = %q, want %d lines that name process %d", got, tc.logged, l.helper)
+			}
+			if tc.want != nil {
+				if entries, err := ptyregistry.List(context.Background()); err != nil || len(entries) != 1 {
+					t.Fatalf("registry = %+v, %v, want the entry kept", entries, err)
+				}
+				if err := l.rt.Destroy(context.Background(), l.handle); err != nil {
+					t.Fatalf("the next ordinary stop = %v", err)
+				}
+			}
+			requireNoEntries(t)
+		})
 	}
-	ctx := context.Background()
-	for range 2 {
-		if err := l.rt.Destroy(ctx, l.handle); !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || pidAlive(l.host) || !pidAlive(l.helper) {
-			t.Fatalf("Destroy = %v, host running %t, helper running %t, want a refusal that signals nothing", err, pidAlive(l.host), pidAlive(l.helper))
-		}
-	}
-	l.signal(t, l.helper, syscall.SIGKILL)
-	if err := l.rt.Destroy(ctx, l.handle); err != nil {
-		t.Fatalf("Destroy after the helper ended = %v", err)
-	}
-	requireNoEntries(t)
 }
 
 // A cancelled move answers for what its agent left too, whenever that ended.
 func TestCancelOfAHungHostWhoseAgentEndedBefore(t *testing.T) {
 	l := newStopLab(t)
+	l.endAgent(t)
 	l.signal(t, l.host, syscall.SIGSTOP)
-	l.signal(t, l.agent, syscall.SIGKILL)
 	for range 2 {
 		if err := l.rt.DestroyWithLostAgent(context.Background(), l.handle); !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || pidAlive(l.host) || !pidAlive(l.helper) {
 			t.Fatalf("DestroyWithLostAgent = %v, host running %t, helper running %t, want a refusal that signals nothing", err, pidAlive(l.host), pidAlive(l.helper))
 		}
+	}
+}
+
+// An ended leader that nobody has collected yet keeps its number, which shows that
+// the rest of its group is the agent's. This test is the parent of both processes
+// and collects neither before the stop has returned.
+func TestStopEndsTheGroupOfALeaderNobodyCollected(t *testing.T) {
+	for name, lostAgent := range map[string]bool{"ordinary stop": false, "cancelled move": true} {
+		t.Run(name, func(t *testing.T) {
+			file := filepath.Join(t.TempDir(), "helper")
+			host, agent := startGroup(t, "exec sleep 60"), startGroup(t, `sleep 60 & echo $! > "`+file+`"; exec sleep 60`)
+			helper := 0
+			waitUntil(t, "the helper", func() bool {
+				data, _ := os.ReadFile(file)
+				helper, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+				return helper != 0
+			})
+			recordedHost, recorded := agentgroup.Of(host.Process.Pid), agentgroup.Of(agent.Process.Pid)
+			rt := registerLost(t, ptyregistry.Entry{PtyHostPID: recordedHost.PID, HostStart: recordedHost.Start, AgentPID: recorded.PID, AgentStart: recorded.Start})
+			rt.destroyWait = 100 * time.Millisecond
+			rt.killHost = func(string) error {
+				// A host that hangs just after it ended the group's leader.
+				err := syscall.Kill(recorded.PID, syscall.SIGKILL)
+				waitUntil(t, "the leader to end", func() bool { return !pidAlive(recorded.PID) })
+				return err
+			}
+			if err := rt.destroy(context.Background(), lostHandle, lostAgent); err != nil || pidAlive(recordedHost.PID) || pidAlive(helper) {
+				t.Fatalf("destroy = %v, host running %t, helper running %t, want all of them ended", err, pidAlive(recordedHost.PID), pidAlive(helper))
+			}
+			requireNoEntries(t)
+		})
 	}
 }
 
@@ -320,6 +388,56 @@ func TestHostThatDiesDuringTheStop(t *testing.T) {
 			requireNoEntries(t)
 		})
 	}
+}
+
+// The host's own stop can end the group's leader before the host is lost. Nobody
+// can tell then whose the rest is.
+func TestCancelWhoseHostDiesAfterTheLeaderOfAGroupThatStillRuns(t *testing.T) {
+	for name, endedBefore := range map[string]bool{"leader ends during the cancel": false, "leader had ended before": true} {
+		t.Run(name, func(t *testing.T) {
+			l := newStopLab(t)
+			l.rt.destroyWait = 5 * time.Second
+			if endedBefore {
+				l.endAgent(t)
+			}
+			l.rt.killHost = func(string) error {
+				if !endedBefore {
+					l.endAgent(t)
+				}
+				return syscall.Kill(l.host, syscall.SIGKILL)
+			}
+			err := l.rt.DestroyWithLostAgent(context.Background(), l.handle)
+			if !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || !pidAlive(l.helper) {
+				t.Fatalf("DestroyWithLostAgent = %v, helper running %t, want a refusal that signals nothing", err, pidAlive(l.helper))
+			}
+		})
+	}
+}
+
+// Once its own child has ended, the macOS host ends nobody. The Linux host goes by
+// the session, and ends what is left of it.
+func TestCancelOfAHealthyHostWhoseAgentEndedBefore(t *testing.T) {
+	l := newStopLab(t)
+	l.rt.destroyWait = 5 * time.Second
+	ctx := context.Background()
+	l.signal(t, l.agent, syscall.SIGKILL)
+	waitUntil(t, "the host to notice", func() bool {
+		alive, err := l.rt.IsChildAlive(ctx, l.handle)
+		return err == nil && !alive
+	})
+	err := l.rt.DestroyWithLostAgent(ctx, l.handle)
+	if runtime.GOOS == "darwin" {
+		entries, listErr := ptyregistry.List(ctx)
+		if !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || !pidAlive(l.helper) || listErr != nil || len(entries) != 1 {
+			t.Fatalf("DestroyWithLostAgent = %v, helper running %t, registry = %+v, %v, want a refusal that keeps the entry", err, pidAlive(l.helper), entries, listErr)
+		}
+		l.signal(t, l.helper, syscall.SIGKILL)
+		err = l.rt.DestroyWithLostAgent(ctx, l.handle)
+	}
+	if err != nil || pidAlive(l.host) || pidAlive(l.helper) {
+		t.Fatalf("DestroyWithLostAgent = %v, host running %t, helper running %t", err, pidAlive(l.host), pidAlive(l.helper))
+	}
+	requireNoEntries(t)
 }
 
 // What an agent leaves running is not the agent: its host answers for the stop.

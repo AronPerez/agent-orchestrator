@@ -7,27 +7,47 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// supervisedSignals are what an agent's supervisor outlives: Ctrl-C and hangup.
-var supervisedSignals = []os.Signal{os.Interrupt, syscall.SIGHUP}
+// supervisedSignals are what an agent's supervisor outlives: Ctrl-C, hangup and terminate.
+var supervisedSignals = []os.Signal{os.Interrupt, syscall.SIGHUP, syscall.SIGTERM}
 
-// passHangup tells child that its terminal is gone. A child in a process group of
-// its own hears of it only if it had the terminal, which the kernel alone knows
-// and acts on when we end: then the hangup ends us, as it would uncaught.
-func passHangup(child *os.Process) {
+// supervisorGrace is how long a supervisor told to end waits for its agent, which
+// is longer than a stop takes to kill both.
+const supervisorGrace = 5 * time.Second
+
+// outlive keeps a supervisor told to end until its agent has ended. Its own end
+// would hang up on the agent once more, in the middle of what that does on the
+// first hangup. A stop tells both, a terminal that went away only the supervisor.
+func outlive(sig os.Signal, child *os.Process, terminal io.Reader) {
 	group, err := syscall.Getpgid(child.Pid)
-	if err != nil {
-		return // It has just ended.
-	}
-	if group == syscall.Getpgrp() {
+	switch {
+	case err != nil: // It has just ended.
+	case group != syscall.Getpgrp():
+		// It hears of it only if it had the terminal, which the kernel alone
+		// knows and acts on when we end.
+		endBy(sig)
+	case sig == syscall.SIGHUP && terminalGone(terminal):
+		// A stopped child hears of it only once it goes on, as the system has it.
 		_ = child.Signal(syscall.SIGHUP)
-		return
+		_ = child.Signal(syscall.SIGCONT)
+	default:
+		time.AfterFunc(supervisorGrace, func() {
+			// Once its terminal is gone, only its group's leader tells whose it is.
+			if !terminalGone(terminal) {
+				endBy(sig)
+			}
+		})
 	}
-	signal.Reset(syscall.SIGHUP)
-	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+}
+
+// endBy ends this process by sig, as if it were not caught.
+func endBy(sig os.Signal) {
+	signal.Reset(sig)
+	_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
 }
 
 // terminalGone reports whether in is a terminal whose other end has closed.

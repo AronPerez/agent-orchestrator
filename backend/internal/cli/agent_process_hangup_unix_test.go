@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,76 +20,11 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"golang.org/x/sys/unix"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
-)
-
-const (
-	savingAgentEnv  = "AO_TEST_SAVING_AGENT"
-	leavingAgentEnv = "AO_TEST_LEAVING_AGENT"
-)
-
-// Started by a terminal session, this binary is the real terminal host or the
-// real supervisor, or an agent that needs time to save when it is told to end, or
-// one that leaves its supervisor's process group.
-func init() {
-	if len(os.Args) < 2 {
-		return
-	}
-	switch os.Args[1] {
-	case "pty-host", "agent-process":
-		if err := Execute(); err != nil {
-			PrintError(os.Stderr, err)
-			os.Exit(ExitCode(err))
-		}
-		os.Exit(0)
-	case savingAgentEnv:
-		told := make(chan os.Signal, 8)
-		signal.Notify(told, syscall.SIGHUP, syscall.SIGTERM)
-		agentStarted()
-		<-told
-		time.Sleep(100 * time.Millisecond)
-		_ = os.WriteFile(os.Getenv("F")+".saved", nil, 0o600)
-		os.Exit(0)
-	case leavingAgentEnv:
-		var err error
-		if os.Args[2] == "session" {
-			_, err = syscall.Setsid()
-		} else {
-			err = syscall.Setpgid(0, 0)
-		}
-		if err == nil && os.Args[2] == "foreground" {
-			signal.Ignore(syscall.SIGTTOU)
-			err = unix.IoctlSetPointerInt(0, unix.TIOCSPGRP, os.Getpid())
-			signal.Reset(syscall.SIGTTOU)
-		}
-		if err != nil {
-			os.Exit(1)
-		}
-		agentStarted()
-		time.Sleep(time.Minute)
-		os.Exit(0)
-	}
-}
-
-func agentStarted() {
-	f := os.Getenv("F")
-	_ = os.WriteFile(f+".tmp", []byte(strconv.Itoa(os.Getpid())), 0o600)
-	_ = os.Rename(f+".tmp", f)
-}
-
-const (
-	agentRuns       = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; exec sleep 60`
-	stubbornAgent   = `trap "" HUP TERM; ` + agentRuns
-	terminatedAgent = `trap "" HUP; ` + agentRuns
-	readingAgent    = `trap "" HUP; echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; cat > /dev/null; exit 3`
-	crashingAgent   = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; n=0; while [ ! -e "$F.crash" ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done; exit 3`
-	// Its command stays in its process group and is never told by the agent.
-	agentWithCommand = `sleep 60 & echo $! > "$F.command"; echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; wait`
 )
 
 type supervisedAgent struct {
@@ -167,21 +101,6 @@ func (s supervisedAgent) killHost(t *testing.T) {
 	waitFor(t, "the host to go", func() bool { return !processalive.Alive(s.host) })
 }
 
-func readPID(path string) int {
-	data, _ := os.ReadFile(path)
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
-	return pid
-}
-
-func waitFor(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
-}
-
 // The agent does not read its terminal, so only a hangup tells it.
 func TestAgentAndItsCommandEndWithAKilledHost(t *testing.T) {
 	for name, script := range map[string]string{"agent alone": agentRuns, "its command still runs": agentWithCommand} {
@@ -195,6 +114,16 @@ func TestAgentAndItsCommandEndWithAKilledHost(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoppedAgentEndsWithAKilledHost(t *testing.T) {
+	s := startSupervisedAgent(t, "/bin/sh", "-c", agentRuns)
+	if err := syscall.Kill(s.agent, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	s.killHost(t)
+	waitFor(t, "the agent to end", func() bool { return !processalive.Alive(s.agent) })
+	waitFor(t, "its supervisor to end", func() bool { return !processalive.Alive(s.supervisor) })
 }
 
 func TestCancelledMoveEndsAnAgentThatOutlivedItsHost(t *testing.T) {
@@ -263,6 +192,87 @@ func TestStopEndsTheAgentOfAHostItHadToKill(t *testing.T) {
 			}
 			s.requireEnded(t, s.rt.Destroy(context.Background(), s.handle))
 		})
+	}
+}
+
+// A host tells its agent to end and waits for it. It can be lost in that moment.
+func TestStopEndsTheAgentOfAHostLostDuringItsOwnStop(t *testing.T) {
+	ctx := context.Background()
+	cancel := func(s supervisedAgent) error { return s.rt.DestroyWithLostAgent(ctx, s.handle) }
+	stop := func(s supervisedAgent) error { return s.rt.Destroy(ctx, s.handle) }
+	for name, tc := range map[string]struct {
+		lose syscall.Signal
+		stop func(supervisedAgent) error
+	}{
+		"cancelled move, host killed": {syscall.SIGKILL, cancel},
+		"cancelled move, host hangs":  {syscall.SIGSTOP, cancel},
+		"ordinary stop, host hangs":   {syscall.SIGSTOP, stop},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSupervisedAgent(t, "/bin/sh", "-c", busyAgent)
+			go func() {
+				for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+					if _, err := os.Stat(s.file + ".told"); err == nil {
+						_ = syscall.Kill(s.host, tc.lose)
+						return
+					}
+				}
+			}()
+			s.requireEnded(t, tc.stop(s))
+		})
+	}
+}
+
+// Its agent may still be saving, but one that goes on does not keep it for ever.
+func TestSupervisorToldToEndWaitsForItsAgent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		agent []string
+		waits bool
+	}{
+		"agent goes on":                       {[]string{"/bin/sh", "-c", stubbornAgent}, true},
+		"agent ends":                          {[]string{"/bin/sh", "-c", crashingAgent}, false},
+		"agent in a process group of its own": {[]string{os.Args[0], leavingAgentEnv, "group"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := startSupervisedAgent(t, tc.agent...)
+			told := time.Now()
+			if err := syscall.Kill(s.supervisor, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.file+".crash", nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the supervisor to end", func() bool { return !processalive.Alive(s.supervisor) })
+			if waited := time.Since(told); waited >= supervisorGrace != tc.waits || s.reports.Load() != 0 {
+				t.Fatalf("the supervisor ended after %v with %d reports, want none, and a wait of %v: %t", waited, s.reports.Load(), supervisorGrace, tc.waits)
+			}
+		})
+	}
+}
+
+// Without its terminal, only the leader of its group tells whose agent it is.
+func TestSupervisorToldToEndStaysOnceItsTerminalIsGone(t *testing.T) {
+	s := startSupervisedAgent(t, "/bin/sh", "-c", stubbornAgent)
+	if err := syscall.Kill(s.supervisor, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	s.killHost(t)
+	time.Sleep(supervisorGrace + time.Second)
+	if !processalive.Alive(s.supervisor) {
+		t.Fatal("the supervisor ended before its agent")
+	}
+	s.requireEnded(t, s.rt.DestroyWithLostAgent(context.Background(), s.handle))
+}
+
+// A signal that is ignored when the supervisor starts is ignored by its agent too.
+func TestAgentStillIgnoresWhatItsSupervisorIgnored(t *testing.T) {
+	dir := t.TempDir()
+	survived := filepath.Join(dir, "survived")
+	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP INT; exec "$0" agent-process supervise --session ao-7 --launch launch-3 -- /bin/sh -c 'kill -HUP $$; kill -INT $$; : > "$0"' "$1"`, os.Args[0], survived)
+	cmd.Env = append(os.Environ(), "AO_RUN_FILE="+filepath.Join(dir, "running.json"), "AO_DATA_DIR="+dir)
+	out, err := cmd.CombinedOutput()
+	if _, missing := os.Stat(survived); err != nil || missing != nil {
+		t.Fatalf("the agent was ended by a signal it was to ignore: %v\n%s", err, out)
 	}
 }
 
