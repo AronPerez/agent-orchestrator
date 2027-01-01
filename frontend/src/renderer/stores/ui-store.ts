@@ -1489,15 +1489,17 @@ export const useUiStore = create<UiState>((set, get) => ({
 			const waiting = current.agentViewsWaiting;
 			if (!waiting?.views.includes(view)) return state;
 			const views = waiting.views.filter((other) => other !== view);
-			const inFront = current.view === view || (view === "browser" && isBrowserInspectorView(current.view));
+			// The panel swaps "browser" for the browser tab it finds, also while closed.
+			const isHeld = (tab: InspectorView) => tab === view || (view === "browser" && isBrowserInspectorView(tab));
+			const wasOpen = waiting.before.openTabs?.some(isHeld);
 			return {
 				inspectorSessions: {
 					...state.inspectorSessions,
 					[sessionId]: {
 						...current,
 						...unseenAfter(current, view),
-						view: inFront ? (views.at(-1) ?? waiting.before.view) : current.view,
-						openTabs: current.openTabs?.filter((tab) => tab !== view || waiting.before.openTabs?.includes(tab)),
+						view: isHeld(current.view) ? (views.at(-1) ?? waiting.before.view) : current.view,
+						openTabs: wasOpen ? current.openTabs : current.openTabs?.filter((tab) => !isHeld(tab)),
 						agentViewsWaiting: views.length > 0 ? { ...waiting, views, docked: waiting.docked.filter((other) => other !== view), files: view === "artifacts" ? [] : waiting.files } : undefined,
 					},
 				},

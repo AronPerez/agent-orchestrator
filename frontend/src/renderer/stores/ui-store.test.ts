@@ -443,6 +443,23 @@ describe("inspector tabs", () => {
 		expect(held()?.agentViewsWaiting).toBeUndefined();
 	});
 
+	it("takes the preview's tab back under the browser tab it got meanwhile, unless one was open before", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const store = useUiStore.getState();
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		store.holdAgentView("sess-held", "browser");
+		store.setInspectorView("sess-held", "browser:t1");
+		store.releaseAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "summary", openTabs: ["summary"] });
+
+		store.setInspectorView("sess-held", "browser");
+		store.setInspectorView("sess-held", "summary");
+		store.holdAgentView("sess-held", "browser");
+		store.setInspectorView("sess-held", "browser:t1");
+		store.releaseAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "summary", openTabs: ["summary", "browser:t1"] });
+	});
+
 	it("counts a background task opened first as opening the panel", () => {
 		useUiStore.setState({ inspectorSessions: {} });
 		useUiStore.getState().holdAgentView("sess-held", "browser");
