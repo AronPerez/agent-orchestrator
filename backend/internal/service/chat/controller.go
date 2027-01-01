@@ -476,6 +476,7 @@ type Controller struct {
 	// Set before the controller starts.
 	onConnectionLost func()
 	explicitClose    bool
+	closing          bool
 	terminating      bool
 	quitStop         bool
 	failedWorkOnStop bool
@@ -3293,6 +3294,7 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		c.deferredDrainForSwitch = true
 	}
 	handoff := c.handoff
+	closing := c.closing
 	c.queuedSwitchAsked = false
 	c.mu.Unlock()
 
@@ -3310,6 +3312,10 @@ func (c *Controller) drainLockedWithOptions(ctx context.Context, allowDispatch b
 		c.notePersonStop(stoppedBy(stops), stop.cutoff)
 		c.removeQueueStop(stop)
 		allowDispatch = true
+	}
+	// A closing agent cannot receive or release waiting work.
+	if closing {
+		return nil
 	}
 	c.releaseToStopFollowers(ctx)
 	// Before the endpoint refresh too, which would stop the agent mid-turn.
@@ -4731,6 +4737,7 @@ func (c *Controller) closeDrained(ctx, drain context.Context) error {
 func (c *Controller) closeWith(ctx context.Context, closeConversation func() error) error {
 	c.mu.Lock()
 	c.explicitClose = true
+	c.closing = true
 	c.mu.Unlock()
 	c.once.Do(func() {
 		if c.bgCancel != nil {
@@ -4760,6 +4767,7 @@ func (c *Controller) closeWith(ctx context.Context, closeConversation func() err
 func (c *Controller) Terminate(ctx context.Context) error {
 	c.mu.Lock()
 	c.explicitClose = true
+	c.closing = true
 	c.terminating = true
 	if c.forkCancel != nil {
 		c.forkCancel()
@@ -4780,9 +4788,30 @@ func (c *Controller) Terminate(ctx context.Context) error {
 		return c.closeErr
 	case <-ctx.Done():
 		if c.closeErr != nil {
+			c.resumeAfterFailedClose()
 			return errors.Join(c.closeErr, ctx.Err())
 		}
 		return ctx.Err()
+	}
+}
+
+// A timeout alone does not prove the agent stopped or refused to stop.
+func (c *Controller) resumeAfterFailedClose() {
+	select {
+	case <-c.stopped:
+		return
+	default:
+	}
+	c.mu.Lock()
+	if c.keepWaiting || c.quitStop {
+		c.mu.Unlock()
+		return
+	}
+	c.closing = false
+	resume := c.handoff == controllerHandoffNone
+	c.mu.Unlock()
+	if resume {
+		go func() { _ = c.drain(context.Background()) }()
 	}
 }
 
@@ -5844,11 +5873,12 @@ func (c *Controller) afterProject(ctx context.Context, event ports.ChatEvent, pr
 		// queued are waiting only for this turn to end.
 		c.mu.Lock()
 		stoppedByDaemon := c.daemonStoppedTurn != "" && c.daemonStoppedTurn == event.ProviderTurnID
+		closing := c.closing
 		c.mu.Unlock()
 		releaseQueue := settledTurnState(event) == domain.TurnStateCompleted ||
 			(stoppedByDaemon && settledTurnState(event) == domain.TurnStateInterrupted) ||
 			errors.Is(event.Err, ports.ErrChatPromptStalled)
-		if !releaseQueue && !reauthRequired && c.userWaits(ctx) {
+		if !closing && !releaseQueue && !reauthRequired && c.userWaits(ctx) {
 			_, background := c.backgroundTurn(ctx, event.ProviderTurnID)
 			if background || stoppedByDaemon {
 				releaseQueue = releaseHeldQueue(ctx, c.store, c.conversation.ID) == nil

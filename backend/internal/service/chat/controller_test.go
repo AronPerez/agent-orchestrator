@@ -8967,3 +8967,41 @@ func TestUnconfirmedAnswerKeepsReceiptOnRetry(t *testing.T) {
 		t.Fatalf("duplicate send reported as %v", outcome)
 	}
 }
+
+func TestExitKeepsTheStopOutcomeThatArrivesWhileClosing(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		deliver bool
+		want    domain.TurnState
+	}{
+		{"cancellation before stream closes", true, domain.TurnStateInterrupted},
+		{"stream closes without cancellation", false, domain.TurnStateFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			ctx := context.Background()
+			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "running", ClientMessageID: "running"}); err != nil {
+				t.Fatal(err)
+			}
+			h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
+			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+				return len(s.Turns) == 1 && s.Turns[0].State == domain.TurnStateRunning
+			})
+			if tc.deliver {
+				h.conv.onClose = func() {
+					h.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateInterrupted})
+				}
+			}
+			if err := h.svc.ExitChat(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != tc.want {
+				t.Fatalf("turns = %+v, want %s", snapshot.Turns, tc.want)
+			}
+		})
+	}
+}
