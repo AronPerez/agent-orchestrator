@@ -536,7 +536,8 @@ def own_ancestry():
     """Unique IDs of this command and every program above it, launchd included, whoever owns them."""
     unique_ids = set()
     pid = os.getpid()
-    while pid > 1:
+    # Read launchd too: a program that it adopted still names its first parent.
+    while pid:
         ids = ctypes.create_string_buffer(UNIQUE_INFO_SIZE)
         info = ctypes.create_string_buffer(SHORT_INFO_SIZE)
         for flavor, buf in ((PROC_PIDUNIQIDENTIFIERINFO, ids), (PROC_PIDT_SHORTBSDINFO, info)):
