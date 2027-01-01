@@ -109,7 +109,7 @@ test("leaving while a send waits for its project hands the text back, with nothi
 });
 
 test("ordinary Chat retry details must be saved before the first launch @T0", async ({ page, baseURL }, info) => {
-	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! } });
+	const fixture = await openNewTask(page, { ordinaryReadiness: { baseURL: baseURL! }, swarm: true });
 	fixture.releasePermissions();
 	await fixture.task.fill("Add a size filter");
 	await expect(fixture.sendButton).toBeEnabled();
@@ -124,8 +124,19 @@ test("ordinary Chat retry details must be saved before the first launch @T0", as
 		};
 	});
 	await fixture.sendButton.click();
-	await expect(page.getByText("This exact draft and its recovery ID couldn’t be saved locally. Nothing was sent. Restore local storage and try again.", { exact: true })).toBeVisible();
+	const warning = page.getByText("This exact draft and its recovery ID couldn’t be saved locally. Nothing was sent. Restore local storage and try again.", { exact: true });
+	await expect(warning).toBeVisible();
 	await expect(fixture.task).toHaveAttribute("contenteditable", "true");
+	await expect(fixture.task).toContainText("Add a size filter");
+	await expect(page.getByText("retained.txt", { exact: true }).first()).toBeVisible();
+	expect(fixture.requests).toHaveLength(0);
+	await page.getByRole("button", { name: "Add", exact: true }).click();
+	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
+	const swarmOff = page.getByRole("button", { name: "Swarm mode is on. Turn it off" });
+	await expect(swarmOff).toBeVisible();
+	await expect(warning).toBeVisible();
+	await swarmOff.click();
+	await expect(warning).toBeVisible();
 	await expect(fixture.task).toContainText("Add a size filter");
 	await expect(page.getByText("retained.txt", { exact: true }).first()).toBeVisible();
 	expect(fixture.requests).toHaveLength(0);
@@ -1188,16 +1199,20 @@ test("a manager's approval fallback waits for Swarm to turn off @T0", async ({ p
 	await page.goto("/#/new?project=storefront&manager=release");
 	const chip = page.getByRole("button", { name: "Manager: release. Clear manager" });
 	const fallback = page.getByRole("button", { name: "Start without approvals" });
+	const reason = page.getByText(refusal.message, { exact: true });
 	await expect(chip).toBeVisible();
 	await task.fill("Add a size filter");
 	await sendButton.click();
 	await expect(fallback).toBeEnabled();
+	await expect(reason).toBeVisible();
 	await page.getByRole("button", { name: "Add", exact: true }).click();
 	await page.getByRole("menuitem", { name: /Start swarm/ }).click();
 	await expect(chip).toBeHidden();
 	await expect(fallback).toBeHidden();
+	await expect(reason).toBeHidden();
 	await page.getByRole("button", { name: "Swarm mode is on. Turn it off" }).click();
 	await expect(chip).toBeVisible();
+	await expect(reason).toBeVisible();
 	await fallback.click();
 	await expect(page).toHaveURL(new RegExp(`sessions/${workerId}`));
 	expect(requests).toHaveLength(2);
