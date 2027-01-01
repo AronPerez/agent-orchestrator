@@ -3895,6 +3895,41 @@ describe("browser:clear", () => {
 		return { ...host, viewId, shown, tabs, changes };
 	};
 
+	it.each(["preview popup", "popup closed by hand", "own page popup"])("marks only a preview-owned popup closed by clear (%s)", async (scenario) => {
+		const { invoke, viewId, shown, tabs, changes, views, shellFocus } = await openPreview();
+		await shown;
+		let opener = views[0];
+		if (scenario === "own page popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/" });
+			opener = views[1];
+		}
+		opener.webContents.openWindow("https://example.com/popup");
+		await vi.waitFor(async () => expect((await tabs()).tabs.length).toBe(scenario === "own page popup" ? 3 : 2));
+		const popupId = scenario === "own page popup" ? "t3" : "t2";
+		const popup = views[scenario === "own page popup" ? 2 : 1];
+		if (scenario === "preview popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+			await invoke("browser:selectTab", { viewId, tabId: popupId });
+			views[2].webContents.focus.mockClear();
+		}
+		await invoke("browser:clear", viewId);
+		shellFocus.mockClear();
+		if (scenario === "popup closed by hand") {
+			await invoke("browser:closeTab", { viewId, tabId: popupId });
+		} else {
+			const destroyed = popup.listeners.get("destroyed")!;
+			(popup as unknown as { webContents?: unknown }).webContents = undefined;
+			destroyed();
+		}
+		const change = changes().findLast((item) => item?.kind === "closed" && item.tabId === popupId);
+		if (scenario === "preview popup") expect(change).toMatchObject({ withPreview: true });
+		else expect(change).not.toHaveProperty("withPreview");
+		if (scenario === "preview popup") {
+			expect(shellFocus).not.toHaveBeenCalled();
+			expect(views[2].webContents.focus).not.toHaveBeenCalled();
+		}
+	});
+
 	it("takes the preview's own tab along and leaves the keyboard in the chat", async () => {
 		const { invoke, viewId, shown, tabs, changes, sent, shellFocus, views } = await openPreview();
 		await shown;

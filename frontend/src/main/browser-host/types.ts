@@ -84,6 +84,7 @@ export type BrowserTabsState = {
     kind: "opened" | "popup" | "selected" | "closed" | "preview-cleared";
     tabId: string;
     tab?: BrowserTabState;
+    withPreview?: boolean;
   };
 };
 
@@ -521,6 +522,8 @@ export type BrowserEntry = {
   // Opened via window.open / target=_blank popup flow (may legitimately
   // redirect through about:blank or blob: URLs).
   isPopup?: boolean;
+  openerTabId?: string;
+  closingWithPreview?: boolean;
   // True when opened by the agent (openTab with forAgent=true or a popup from
   // an agent-owned opener). User-opened tabs leave this falsy and are treated
   // as "borrowed" by the REPL so closeTab detaches instead of closing them.

@@ -910,7 +910,7 @@ export function createBrowserViewHost(
       documentGeneration: 0,
       navigationGeneration: 0,
       blockedNavigationGeneration: 0,
-      ...(nativePopup ? { isPopup: true } : {}),
+      ...(nativePopup ? { isPopup: true, openerTabId: nativePopup.openerTabId } : {}),
     };
     session.tabs.set(tabId, entry);
     tabsByWebContentsId.set(view.webContents.id, entry);
@@ -2505,6 +2505,7 @@ export function createBrowserViewHost(
         "TAB_NOT_FOUND",
         `Browser tab ${tabId} does not exist`,
       );
+    const withPreview = Boolean(closedContents && tab.closingWithPreview);
     // An agent tab is the agent's page, not the person's to reopen: Recently
     // Closed only takes the person's own tabs.
     const closedTab = tab.agentTab !== undefined
@@ -2571,12 +2572,12 @@ export function createBrowserViewHost(
       destroyDevTools(session);
       session.visible = false;
       session.bounds = OFFSCREEN_BOUNDS;
-      if (!clearedPreview) shellContents(options).focus();
+      if (!clearedPreview && !withPreview) shellContents(options).focus();
       forgetNativeFocus(session.viewId);
       forgetBrowserShortcutTarget(session.viewId);
       shellContents(options).send("browser:navState", emptyNavState(session.viewId));
     }
-    if (replacement && focus) {
+    if (replacement && focus && !withPreview) {
       lastUsedViewId = session.viewId;
       lastFocusedViewId = session.viewId;
       if (isBlankBrowserEntry(replacement)) {
@@ -2592,7 +2593,7 @@ export function createBrowserViewHost(
     }
     const state = listTabs(session, clearedPreview && closedTab
       ? { kind: "preview-cleared", tabId, tab: { ...closedTab, active: wasActive } }
-      : { kind: "closed", tabId, ...(closedTab ? { tab: closedTab } : {}) });
+      : { kind: "closed", tabId, ...(closedTab ? { tab: closedTab } : {}), ...(withPreview ? { withPreview: true } : {}) });
     shellContents(options).send("browser:tabsState", state);
     return state;
   }
@@ -3525,6 +3526,12 @@ export function createBrowserViewHost(
           forgetBrowserShortcutTarget(viewId);
         }
         if (preview.own) {
+          const closing = new Set([entry.tabId]);
+          for (const child of session.tabs.values()) {
+            if (!child.openerTabId || !closing.has(child.openerTabId)) continue;
+            child.closingWithPreview = true;
+            closing.add(child.tabId);
+          }
           // The keyboard stays in the chat, and returns to it from a page that goes.
           if (entry.view.webContents.isFocused?.()) shellContents(options).focus();
           if (session.nativeActiveTabId === entry.tabId) session.nativeActiveTabId = undefined;

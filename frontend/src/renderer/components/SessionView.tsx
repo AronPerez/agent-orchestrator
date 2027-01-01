@@ -4577,7 +4577,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	}
 
 	const view = (
-		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="session-detail">
+		<div className="relative flex h-full min-h-0 flex-col bg-background text-foreground" data-testid="session-detail" data-session-id={uiSessionId}>
 			{/* Opening a cloud session reads the mentions it raised for this person, while its conversation is in front (no file or other tab over it). */}
 			{session?.cloud && !hostId ? (
 				<CloudSessionNotificationReader

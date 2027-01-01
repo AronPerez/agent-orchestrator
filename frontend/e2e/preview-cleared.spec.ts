@@ -227,9 +227,11 @@ test("@P1 a cleared preview that filled the window leaves no empty Browser over 
 	await page.getByRole("button", { name: "Maximize" }).click();
 	const fullWindow = page.getByTestId("browser-popout-topbar");
 	await expect(fullWindow).toBeVisible();
+	await page.getByTestId("browser-toolbar").getByRole("button", { name: "Return to panel" }).focus();
 
 	await setPreview(page, "");
 
 	await expect(fullWindow).toHaveCount(0);
 	await expect(page.getByText(replies[first]!)).toBeInViewport();
+	await expect(tabRow(page).getByRole("tab", { name: "Summary" })).toBeFocused();
 });
