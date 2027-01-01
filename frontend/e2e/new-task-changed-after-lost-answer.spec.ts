@@ -10,10 +10,10 @@ const askForApproval = async (page: Page) => {
 	await page.getByRole("menuitemradio", { name: /^Ask for approval/ }).click();
 };
 
-/** New task on a service that loses the answer to every start, and says what became of it when asked. */
-async function losingEveryAnswer(page: Page) {
+/** New task on a service that loses the answer to every start, and says what became of it when asked. With `refusal`, it refuses the first one instead. */
+async function losingEveryAnswer(page: Page, refusal?: { code: string; message: string }) {
 	const service: { says: "starting" | "started" | "none" | "unreachable" } = { says: "starting" };
-	const fixture = await openNewTask(page);
+	const fixture = await openNewTask(page, { refusal });
 	const sent: Record<string, unknown>[] = [];
 	await page.route("http://127.0.0.1:8080/api/v1/session-requests?**", (route) => {
 		if (service.says === "unreachable") return route.abort("connectionrefused");
@@ -23,6 +23,7 @@ async function losingEveryAnswer(page: Page) {
 	await page.route(/\/api\/v1\/(orchestrators\/delegate|sessions)$/, (route) => {
 		if (route.request().method() !== "POST") return route.fallback();
 		sent.push(route.request().postDataJSON() as Record<string, unknown>);
+		if (refusal && sent.length === 1) return route.fallback();
 		return route.abort("connectionreset");
 	});
 	return {
@@ -38,9 +39,9 @@ async function losingEveryAnswer(page: Page) {
 	};
 }
 
-/** The first try may still be starting, so its text is back in the box. */
-async function firstTry(page: Page, goal = true) {
-	const fixture = await losingEveryAnswer(page);
+/** The first try may still be starting, or was refused, so its text is back in the box. */
+async function firstTry(page: Page, goal = true, refusal?: { code: string; message: string }) {
+	const fixture = await losingEveryAnswer(page, refusal);
 	await fixture.task.click();
 	await page.keyboard.type("Add a size filter");
 	if (goal) {
@@ -114,6 +115,24 @@ test("a changed text stays when the first try had started @T0", async ({ page })
 	await fixture.send("started");
 	await expect(started(page)).toContainText("Already started");
 	await expect(fixture.task).toHaveText("Add a size filter and sort");
+});
+
+for (const changed of [false, true]) test(`a task sent as Terminal and then as Chat ${changed ? "stays when its goal was changed" : "leaves the box when nothing was"} @T0`, async ({ page }) => {
+	const fixture = await firstTry(page, true, { code: "CHAT_DRIVER_UNAVAILABLE", message: "Chat is unavailable" });
+	await page.getByRole("button", { name: "Create as Terminal UI", exact: true }).click();
+	await expect.poll(() => fixture.sent.length).toBe(2);
+	// It may still be starting. Its text is back before the box is free, so wait for the goal field.
+	await expect(fixture.goal).toBeEnabled({ timeout: 15_000 });
+	await expect(fixture.task).toHaveText("Add a size filter");
+	if (changed) await fixture.goal.fill("Ship the size filter and its tests");
+	await fixture.send("started");
+	const [, terminal, chat] = fixture.sent;
+	expect(chat).toMatchObject({ brief: "Add a size filter", goal: changed ? "Ship the size filter and its tests" : "Ship the size filter" });
+	expect(chat).not.toHaveProperty("mode");
+	// The same request id too.
+	expect(terminal).toEqual({ ...chat, mode: "tui", goal: "Ship the size filter" });
+	await (changed ? kept : emptied)(page, fixture);
+	if (changed) await expect(fixture.goal).toHaveValue("Ship the size filter and its tests");
 });
 
 test("a goal changed after a reload stays, also when the page is reloaded while it waits @T0", async ({ page }) => {

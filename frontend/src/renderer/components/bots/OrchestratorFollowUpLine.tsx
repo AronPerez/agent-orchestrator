@@ -11,7 +11,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Popover, PopoverAnchor, PopoverArrow, PopoverContent } from "../ui/popover";
 
-const WATCH_EVENT_KEYS: Record<string, MessageKey> = {
+export const WATCH_EVENT_KEYS: Record<string, MessageKey> = {
 	ci_finished: "followUps.pr.ciFinished",
 	closed: "followUps.pr.closed",
 	new_commits: "followUps.pr.newCommits",
@@ -86,7 +86,7 @@ export function TurnFollowUpsProvider({ ops, workerName, onManage, children }: {
 	onManage?: () => void;
 	children: ReactNode;
 }) {
-	const value = useMemo(() => (ops?.data ? { followUps: ops.data, ops, workerName, onManage } : null), [ops, workerName, onManage]);
+	const value = useMemo(() => (ops?.data ? { followUps: ops.data.filter((f) => !f.own), ops, workerName, onManage } : null), [ops, workerName, onManage]);
 	return <TurnFollowUps.Provider value={value}>{children}</TurnFollowUps.Provider>;
 }
 

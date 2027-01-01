@@ -301,6 +301,7 @@ type sessionLifecycle interface {
 	RefreshStaleChats(ctx context.Context, minIdle time.Duration) error
 	RefreshStaleTerminals(ctx context.Context, minIdle time.Duration) error
 	BusyHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionWait, error)
+	StoppedAgentMayRun(rec domain.SessionRecord) bool
 	StopHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionID, error)
 	ResumeHarnessSessions(ctx context.Context, ids []domain.SessionID) error
 	// SessionRuntimeEnv feeds the activity observer's native-identity
@@ -320,6 +321,7 @@ type sessionLifecycle interface {
 	SetComputerUseSessionTarget(target func(ctx context.Context, sessionID string) (hostID, label string, ok bool))
 	SetDevicesOffered(offered func() bool)
 	SetCommitAttributionEnabled(enabled func(context.Context) bool)
+	SetMoreArtifactsEnabled(enabled func(context.Context) bool)
 	SetSkillSharingEnabled(enabled func(context.Context) bool)
 	SetBrowserScripts(enabled func(context.Context) bool, available func() bool)
 	SetBackgroundCIEnabled(enabled func(context.Context) bool)
@@ -1026,7 +1028,7 @@ func (c chatLauncher) RestoreReviewChat(ctx context.Context, cfg reviewcore.Revi
 	owner := domain.ReviewConversationOwner(cfg.ReviewID)
 	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{Owner: owner, SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID, Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: cfg.Model, Effort: cfg.Effort, Permissions: ports.PermissionModeAuto, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID, ReconnectOnly: cfg.ReconnectOnly})
 	if err != nil {
-		return "", err
+		return "", persistenthost.LabelRestartRequired(err)
 	}
 	return started.ProviderConversationID, nil
 }

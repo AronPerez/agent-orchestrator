@@ -190,7 +190,11 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 	if !ok {
 		return domain.SessionTransfer{}, errors.Errorf("%w: workspace adapter cannot transfer", ErrTransferUnsupported)
 	}
-	branch, err := git.CheckTransfer(ctx, workspaceInfo(rec))
+	ws, err := m.workspaceFor(ctx, rec)
+	if err != nil {
+		return domain.SessionTransfer{}, errors.Errorf("transfer %s: %w", id, err)
+	}
+	branch, err := git.CheckTransfer(ctx, ws)
 	if err != nil {
 		return domain.SessionTransfer{}, errors.Errorf("transfer %s: %w", id, err)
 	}
@@ -233,13 +237,60 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			err = errors.Errorf("%w: %v", ErrTransferPending, err)
 		}
 	}()
-	hold, err := m.holdChatForMove(ctx, rec, transferID, stopTurn)
+	err = func() error {
+		exitedChat := stopTurn && rec.Activity.State == domain.ActivityExited && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
+		endedAgent := false
+		if exitedChat {
+			if err := m.beginAgentOperation(ctx, id, agentOperationExit); err != nil {
+				if errors.Is(err, errAgentOperationInProgress) {
+					err = ErrAgentExitInProgress
+				}
+				return errors.Errorf("transfer %s: stop agent: %w", id, err)
+			}
+			defer m.endAgentOperation(id, agentOperationExit)
+			if active, err := m.hasActiveInterfaceTransition(ctx, id); err != nil {
+				return err
+			} else if active {
+				return ErrInterfaceTransitionInProgress
+			}
+			if rec, err = m.getRecord(ctx, id); err != nil {
+				return err
+			}
+			if m.StoppedAgentMayRun(rec) {
+				stopErr := m.stopAgentController(ctx, rec)
+				if m.agentMayStillRun(rec) {
+					return errors.Errorf("transfer %s: stop agent: %w: %w", id, ErrRestartRequired, errors.Join(errStoppedAgentMayRun, stopErr))
+				}
+				endedAgent = true
+			}
+		}
+		hold, err := m.holdChatForMove(ctx, rec, transferID, stopTurn)
+		if err != nil {
+			if endedAgent {
+				m.logger.Warn("transfer: hold failed after agent stopped", "sessionID", id, "error", err)
+			}
+			return err
+		}
+		reopen = hold
+		if exitedChat && rec.Activity.State == domain.ActivityExited && !m.StoppedAgentMayRun(rec) {
+			m.settleLostAgent(ctx, id)
+		}
+		if endedAgent {
+			if err := errors.Join(m.dropAccountMoveResume(ctx, id), m.cancelRestart(id)); err != nil {
+				return errors.Errorf("transfer %s: cancel restart: %w", id, err)
+			}
+		}
+		stop := m.exitAgent
+		if exitedChat {
+			stop = m.exitAgentUnderOperation
+		}
+		if _, err := stop(ctx, id, stopTurn, true); err != nil && !errors.Is(err, ErrAgentExited) {
+			return errors.Errorf("transfer %s: stop agent: %w", id, err)
+		}
+		return nil
+	}()
 	if err != nil {
 		return domain.SessionTransfer{}, err
-	}
-	reopen = hold
-	if _, err := m.exitAgent(ctx, id, stopTurn, true); err != nil && !errors.Is(err, ErrAgentExited) {
-		return domain.SessionTransfer{}, errors.Errorf("transfer %s: stop agent: %w", id, err)
 	}
 	stopped = true
 	queue, err := m.readMovedQueue(id)
@@ -265,7 +316,10 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			head, err = git.RevParse(ctx, project.Path, "refs/heads/"+rec.Metadata.Branch)
 			return err
 		}
-		ws := workspaceInfo(rec)
+		ws, err := m.workspaceFor(ctx, rec)
+		if err != nil {
+			return errors.Errorf("transfer %s: %w", id, err)
+		}
 		if branch, err = git.CheckTransfer(ctx, ws); err != nil {
 			return errors.Errorf("transfer %s: %w", id, err)
 		}
@@ -734,7 +788,10 @@ func (m *Manager) archiveMovedWorktree(ctx context.Context, rec domain.SessionRe
 	if release != nil {
 		defer release()
 	}
-	ws := workspaceInfo(rec)
+	ws, err := m.workspaceFor(ctx, rec)
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(ws.Path); err == nil {
 		if _, err := m.workspace.StashUncommitted(ctx, ws); err != nil {
 			return err
@@ -1077,7 +1134,11 @@ func (m *Manager) receivedSession(ctx context.Context, t domain.SessionTransfer)
 // holds and records the commit it left at.
 func (m *Manager) releaseTransferBranch(ctx context.Context, rec domain.SessionRecord, departure string) error {
 	if git, ok := m.workspace.(ports.WorkspaceTransfer); ok {
-		return git.ReleaseTransferBranch(ctx, workspaceInfo(rec), departure)
+		ws, err := m.workspaceFor(ctx, rec)
+		if err != nil {
+			return err
+		}
+		return git.ReleaseTransferBranch(ctx, ws, departure)
 	}
 	return nil
 }

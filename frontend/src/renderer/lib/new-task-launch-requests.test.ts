@@ -86,6 +86,7 @@ describe("what a task was first sent with", () => {
 		["its text, which the draft compares", { brief: "Add a filter, edited" }],
 		["what belongs to one try", { clientRequestId: "other", taskPreparation: "prepared-2", attachments: [{ data: "eA==", mimeType: "text/plain" }] }],
 		["empty values", { model: "", accountId: undefined, fastMode: false, folder: "" }],
+		["Chat or Terminal", { mode: "tui" }],
 	])("takes a try that differs in %s for a repeat", (_what, change) => {
 		prepare("cid-1");
 		send("cid-1");

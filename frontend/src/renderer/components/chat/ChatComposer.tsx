@@ -458,9 +458,6 @@ type HeldSubmit = {
 	unsentId?: string;
 };
 
-/** The idle composer teaches its two shortcuts: `/` opens skills, `@` adds context. */
-export const DEFAULT_CHAT_PLACEHOLDER = "Ask anything, / for skills, @ for context";
-
 /** How long a discarded unsent message can be brought back. */
 const UNSENT_UNDO_MS = 5000;
 
@@ -1412,7 +1409,7 @@ export const ChatComposer = memo(function ChatComposer({
 		const onFlush = () => flushPendingDraftPersist();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			flushPendingDraftPersist();
-			const windowRisks = flushAndGetWindowChatDraftRisks();
+			const windowRisks = flushAndGetWindowChatDraftRisks({ unload: true });
 			if (windowRisks.length === 0) return;
 			aoBridge.app?.setChatDraftRisk?.(windowRisks, chatDraftDialogCopy(windowRisks));
 			event.preventDefault();
@@ -1774,6 +1771,7 @@ export const ChatComposer = memo(function ChatComposer({
 					pullRequests: t("mention.section.pullRequests"),
 					artifacts: t("artifacts.title"),
 					people: t("composerMenu.people"),
+					orchestrators: t("mention.section.orchestrators"),
 					sessionCount: (count) => t("composerMenu.sessionCount", { count }),
 					artifactCount: (count) => t("composerMenu.artifactCount", { count }),
 				},
@@ -2115,9 +2113,9 @@ export const ChatComposer = memo(function ChatComposer({
 	const runningPlaceholder = queuePlaceholder ?? (
 		canSteerDraft
 			? defaultSteers
-				? (enterSends ? `Steer the agent, or ${modEnterHint} to queue` : "Next message you send will steer the agent")
-				: (enterSends ? `Queue a follow-up, or ${modEnterHint} to steer` : "Next message you send will be queued")
-			: "Next message you send will be queued"
+				? t(enterSends ? "chat.placeholder.steerOrQueue" : "chat.placeholder.nextSteers", { keys: modEnterHint })
+				: t(enterSends ? "chat.placeholder.queueOrSteer" : "sideChat.nextMessageQueued", { keys: modEnterHint })
+			: t("sideChat.nextMessageQueued")
 	);
 	const persistedText = persistedDraft?.composer.text;
 	const draftSeedId = draftSeed?.id ?? (draftScopeKey ? `session:${draftScopeKey}` : undefined);
@@ -5012,11 +5010,11 @@ export const ChatComposer = memo(function ChatComposer({
 					oneLine={swarmOn}
 					placeholder={
 						disabledPlaceholder ?? (disabled
-							? "The controller is not connected"
+							? t("sideChat.theControllerIsNotConnected")
 							: swarmOn ? t("swarm.placeholder")
 							: nextMessageQueues && !(quietWork && !queuePlaceholder) && !(sendsDirectly && canSteerDraft)
 								? runningPlaceholder
-								: emptyPlaceholder ?? DEFAULT_CHAT_PLACEHOLDER)
+								: emptyPlaceholder ?? t("chat.placeholder.idle"))
 					}
 					menuOpen={menuOpen}
 					menuId={menuId}
@@ -5217,7 +5215,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</div>
 					</SwarmModeContext.Provider>
 
-					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
+					<div role="group" aria-label="Send message controls" className="ml-auto flex h-7 shrink-0 items-center gap-2">
 						{/* Where the approval picker stands when Swarm is off. */}
 						{swarmOn ? (
 							<ModePill

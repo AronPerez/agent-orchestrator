@@ -364,15 +364,17 @@ describe("SettingsDialog", () => {
 		expect(screen.queryByText("Conflict")).not.toBeInTheDocument();
 	});
 
-	it("in Orchestrator V2 titles every project's settings as an orchestrator's and adds a Pull requests page", async () => {
+	it("in Orchestrator V2 titles every project's settings as an orchestrator's and adds a Pull requests page in place of Instructions", async () => {
 		const projectGet = getMock.getMockImplementation()!;
 		getMock.mockImplementation(async (path: string, init?: unknown) => path === "/api/v1/settings" ? { data: { orchestratorMode: "v2" } } : projectGet(path, init));
 		localWorkspacesState.ids = ["proj-1"];
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-		useUiStore.getState().openProjectSettings("proj-1");
+		useUiStore.getState().openProjectSettings("proj-1", { section: "instructions" });
 		const { unmount } = render(settingsTree({}, client));
 		const nav = await screen.findByRole("navigation", { name: "Settings sections" });
 		expect(await within(nav).findByRole("button", { name: "Pull requests" })).toBeInTheDocument();
+		expect(within(nav).queryByRole("button", { name: "Instructions" })).toBeNull();
+		expect(within(nav).getByRole("button", { name: "General" })).toHaveAttribute("aria-current", "page");
 		expect(screen.getByText("Orchestrator settings")).toBeInTheDocument();
 		expect(screen.queryByText("Project settings")).toBeNull();
 		unmount();
@@ -406,13 +408,16 @@ describe("SettingsDialog", () => {
 		expect(await screen.findByText("Orchestrator settings")).toBeInTheDocument();
 		const nav = screen.getByRole("navigation", { name: "Settings sections" });
 		expect(within(nav).getByRole("button", { name: "Pull requests" })).toBeInTheDocument();
+		expect(within(nav).queryByRole("button", { name: "Instructions" })).toBeNull();
 	});
 
-	it("keeps Project settings and no Pull requests page in Orchestrator V1", async () => {
+	it("keeps Project settings, Instructions and no Pull requests page in Orchestrator V1", async () => {
 		useUiStore.getState().openProjectSettings("proj-1");
 		renderSettingsDialog();
 		const nav = await screen.findByRole("navigation", { name: "Settings sections" });
 		expect(within(nav).queryByRole("button", { name: "Pull requests" })).toBeNull();
+		await userEvent.click(within(nav).getByRole("button", { name: "Instructions" }));
+		expect(screen.getByTestId("project-instructions-settings")).toHaveTextContent("proj-1");
 		expect(screen.getByText("Project settings")).toBeInTheDocument();
 	});
 
@@ -843,8 +848,18 @@ describe("SettingsDialog", () => {
 		renderSettingsDialog();
 
 		expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
-		await userEvent.keyboard("{Escape}");
-		await vi.waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+		const leaked = vi.fn();
+		const onWindowEscape = (event: KeyboardEvent) => {
+			if (event.key === "Escape" && !event.defaultPrevented) leaked();
+		};
+		window.addEventListener("keydown", onWindowEscape);
+		try {
+			await userEvent.keyboard("{Escape}");
+			await vi.waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+			expect(leaked).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener("keydown", onWindowEscape);
+		}
 
 		useUiStore.getState().openGlobalSettings("general");
 		await screen.findByRole("button", { name: "Back" });

@@ -34,6 +34,8 @@ func (p *promptSpawner) ResumeAutomationAgent(context.Context, domain.SessionID,
 	return nil
 }
 
+func (*promptSpawner) StoppedAgentMayRun(domain.SessionRecord) bool { return false }
+
 func (p *promptSpawner) SendAutomationPrompt(context.Context, domain.SessionID, string, string, string, string) error {
 	return nil
 }

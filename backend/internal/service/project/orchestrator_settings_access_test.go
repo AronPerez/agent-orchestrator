@@ -93,7 +93,11 @@ func newSettingsFixture(t *testing.T) *settingsFixture {
 func (f *settingsFixture) reset() {
 	f.t.Helper()
 	ctx := context.Background()
-	if _, err := f.store.SetProjectIdentity(ctx, "web", baseIdentity(), nil); err != nil {
+	identity := baseIdentity()
+	if _, err := f.store.SetProjectIdentity(ctx, "web", domain.OrchestratorIdentityEdit{
+		Name: &identity.Name, Color: &identity.Color, Objective: &identity.Objective, ObjectiveRules: &identity.ObjectiveRules,
+		PRWatch: &identity.PRWatch, SetUp: &identity.SetUp,
+	}); err != nil {
 		f.t.Fatal(err)
 	}
 	if _, err := f.store.ReplaceProjectConfig(ctx, "web", baseSettings()); err != nil {
@@ -163,7 +167,7 @@ func (f *settingsFixture) setRoutinePaused(paused bool) settingsWrite {
 // changes are writes that each change one protected setting.
 func (f *settingsFixture) changes() map[string]settingsWrite {
 	text := func(s string) *string { return &s }
-	yes, five := true, 5
+	yes := true
 	out := map[string]settingsWrite{
 		"instructions: worker rules":       f.setInstructions(project.SetInstructionsInput{AgentRules: text("new")}),
 		"instructions: orchestrator rules": f.setInstructions(project.SetInstructionsInput{OrchestratorRules: text("new")}),
@@ -173,7 +177,6 @@ func (f *settingsFixture) changes() map[string]settingsWrite {
 		"identity: objective":              f.setIdentity(project.SetIdentityInput{Objective: text("Ship weekly")}),
 		"identity: objective rules":        f.setIdentity(project.SetIdentityInput{ObjectiveRules: text("Check twice")}),
 		"identity: PR watch":               f.setIdentity(project.SetIdentityInput{PRWatch: &yes}),
-		"identity: PR watch limit":         f.setIdentity(project.SetIdentityInput{PRWatchLimit: &five}),
 		"identity: set up":                 f.setIdentity(project.SetIdentityInput{SetUp: &yes}),
 		"identity: morning brief":          f.setIdentity(project.SetIdentityInput{MorningBrief: &yes}),
 		"routine pause":                    f.setRoutinePaused(true),

@@ -890,6 +890,13 @@ func (s SessionProvisionState) IsProvisioning() bool {
 // IsStandalone reports whether the session has no registered project owner.
 func (s SessionRecord) IsStandalone() bool { return s.ProjectID == "" }
 
+// HoldsBranch reports whether Metadata.Branch is the session's own checkout. A
+// chat start without a worktree only records the branch it was asked for.
+func (s SessionRecord) HoldsBranch() bool {
+	return s.Metadata.Branch != "" &&
+		(s.Metadata.WorkspacePath != "" || s.ProvisionState.WithDefault() == SessionProvisionReady)
+}
+
 // BorrowsWorkspace reports a subagent that works in its parent's folder. Its
 // own WorkspacePath stays empty, so no cleanup can reach that folder.
 func (s SessionRecord) BorrowsWorkspace() bool {
@@ -997,6 +1004,9 @@ type Session struct {
 	// name outranks it. It never replaces the session's id or stored name.
 	TerminalTitle string                `json:"terminalTitle,omitempty"`
 	ArtifactFiles []SessionArtifactFile `json:"-"`
+	// ArtifactFilesUnreadable is set when this read could not list the artifact
+	// directory: ArtifactFiles is then empty without saying there are no files.
+	ArtifactFilesUnreadable bool `json:"-"`
 	// RuntimeUnreachable is the last runtime reachability observation.
 	RuntimeUnreachable bool         `json:"runtimeUnreachable,omitempty"`
 	ActiveAgentSwitch  *AgentSwitch `json:"-"`

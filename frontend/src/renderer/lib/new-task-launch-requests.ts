@@ -37,7 +37,8 @@ export function readSentRequests(hostKey: string, owner: DraftOwner): SentReques
 export function keepSentRequests(hostKey: string, owner: DraftOwner, id?: string, body?: object): void {
 	const sent = readSentRequests(hostKey, owner);
 	if (id) {
-		const apart = ["clientRequestId", "taskPreparation", "attachments", "brief", "prompt", "displayName"];
+		// A try that differs only in Chat or Terminal is a repeat here, while the service counts the mode and refuses it.
+		const apart = ["clientRequestId", "taskPreparation", "attachments", "brief", "prompt", "displayName", "mode"];
 		// The service reads an empty value as none, except for effort.
 		const request = JSON.stringify(body, (key, value: unknown) => apart.includes(key) || value === false || value === "" && key !== "effort" ? undefined : value);
 		const first = sent[id] ?? { request };

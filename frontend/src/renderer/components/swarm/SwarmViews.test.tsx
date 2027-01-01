@@ -5,13 +5,12 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { peekSessionSearchReveal, resetSessionSearchReveals } from "../../lib/session-search-reveal";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
-import { SessionSwarmPopOut } from "../SessionSwarmPopOut";
 import { TooltipProvider } from "../ui/tooltip";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
 import type { Swarm } from "./swarm-record";
 
 const { fake, local, navigateMock } = vi.hoisted(() => ({
-	fake: {} as { get: (path: string, query: { cursor?: string }) => unknown },
+	fake: {} as { get: (path: string, query: { cursor?: string }, signal?: AbortSignal) => unknown },
 	local: { current: [] as unknown[] },
 	navigateMock: vi.fn(),
 }));
@@ -25,18 +24,19 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { query?: { cursor?: string } } }) =>
-			path === FEED_PATH ? fake.get(path, options.params.query!) : { data: { activities: [], turns: [] } },
+		GET: async (path: string, options: { params: { query?: { cursor?: string } }; signal?: AbortSignal }) =>
+			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : { data: { activities: [], turns: [] } },
 		POST: async () => ({ data: {} }),
 	}),
 }));
 
-import { resetSwarmViews } from "./swarm-feed";
-import { SwarmFullView, SwarmPanel } from "./SwarmPanel";
+import { patchSwarmView, resetSwarmViews, swarmViewKey } from "./swarm-feed";
+import { SwarmPanel } from "./SwarmPanel";
 import { REPLAY_STEP_MS } from "./SwarmReplay";
+import { FEED_ANSWER_MS } from "./useSwarmFeed";
 
 const service = createFeedService();
-fake.get = (_path, query) => service.get(query);
+fake.get = (_path, query, signal) => service.get(query, signal);
 
 const session = (id: string, overrides: Partial<WorkspaceSession> = {}) =>
 	({ id, workspaceId: "storefront", title: id, provider: "codex", status: "working", activity: { state: "active", lastActivityAt: "2026-06-10T09:00:00Z" }, ...overrides }) as WorkspaceSession;
@@ -55,7 +55,7 @@ function draw(children: ReactNode) {
 	return { ...view, client, redraw: (node: ReactNode) => view.rerender(tree(node)) };
 }
 const panel = (swarm: Swarm = feedSwarm(), props: Partial<Parameters<typeof SwarmPanel>[0]> = {}) =>
-	draw(<SwarmPanel swarm={swarm} onToggleMaximized={vi.fn()} {...props} />);
+	draw(<SwarmPanel swarm={swarm} {...props} />);
 
 const openTab = async (name: "Workers" | "Updates" | "Replay") => userEvent.click(await screen.findByRole("tab", { name }));
 const list = () => screen.getByRole("list", { name: "Swarm updates" });
@@ -138,7 +138,7 @@ describe("Swarm updates", () => {
 		expect(peekSessionSearchReveal("w3")).toEqual({ messageId: "", text: "" });
 	});
 
-	it("says earlier reports may be missing in both tabs, and opens nothing of a deleted session", async () => {
+	it("says what may be missing in both tabs, and opens nothing of a deleted session", async () => {
 		load("w1");
 		service.gaps = { deletedSessions: ["w2"], reportsMayBeMissing: false };
 		service.write(feedEntry(1, { chat: { sessionId: "w2", sequence: 1 } }), feedEntry(2));
@@ -149,7 +149,9 @@ describe("Swarm updates", () => {
 		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
 
 		await openTab("Replay");
-		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
+		// Nothing brings them back, so there is no Retry.
+		expect(await screen.findByText("Some updates are missing.")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 		// The deleted worker has no box.
 		expect(screen.queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
 	});
@@ -308,12 +310,168 @@ describe("Swarm replay", () => {
 		expect(screen.getByText(`1 / 3 · Message · ${clock(1)}`)).toBeInTheDocument();
 		// A redraw part way through does not start the step over.
 		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS - 100));
-		redraw(<SwarmPanel swarm={feedSwarm()} onToggleMaximized={vi.fn()} />);
+		redraw(<SwarmPanel swarm={feedSwarm()} />);
 		act(() => void vi.advanceTimersByTime(100));
 		expect(screen.getByText(`2 / 3 · Message · ${clock(2)}`)).toBeInTheDocument();
 		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS));
 		expect(screen.getByText(`3 / 3 · Message · ${clock(3)}`)).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Play replay" })).toBeInTheDocument();
+	});
+
+	describe("while its history loads", () => {
+		const pass = async (ms = 0) => {
+			await act(() => vi.advanceTimersByTimeAsync(ms));
+			await act(() => vi.advanceTimersByTimeAsync(1));
+		};
+		/** Replay already open on a swarm, whose older pages answer only when told to. */
+		const openReplay = async (swarm?: Swarm) => {
+			vi.useFakeTimers();
+			patchSwarmView(swarmViewKey(undefined, "sw1"), { tab: "replay" });
+			const view = panel(swarm);
+			await pass();
+			return view;
+		};
+		const older = (cursor?: string) => cursor !== undefined;
+		const answer = async () => {
+			service.waiting.at(-1)!.answer();
+			await pass();
+		};
+		const at = (current: number, total: number, minute: number) => screen.getByText(`${current} / ${total} · Message · ${clock(minute)}`);
+		const retry = () => screen.getByRole("button", { name: "Retry" });
+
+		it("says so before the first page", async () => {
+			vi.useFakeTimers();
+			service.silent = () => true;
+			patchSwarmView(swarmViewKey(undefined, "sw1"), { tab: "replay" });
+			draw(<SwarmPanel swarm={feedSwarm()} />);
+			await pass();
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+		});
+
+		it("plays what it has from the first page on, and keeps the step picked as older pages arrive", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			expect(at(2, 2, 5)).toBeInTheDocument();
+			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			expect(at(1, 2, 4)).toBeInTheDocument();
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(screen.getByText("Loading earlier updates · 4 loaded")).toBeInTheDocument();
+			await answer();
+			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
+		});
+
+		it("plays on without a jump, or the step starting over, when an older page arrives", async () => {
+			service.pageSize = 3;
+			service.write(...[1, 2, 3, 4, 5].map((minute) => feedEntry(minute)));
+			service.silent = older;
+			await openReplay();
+			fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
+			expect(at(1, 3, 3)).toBeInTheDocument();
+			await pass(REPLAY_STEP_MS - 100);
+			await answer();
+			expect(at(3, 5, 3)).toBeInTheDocument();
+			await pass(100);
+			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Pause replay" })).toBeInTheDocument();
+		});
+
+		it("says when an older page gets no answer, keeps what it has, and still takes a late one", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			await pass(FEED_ANSWER_MS);
+			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
+			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			expect(at(1, 2, 4)).toBeInTheDocument();
+
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(screen.queryByText("Earlier updates stopped loading.")).not.toBeInTheDocument();
+		});
+
+		it("asks for a silent page again on Retry, after calling off the first", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			await pass(FEED_ANSWER_MS);
+			fireEvent.click(retry());
+			await pass();
+			expect(service.waiting.map(({ cursor, signal }) => [cursor, signal!.aborted])).toEqual([
+				["message:m4", true],
+				["message:m4", false],
+			]);
+			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
+			expect(at(1, 2, 4)).toBeInTheDocument();
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+		});
+
+		it("says the same of an older page that fails", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			service.failure = { status: 500, code: "INTERNAL" };
+			await answer();
+			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
+			expect(at(2, 2, 5)).toBeInTheDocument();
+
+			service.failure = undefined;
+			service.silent = undefined;
+			fireEvent.click(retry());
+			for (let page = 0; page < 3; page++) await pass();
+			expect(at(5, 5, 5)).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+		});
+
+		it("says when the first page fails, and stays on Replay through Retry", async () => {
+			service.failure = { status: 500, code: "INTERNAL" };
+			await openReplay();
+			expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load updatesCheck your connection and try again.");
+
+			service.failure = undefined;
+			service.silent = () => true;
+			service.write(feedEntry(1));
+			fireEvent.click(retry());
+			await pass();
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+			await answer();
+			expect(at(1, 1, 1)).toBeInTheDocument();
+		});
+
+		it("ends with the workers alone when a silent service turns out to have no feed", async () => {
+			service.silent = () => true;
+			await openReplay();
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+			await pass(FEED_ANSWER_MS);
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load updates");
+
+			service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
+			await answer();
+			expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			expect(screen.getByRole("list", { name: "Workers" })).toBeInTheDocument();
+		});
+
+		it("says when there is nothing to play, and what to expect only while more can come", async () => {
+			const view = await openReplay();
+			expect(screen.getByText("No updates yet")).toBeInTheDocument();
+			expect(screen.getByText("The first message will appear here when a worker checks in.")).toBeInTheDocument();
+
+			view.redraw(<SwarmPanel swarm={feedSwarm({ state: "stopped" })} />);
+			await pass();
+			expect(screen.getByText("No updates")).toBeInTheDocument();
+			expect(screen.queryByText(/The first message will appear here/)).not.toBeInTheDocument();
+		});
 	});
 
 	it("lights the step's two boxes and line, and only the sender's where nobody receives", async () => {
@@ -393,7 +551,7 @@ describe("Swarm replay", () => {
 	});
 });
 
-describe("Swarm window", () => {
+describe("Swarm panel", () => {
 	it("has no tabs and no Maximize on a service without the feed", async () => {
 		service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
 		const { client } = panel();
@@ -404,90 +562,101 @@ describe("Swarm window", () => {
 		expect(screen.getByRole("list", { name: "Workers" })).toBeInTheDocument();
 	});
 
-	it("offers Maximize beside the state, and not where the panel fills the window", async () => {
-		const onToggleMaximized = vi.fn();
-		const view = panel(feedSwarm(), { onToggleMaximized });
-		await userEvent.click(await screen.findByRole("button", { name: "Maximize" }));
-		expect(onToggleMaximized).toHaveBeenCalledWith(true);
-		view.unmount();
+	it.each([
+		["open", "In progress"],
+		["done", "Finished"],
+		["failed", "Failed"],
+		["stopped", "Stopped"],
+	] as const)("shows only the state over the tabs of a swarm that is %s: no goal, and nothing to press", async (state, words) => {
+		service.write(feedEntry(1));
+		panel(feedSwarm({ state }));
+		await screen.findByRole("tab", { name: "Updates" });
+		const header = screen.getByRole("status").closest("header")!;
+		expect(screen.getByRole("status")).toHaveTextContent(words);
+		expect(within(header).queryByRole("button")).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Maximize" })).not.toBeInTheDocument();
+		expect(screen.queryByText("Add a size filter to the wishlist.")).not.toBeInTheDocument();
+	});
 
-		const width = window.innerWidth;
-		window.innerWidth = 390;
-		try {
+	describe("while the first read is out", () => {
+		const serve = fake.get;
+		let answer: () => void;
+		beforeEach(() => {
+			const answered = new Promise<void>((resolve) => (answer = resolve));
+			fake.get = (path, query) => answered.then(() => serve(path, query));
+		});
+		afterEach(() => {
+			fake.get = serve;
+		});
+		const tabs = () => screen.queryAllByRole("tab").map((tab) => tab.textContent);
+		const workerRows = () => screen.getByRole("list", { name: "Workers" });
+
+		it("shows the tabs with Workers open, and keeps them once it is answered", async () => {
+			service.write(feedEntry(1));
+			const { client } = panel();
+			expect(tabs()).toEqual(["Workers", "Updates", "Replay"]);
+			expect(screen.getByRole("tab", { name: "Workers" })).toHaveAttribute("aria-selected", "true");
+			const rows = workerRows();
+
+			act(() => answer());
+			await waitFor(() => expect(client.isFetching()).toBe(0));
+			expect(tabs()).toEqual(["Workers", "Updates", "Replay"]);
+			expect(workerRows()).toBe(rows);
+		});
+
+		it.each(["Workers", "Updates", "Replay"] as const)("fills %s, opened before the answer", async (name) => {
+			service.write(feedEntry(1));
 			panel();
-			await screen.findByRole("tab", { name: "Updates" });
-			expect(screen.queryByRole("button", { name: "Maximize" })).not.toBeInTheDocument();
-		} finally {
-			window.innerWidth = width;
-		}
-	});
+			await openTab(name);
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 
-	it("holds only the goal and state while the window holds the views", async () => {
-		service.write(feedEntry(1));
-		panel(feedSwarm(), { maximized: true });
-		expect(screen.getByText("Add a size filter to the wishlist.")).toBeInTheDocument();
-		expect(screen.queryByRole("tab")).not.toBeInTheDocument();
-		expect(screen.queryByRole("list")).not.toBeInTheDocument();
-		expect(service.reads).toHaveLength(0);
-	});
+			act(() => answer());
+			if (name === "Workers") expect(workerRows()).toBeInTheDocument();
+			else expect(await screen.findByText("Line 1")).toBeInTheDocument();
+			expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+		});
 
-	const full = (onClose = vi.fn(), onViewResult = vi.fn()) => {
-		service.write(feedEntry(1));
-		draw(
-			<SessionSwarmPopOut onClose={onClose}>
-				<SwarmFullView swarm={feedSwarm()} onViewResult={onViewResult} onClose={onClose} />
-			</SessionSwarmPopOut>,
-		);
-		return { onClose };
-	};
+		it.each(["Workers", "Updates", "Replay"] as const)("stays on %s when it fails", async (name) => {
+			service.failure = { status: 500, code: "INTERNAL" };
+			const { client } = panel();
+			await openTab(name);
+
+			act(() => answer());
+			if (name === "Workers") {
+				await waitFor(() => expect(client.isFetching()).toBe(0));
+				expect(workerRows()).toBeInTheDocument();
+			} else expect(within(await screen.findByRole("alert")).getByRole("button", { name: "Retry" })).toBeInTheDocument();
+			expect(screen.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+		});
+
+		it.each(["Workers", "Updates", "Replay"] as const)("goes from %s to the workers alone on a service without the feed", async (name) => {
+			service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
+			panel();
+			await openTab(name);
+
+			act(() => answer());
+			await waitFor(() => expect(tabs()).toEqual([]));
+			expect(within(workerRows()).getAllByRole("listitem")).toHaveLength(2);
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		});
+	});
 
 	it("names the worker that made the swarm fail", async () => {
 		const failed = feedSwarm();
 		const [first] = failed.workers;
-		draw(<SwarmFullView swarm={{ ...failed, state: "failed", reason: `worker ${first!.sessionId} failed: The build failed. (auth_required)` }} onClose={vi.fn()} />);
+		panel({ ...failed, state: "failed", reason: `worker ${first!.sessionId} failed: The build failed. (auth_required)` });
 		expect(await screen.findByText(`${first!.name}: The build failed.`)).toBeInTheDocument();
 	});
 
-	it("shows the workers beside Updates and Replay, with no Workers tab", async () => {
-		const { onClose } = full();
-		expect(screen.getByRole("heading", { name: "Workers" })).toBeInTheDocument();
-		expect(screen.getByRole("list", { name: "Workers" })).toBeInTheDocument();
-		expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Updates", "Replay"]);
-		await userEvent.click(screen.getByRole("button", { name: "Return to panel" }));
-		expect(onClose).toHaveBeenCalled();
-		expect(screen.queryByRole("button", { name: "Back to chat" })).not.toBeInTheDocument();
-	});
-
-	it("returns to the panel before opening a chat", async () => {
-		const order: string[] = [];
-		navigateMock.mockImplementation(() => order.push("open"));
-		full(vi.fn(() => order.push("leave")));
-
-		await userEvent.click(await screen.findByRole("button", { name: /Line 1/ }));
-		await userEvent.click(screen.getByRole("button", { name: /Keyboard review/ }));
-		expect(order).toEqual(["leave", "open", "leave", "open"]);
-	});
-
-	it("returns on Escape, which first closes only an open list", async () => {
-		const { onClose } = full();
-		await userEvent.click(screen.getByRole("combobox", { name: "Filter updates by worker" }));
-		expect(screen.getByRole("listbox")).toBeInTheDocument();
-		await userEvent.keyboard("{Escape}");
-		expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
-		expect(onClose).not.toHaveBeenCalled();
-
-		await userEvent.keyboard("{Escape}");
-		expect(onClose).toHaveBeenCalled();
-	});
-
-	it("returns to the panel where the window turns too narrow for it", () => {
-		const width = window.innerWidth;
-		window.innerWidth = 390;
-		try {
-			const { onClose } = full();
-			expect(onClose).toHaveBeenCalled();
-		} finally {
-			window.innerWidth = width;
+	it("reads the feed once for all its tabs", async () => {
+		service.write(feedEntry(1));
+		const { client } = panel();
+		const readers = () => client.getQueryCache().findAll({ queryKey: ["swarm-feed"] }).map((query) => query.getObserversCount());
+		await screen.findByRole("tab", { name: "Updates" });
+		expect(service.reads).toHaveLength(1);
+		for (const name of ["Updates", "Replay", "Workers"] as const) {
+			await openTab(name);
+			expect(readers()).toEqual([1]);
 		}
 	});
 });

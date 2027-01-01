@@ -33,6 +33,9 @@ type SessionSpawner interface {
 	// The scheduler has no blocking Kill, so no close path can wait on cleanup.
 	RequestAutomationKill(context.Context, domain.SessionID, string) (sessionmanager.KillResult, error)
 	ResumeAutomationAgent(context.Context, domain.SessionID, string) error
+	// StoppedAgentMayRun reports a session that reads stopped while its agent
+	// may still run.
+	StoppedAgentMayRun(domain.SessionRecord) bool
 	SendAutomationPrompt(ctx context.Context, id domain.SessionID, message, clientMessageID, automationName, ownerID string) error
 }
 
@@ -189,6 +192,8 @@ func (s *Service) dispatch(ctx context.Context, store schedulerStore, run domain
 			_, releaseErr := store.ReleaseAutomationRun(context.WithoutCancel(ctx), run.ID, runError(err), now)
 			return errors.Join(err, releaseErr)
 		}
+	} else if held, err := s.heldByLastWorker(ctx, store, definition, run, now); held {
+		return err
 	}
 	session, _, _, spawnErr := s.spawner.Spawn(ctx, ports.SpawnConfig{
 		ProjectID: definition.ProjectID, Kind: definition.Kind, Harness: definition.Harness,

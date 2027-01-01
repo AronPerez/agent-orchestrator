@@ -72,6 +72,7 @@ import { runAppMenuAction } from "../hooks/useAppMenuCommand";
 import { useTerminateSession } from "../hooks/useTerminateSession";
 import { projectAvatarKey, useProjectAvatars } from "../hooks/useProjectAvatars";
 import { ProjectIcon } from "./ProjectIcon";
+import { BotMascot } from "./bots/BotMascot";
 import { useStayAwake } from "../hooks/useStayAwake";
 import { useSessionSwitchStore } from "../stores/session-switch-store";
 import { RoundedInterfaceIcon } from "./SessionInterfaceSwitch";
@@ -879,9 +880,9 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 	}, [searchingArtifacts, query, rankedArtifacts, artifactHostLabels]);
 	const sessionSearchItems = useMemo(() => {
 		if (!sessionSearchSettled) return [];
-		const items = buildSessionSearchCommands(sessionSearchHits, query.trim(), t, [...workspaces, ...remoteWorkspaceQuery.data]);
+		const items = buildSessionSearchCommands(sessionSearchHits, query.trim(), t, [...workspaces, ...remoteWorkspaceQuery.data], orchestrators);
 		return sessionRowsStale ? items.map((item) => ({ ...item, disabled: true })) : items;
-	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data]);
+	}, [sessionSearchHits, query, sessionSearchSettled, sessionRowsStale, t, workspaces, remoteWorkspaceQuery.data, orchestrators]);
 
 	const { rows: swarmItems, searchAll: searchAllSwarms } = useSwarmPaletteItems({ enabled: isOpen && view.mode === "root", query });
 	// Back from a swarm's page, the search opens with the words that found it. It
@@ -1064,6 +1065,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		setCreateProjectFlowOpenSignal((current) => current + 1);
 	}, [createProjectFlowMounted, createProjectFlowPendingOpen]);
 	const openNewProject = useCallback(() => {
+		useUiStore.getState().leaveSettings();
 		closePalette();
 		// In V2 the sidebar's New orchestrator dialog answers the same request as ⌘N.
 		if (orchestrators) {
@@ -1083,6 +1085,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		(path: string) => {
 			const workspace = workspaces.find((candidate) => candidate.path === path);
 			if (!workspace) return;
+			useUiStore.getState().leaveSettings();
 			closePalette();
 			void navigate({ to: "/projects/$projectId", params: { projectId: workspace.id } });
 		},
@@ -1156,6 +1159,9 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 
 	const navigateToTarget = useCallback(
 		(target: NavigateTarget) => {
+			if (target.to !== "/settings" && target.to !== "/projects/$projectId/settings") {
+				useUiStore.getState().leaveSettings();
+			}
 			switch (target.to) {
 				case "/":
 				case "/usage":
@@ -1322,6 +1328,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						closePalette();
 						break;
 					case "open-shared-link":
+						useUiStore.getState().leaveSettings();
 						closePalette();
 						requestOpenShareLink();
 						break;
@@ -1333,6 +1340,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						break;
 					}
 				case "open-artifact":
+					useUiStore.getState().leaveSettings();
 					void navigate({ to: "/artifacts" });
 					useArtifactsViewStore.getState().requestOpenArtifact({ row: action.row, projectName: action.projectName });
 					closePalette();
@@ -1383,6 +1391,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					}
 					break;
 				case "open-workspace-file": {
+					useUiStore.getState().leaveSettings();
 					useUiStore.getState().requestWorkspaceFileOpen(
 						action.target.sessionId,
 						action.path,
@@ -1412,11 +1421,13 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					useUiStore.getState().openGlobalSettings(action.section, action.focus ? { focusSetting: action.focus } : undefined);
 					break;
 				case "open-session-import":
+					useUiStore.getState().leaveSettings();
 					closePalette();
 					if (action.projectId) useSessionImportStore.getState().openProjectImport(action.projectId);
 					else useSessionImportStore.getState().openFolderImport();
 					break;
 				case "run-shortcut": {
+					if (action.shortcut === "new-session") useUiStore.getState().leaveSettings();
 					closePalette();
 					// After the palette has closed, so the action sees the screen
 					// it was asked about, not the palette.
@@ -1455,6 +1466,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						if (blockedByRestart(action.projectId)) break;
 						// New task opens the new chat page (a cloud project, the New task
 						// modal), like ⌘N, after the palette closes.
+						useUiStore.getState().leaveSettings();
 						closePalette();
 						openNewTask({
 							projectId: action.projectId,
@@ -1474,6 +1486,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						// Over the current page, with no navigation. The palette's own
 						// focus goes with it, so the modal returns to where the palette
 						// was opened from (a composer, a terminal) when it closes.
+						useUiStore.getState().leaveSettings();
 						const returnFocus = returnFocusRef.current;
 						useUiStore.getState().openArchive({
 							...(action.projectId ? { projectId: action.projectId } : {}),
@@ -1951,7 +1964,9 @@ function PaletteRow({
 			className={item.snippet ? "items-start" : undefined}
 		>
 			<span className={cn("flex size-icon-md shrink-0 items-center justify-center", item.snippet && "mt-0.75")} aria-hidden="true">
-				{item.status ? (
+				{item.botLook ? (
+					<BotMascot color={item.botLook} size="xs" />
+				) : item.status ? (
 					<span className={cn("size-2 rounded-full", item.status.className, item.status.breathe && "animate-status-pulse")} />
 				) : item.icon ? (
 					item.icon

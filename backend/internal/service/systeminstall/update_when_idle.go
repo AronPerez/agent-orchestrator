@@ -29,6 +29,9 @@ type IdleUpdateCoordinator interface {
 	// it. It stops nothing more once one cannot be stopped, and returns the
 	// ones it stopped either way.
 	StopHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionID, error)
+	// StoppedAgentMayRun reports a session that reads stopped while its agent
+	// may still run.
+	StoppedAgentMayRun(rec domain.SessionRecord) bool
 	// ResumeHarnessSessions starts the stopped sessions again on whatever
 	// release is installed.
 	ResumeHarnessSessions(ctx context.Context, ids []domain.SessionID) error
