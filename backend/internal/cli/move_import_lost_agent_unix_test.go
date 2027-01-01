@@ -35,6 +35,7 @@ type importLab struct {
 	store                 *importStore
 	dir, repo, tip, agent string
 	workspace             ports.Workspace
+	host, supervisor      int
 	// started runs once the agent runs and before anything recorded it. Its error
 	// is the agent's, as when it cannot be set up through its terminal.
 	started func() error
@@ -69,7 +70,7 @@ func (a importedAgent) GetLaunchCommand(context.Context, ports.LaunchConfig) ([]
 	return []string{"/bin/sh", "-c", `trap "" HUP TERM; echo $$ > "` + f + `.tmp"; mv "` + f + `.tmp" "` + f + `"; exec sleep 60`}, nil
 }
 func (a importedAgent) InitializeTerminal(context.Context, ports.LaunchConfig, ports.AgentStartupTerminal) error {
-	waitFor(a.lab.t, "the agent to start", func() bool { return readPID(a.lab.agent) != 0 })
+	a.lab.findHost()
 	return a.lab.started()
 }
 func (importedAgent) GetPromptDeliveryStrategy(context.Context, ports.LaunchConfig) (ports.PromptDeliveryStrategy, error) {
@@ -120,8 +121,10 @@ func newImportLab(t *testing.T) *importLab {
 	}
 	t.Cleanup(func() {
 		conpty.New(conpty.Options{})
-		if pid := readPID(l.agent); pid != 0 {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
+		for _, pid := range []int{readPID(l.agent), l.host} {
+			if pid != 0 {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
 		}
 	})
 	return l
@@ -147,27 +150,39 @@ func (l *importLab) importMove(svc *sessionsvc.Service) error {
 
 func (l *importLab) agentRuns() bool { return processalive.Alive(readPID(l.agent)) }
 
+// findHost waits for the agent, which its supervisor started, and that its host.
+func (l *importLab) findHost() {
+	l.t.Helper()
+	waitFor(l.t, "the agent to start", func() bool { return readPID(l.agent) != 0 })
+	var err error
+	if l.supervisor, err = syscall.Getpgid(readPID(l.agent)); err != nil {
+		l.t.Fatal(err)
+	}
+	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(l.supervisor)).Output()
+	if l.host, _ = strconv.Atoi(strings.TrimSpace(string(out))); err != nil || l.host <= 1 {
+		l.t.Fatalf("the supervisor's host is %q, %v", out, err)
+	}
+}
+
 // killHost ends the agent's terminal host, and its supervisor too if asked.
 func (l *importLab) killHost(supervisorToo bool) {
 	l.t.Helper()
-	group, err := syscall.Getpgid(readPID(l.agent))
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	out, err := exec.Command("ps", "-o", "ppid=", "-p", strconv.Itoa(group)).Output()
-	host, _ := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil || host <= 1 {
-		l.t.Fatalf("the supervisor's host is %q, %v", out, err)
-	}
-	pids := []int{host}
+	pids := []int{l.host}
 	if supervisorToo {
-		pids = append(pids, group)
+		pids = append(pids, l.supervisor)
 	}
 	for _, pid := range pids {
 		if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 			l.t.Fatal(err)
 		}
 		waitFor(l.t, "a killed process to go", func() bool { return !processalive.Alive(pid) })
+	}
+}
+
+func (l *importLab) requireGone(err error) {
+	l.t.Helper()
+	if host := processalive.Alive(l.host); err != nil || l.agentRuns() || host {
+		l.t.Fatalf("cancel = %v with the agent running %t, its host %t, want both gone", err, l.agentRuns(), host)
 	}
 }
 
@@ -197,9 +212,7 @@ func TestFailedImportAnswersForItsAgent(t *testing.T) {
 				waitFor(t, "the agent to go", func() bool { return !l.agentRuns() })
 				err = svc.CancelMoveHere(context.Background(), "m-1")
 			}
-			if err != nil || l.agentRuns() {
-				t.Fatalf("cancel = %v with the agent running %t, want it gone", err, l.agentRuns())
-			}
+			l.requireGone(err)
 		})
 	}
 }
@@ -253,9 +266,7 @@ func TestCancelDuringARetryAnswersForTheFirstTrysAgent(t *testing.T) {
 				waitFor(t, "the agent to go", func() bool { return !l.agentRuns() })
 				err = svc.CancelMoveHere(context.Background(), "m-1")
 			}
-			if err != nil || l.agentRuns() {
-				t.Fatalf("cancel = %v with the agent running %t, want it gone", err, l.agentRuns())
-			}
+			l.requireGone(err)
 		})
 	}
 }

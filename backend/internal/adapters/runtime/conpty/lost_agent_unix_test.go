@@ -26,15 +26,6 @@ import (
 
 var lostHandle = ports.RuntimeHandle{ID: "sess-lost"}
 
-func waitUntil(t *testing.T, what string, done func() bool) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); !done(); time.Sleep(5 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-	}
-}
-
 // startGroup runs script as the leader of a process group of its own.
 func startGroup(t *testing.T, script string) *exec.Cmd {
 	t.Helper()
@@ -69,13 +60,6 @@ func registerLost(t *testing.T, entry ptyregistry.Entry) *Runtime {
 		t.Fatal(err)
 	}
 	return rt
-}
-
-func requireNoEntries(t *testing.T) {
-	t.Helper()
-	if entries, err := ptyregistry.List(context.Background()); err != nil || len(entries) != 0 {
-		t.Fatalf("registry = %+v, %v, want it empty", entries, err)
-	}
 }
 
 func TestNoOtherProgramWithARecordedNumberIsSignalled(t *testing.T) {
@@ -256,56 +240,39 @@ func TestLostHostIsAbsentForEverybodyElse(t *testing.T) {
 	requireNoEntries(t)
 }
 
-// A stop that killed the host has left its agent without one, so it answers for
-// the agent until that is proven gone.
-func TestStopThatKilledTheHostKeepsAnsweringForItsAgent(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "helper")
-	t.Cleanup(func() { ptyregistry.SetRunFilePath("") })
-	rt := New(Options{RunFilePath: filepath.Join(t.TempDir(), "running.json")})
-	rt.destroyWait = 50 * time.Millisecond
+// An agent that ran when the stop began is the stop's to answer for, once it has
+// killed the host: until the group is proven gone.
+func TestStopThatKilledTheHostAnswersForItsAgent(t *testing.T) {
+	l := newStopLab(t)
+	l.rt.killHost = func(string) error {
+		// A host that hangs just after it ended the group's leader.
+		l.signal(t, l.host, syscall.SIGSTOP)
+		l.signal(t, l.agent, syscall.SIGKILL)
+		return nil
+	}
 	ctx := context.Background()
-	handle, err := rt.Create(ctx, ports.RuntimeConfig{
-		SessionID: "sess-hung", WorkspacePath: t.TempDir(),
-		Argv: []string{"/bin/sh", "-c", `trap "" HUP; sleep 60 & echo $! > "` + file + `"; exec sleep 60`},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess := rt.sessions["sess-hung"]
-	helper := 0
-	t.Cleanup(func() {
-		_ = syscall.Kill(sess.pid, syscall.SIGKILL)
-		_ = syscall.Kill(sess.agent.PID, syscall.SIGKILL)
-		if helper > 0 {
-			_ = syscall.Kill(helper, syscall.SIGKILL)
-		}
-	})
-	waitUntil(t, "the helper", func() bool {
-		data, _ := os.ReadFile(file)
-		helper, _ = strconv.Atoi(strings.TrimSpace(string(data)))
-		return helper != 0
-	})
-	// A host that hangs just after it ended the group's leader.
-	if err := syscall.Kill(sess.pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Kill(sess.agent.PID, syscall.SIGKILL); err != nil {
-		t.Fatal(err)
-	}
 	for range 2 {
-		if err := rt.Destroy(ctx, handle); !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || !pidAlive(helper) {
-			t.Fatalf("Destroy = %v, helper running %t, want a refusal that signals nothing", err, pidAlive(helper))
+		if err := l.rt.Destroy(ctx, l.handle); !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || pidAlive(l.host) || !pidAlive(l.helper) {
+			t.Fatalf("Destroy = %v, host running %t, helper running %t, want a refusal that signals nothing", err, pidAlive(l.host), pidAlive(l.helper))
 		}
 	}
-	if pidAlive(sess.pid) {
-		t.Fatal("the hung host was not ended")
-	}
-	_ = syscall.Kill(helper, syscall.SIGKILL)
-	waitUntil(t, "the helper to end", func() bool { return !pidAlive(helper) })
-	if err := rt.Destroy(ctx, handle); err != nil {
+	l.signal(t, l.helper, syscall.SIGKILL)
+	if err := l.rt.Destroy(ctx, l.handle); err != nil {
 		t.Fatalf("Destroy after the helper ended = %v", err)
 	}
 	requireNoEntries(t)
+}
+
+// A cancelled move answers for what its agent left too, whenever that ended.
+func TestCancelOfAHungHostWhoseAgentEndedBefore(t *testing.T) {
+	l := newStopLab(t)
+	l.signal(t, l.host, syscall.SIGSTOP)
+	l.signal(t, l.agent, syscall.SIGKILL)
+	for range 2 {
+		if err := l.rt.DestroyWithLostAgent(context.Background(), l.handle); !errors.Is(err, ports.ErrRuntimeProbeInconclusive) || pidAlive(l.host) || !pidAlive(l.helper) {
+			t.Fatalf("DestroyWithLostAgent = %v, host running %t, helper running %t, want a refusal that signals nothing", err, pidAlive(l.host), pidAlive(l.helper))
+		}
+	}
 }
 
 // A host can die of something else while a stop waits for it.

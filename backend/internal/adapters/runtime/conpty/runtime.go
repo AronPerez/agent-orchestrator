@@ -67,9 +67,9 @@ type hostSession struct {
 	// lost marks a pty-host that was gone when this service found its entry: only
 	// its agent is left, and its address may be another host's by now.
 	lost bool
-	// killed is set once a stop killed the pty-host, which then left its agent to
-	// that stop and, should it fail, to the next one.
-	killed atomic.Bool
+	// orphaned is set once a stop killed the pty-host of a running agent, which
+	// left the agent to that stop and, should it fail, to the next one.
+	orphaned atomic.Bool
 	// startedBy is the latest moment the pty-host at pid can have started:
 	// when spawn returned it, or (recovered after a restart) when it was
 	// registered. A process at pid that started later reused the pid.
@@ -346,11 +346,14 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 		return errors.Errorf("conpty: recovered unresolved ownership for %q cannot be safely killed by PID alone: %w", handle.ID, ports.ErrRuntimeProbeInconclusive)
 	}
 
-	gone := false
+	gone, agentRuns := false, false
 	if sess.agent.PID > 0 {
-		if gone, err = r.hostEnded(sess); err != nil {
+		if gone, err = r.hostEnded(sess, lostAgent); err != nil {
 			return errors.Errorf("conpty: stop %q: %w: %w", handle.ID, err, ports.ErrRuntimeProbeInconclusive)
 		}
+		// One that ended before is not this stop's to answer for.
+		ended, err := sess.agent.Ended()
+		agentRuns = err == nil && !ended
 	}
 	// Ask a READY host to shut down gracefully (triggers shutdown() in Serve).
 	// A startup-unresolved host has no safe address; retain the PID fence and
@@ -359,21 +362,24 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 	if sess.addr != unresolvedHostAddress && !gone {
 		gracefulErr = r.killHost(sess.addr)
 	}
-	exited, waitErr := r.waitForHostExit(ctx, sess)
+	exited, waitErr := r.waitForHostExit(ctx, sess, lostAgent)
 	if waitErr != nil {
 		return errors.Join(gracefulErr, waitErr)
 	}
 
 	var forceErr error
-	if !exited {
-		sess.killed.Store(true)
+	killed := !exited
+	if killed {
+		if agentRuns {
+			sess.orphaned.Store(true)
+		}
 		process, findErr := r.processFinder(sess.pid)
 		if findErr != nil {
 			forceErr = errors.Errorf("find pty-host pid %d: %w", sess.pid, findErr)
 		} else if err := process.Kill(); err != nil {
 			forceErr = errors.Errorf("force-kill pty-host pid %d: %w", sess.pid, err)
 		}
-		exited, waitErr = r.waitForHostExit(ctx, sess)
+		exited, waitErr = r.waitForHostExit(ctx, sess, lostAgent)
 		if waitErr != nil {
 			return errors.Join(gracefulErr, forceErr, waitErr)
 		}
@@ -381,7 +387,7 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 	if !exited {
 		return errors.Join(gracefulErr, forceErr, errors.Errorf("conpty: pty-host pid %d is still alive after teardown", sess.pid))
 	}
-	endAgent := sess.killed.Load() || gone && lostAgent
+	endAgent := sess.orphaned.Load() || lostAgent && (gone || killed)
 	if lostAgent && !endAgent {
 		// Something else may have ended the host since.
 		ended, err := sess.agent.Ended()
@@ -404,17 +410,20 @@ func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostA
 	return nil
 }
 
-// hostEnded reports whether the recorded pty-host has exited. Without a recorded
-// agent its number is all there is to tell it by.
-func (r *Runtime) hostEnded(sess *hostSession) (bool, error) {
-	if sess.agent.PID == 0 || sess.pid <= 0 {
-		return sess.pid <= 0 || !r.pidIsAlive(sess.pid), nil
+// hostEnded reports whether the recorded pty-host has exited. When its start cannot
+// tell, it fails if proof is asked for and goes by the host's number otherwise.
+func (r *Runtime) hostEnded(sess *hostSession, proof bool) (bool, error) {
+	if sess.agent.PID > 0 && sess.pid > 0 {
+		ended, err := agentgroup.Process{PID: sess.pid, Start: sess.hostStart}.Ended()
+		if err == nil || proof {
+			return ended, err
+		}
 	}
-	return agentgroup.Process{PID: sess.pid, Start: sess.hostStart}.Ended()
+	return sess.pid <= 0 || !r.pidIsAlive(sess.pid), nil
 }
 
-func (r *Runtime) waitForHostExit(ctx context.Context, sess *hostSession) (bool, error) {
-	if ended, err := r.hostEnded(sess); ended || err != nil {
+func (r *Runtime) waitForHostExit(ctx context.Context, sess *hostSession, proof bool) (bool, error) {
+	if ended, err := r.hostEnded(sess, proof); ended || err != nil {
 		return ended, err
 	}
 	wait := r.destroyWait
@@ -434,9 +443,9 @@ func (r *Runtime) waitForHostExit(ctx context.Context, sess *hostSession) (bool,
 		case <-ctx.Done():
 			return false, ctx.Err()
 		case <-timer.C:
-			return r.hostEnded(sess)
+			return r.hostEnded(sess, proof)
 		case <-ticker.C:
-			if ended, err := r.hostEnded(sess); ended || err != nil {
+			if ended, err := r.hostEnded(sess, proof); ended || err != nil {
 				return ended, err
 			}
 		}
