@@ -249,6 +249,29 @@ for _ in range(600):
         self.assert_end_refuses_wrong_record(
             {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it")
 
+    def test_own_ancestry_reads_launchd_above_a_program_that_it_adopted(self):
+        kernel, dead_starter, launchd = self.lab["LIB"], 2**63, 2**63 + 1
+        adopted = []
+
+        def answer(pid, flavor, arg, buf, size):
+            result = kernel.proc_pidinfo(pid, flavor, arg, buf, size)
+            if flavor == self.lab["PROC_PIDUNIQIDENTIFIERINFO"]:
+                info = ctypes.create_string_buffer(self.lab["SHORT_INFO_SIZE"])
+                kernel.proc_pidinfo(pid, self.lab["PROC_PIDT_SHORTBSDINFO"], arg, info, len(info))
+                if pid == 1:
+                    # Not its real ID, so only reading PID 1 can find it.
+                    struct.pack_into("=Q", buf, 16, launchd)
+                elif struct.unpack_from("=I", info, 4) == (1,):
+                    # A program keeps its starter's unique ID when launchd adopts it.
+                    struct.pack_into("=Q", buf, 24, dead_starter)
+                    adopted.append(pid)
+            return result
+
+        with mock.patch.dict(self.lab, LIB=mock.Mock(proc_pidinfo=answer)):
+            found = self.lab["own_ancestry"]()
+        self.assertEqual(len(adopted), 1)
+        self.assertIn(launchd, found, "launchd is missing above a program that it adopted")
+
     def test_end_only_verified_lab_with_detached_host(self):
         first, daemon, host = self.start_lab()
         second, other_daemon, other_host = self.start_lab()
