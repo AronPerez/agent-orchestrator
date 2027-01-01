@@ -153,11 +153,12 @@ func TestAStopOfALivingChatIsUnchanged(t *testing.T) {
 }
 
 func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
-	for name, untold := range map[string]bool{"refused": true, "stopped": false} {
+	for name, tc := range map[string]struct{ untold, failHold bool }{"refused": {untold: true}, "stopped": {}, "hold retry": {failHold: true}} {
 		t.Run(name, func(t *testing.T) {
-			s, _, waiting := (lostAgent{whileRunning: true, untold: untold}).loseHost(t)
+			s, _, waiting := (lostAgent{whileRunning: true, untold: tc.untold}).loseHost(t)
+			s.failMoveHold = tc.failHold
 			transfer, err := s.manager.PrepareTransfer(t.Context(), s.session, "trfirst00", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true)
-			if untold {
+			if tc.untold {
 				if !errors.Is(err, sessionmanager.ErrRestartRequired) {
 					t.Fatalf("move = %v, want restart required", err)
 				}
@@ -167,6 +168,21 @@ func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
 				}
 				s.requireCarriedReport(waiting, false)
 				return
+			}
+			if tc.failHold {
+				if err == nil || err.Error() != "hold failed" {
+					t.Fatalf("first move = %v, want hold failure", err)
+				}
+				s.waitForTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+				if got := s.statusOf(domain.ActivityKindApproval); got != domain.ActivityStatusPending {
+					t.Fatalf("question = %s, want pending", got)
+				}
+				s.requireCarriedReport(waiting, false)
+				if _, err := os.Stat(filepath.Join(s.hostedChat.folder, "transfer-queues", string(s.session)+".json")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("queue file after failed hold = %v, want absent", err)
+				}
+				s.failMoveHold = false
+				transfer, err = s.manager.PrepareTransfer(t.Context(), s.session, "trfirst00", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true)
 			}
 			if err != nil {
 				t.Fatal(err)
