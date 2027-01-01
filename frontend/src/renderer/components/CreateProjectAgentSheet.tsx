@@ -352,7 +352,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	/** Chip variant: "ghost" leaves it unfilled at rest. */
 	triggerVariant?: "secondary" | "ghost";
 	value: string;
-	variant?: "stacked" | "settings-row" | "settings-control" | "chip";
+	variant?: "stacked" | "settings-row" | "settings-control" | "chip" | "compact-chip";
 	/** Settings variants: a first choice with an empty value, for "no agent chosen". */
 	noneLabel?: string;
 }) {
@@ -433,7 +433,7 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 	// Built on the same SettingsOptionMenu as the settings-row variant (and the
 	// model chip beside it) so both halves of the pill share one dropdown
 	// component instead of a Select-based menu and a DropdownMenu-based one.
-	if (variant === "chip") {
+	if (variant === "chip" || variant === "compact-chip") {
 		const menuOptions = visibleOptions.map((agent) => ({
 			value: agent.id,
 			label: agent.label,
@@ -460,9 +460,10 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 					triggerClassName,
 				)}
 				menuClassName={cn(
-					AGENT_MENU_WIDTH,
+					variant === "compact-chip" ? "w-(--radix-dropdown-menu-trigger-width)! min-w-0! max-w-none!" : AGENT_MENU_WIDTH,
 					contentClassName,
 				)}
+				menuItemClassName={variant === "compact-chip" ? "[&>span:empty]:hidden" : undefined}
 				renderTrigger={() => (
 					<span className="flex min-w-0 items-center gap-2">
 						{selectedOption ? (
@@ -477,6 +478,14 @@ export const RequiredAgentField = memo(function RequiredAgentField({
 				renderMenuItem={(option, selected) => {
 					const agent = options.find((entry) => entry.id === option.value);
 					if (!agent) return option.label;
+					if (variant === "compact-chip" && !agent.status) {
+						return (
+							<span className="flex min-w-0 items-center gap-1">
+								<AgentAvatar provider={agent.id} className="size-icon-sm" decorative />
+								<span className="min-w-0 text-xs whitespace-normal wrap-anywhere">{option.label}</span>
+							</span>
+						);
+					}
 					return (
 						<AgentSelectMenuItem
 							agentId={agent.id}
