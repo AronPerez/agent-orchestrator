@@ -19,16 +19,21 @@ type ChatLostAgentSettler interface {
 // left open is closed, as for any other stop, and its agent reads exited. A
 // failed close does not stop that; the next resume closes it.
 func (m *Manager) recordAgentLost(ctx context.Context, rec domain.SessionRecord) error {
-	if chat, ok := m.chat.(ChatLostAgentSettler); ok {
-		if err := chat.SettleLostAgent(ctx, rec.ID); err != nil {
-			m.logger.Warn("reconcile: the work of a lost agent could not be closed", "sessionID", rec.ID, "error", err)
-		}
-	}
+	m.settleLostAgent(ctx, rec.ID)
 	if m.needsComputerRestart(rec.ID) {
 		m.keepTurnTimeOnMark(rec)
 		m.keepStartMark(rec.ID)
 	}
 	return m.recordAgentExited(ctx, rec)
+}
+
+// settleLostAgent closes what id's agent left open. The agent is proven gone.
+func (m *Manager) settleLostAgent(ctx context.Context, id domain.SessionID) {
+	if chat, ok := m.chat.(ChatLostAgentSettler); ok {
+		if err := chat.SettleLostAgent(ctx, id); err != nil {
+			m.logger.Warn("the work of a lost agent could not be closed", "sessionID", id, "error", err)
+		}
+	}
 }
 
 // killedWithAgent reports that a start check failed with err because the chat's
