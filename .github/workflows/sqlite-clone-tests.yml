@@ -1,0 +1,105 @@
+name: Database clone on btrfs and XFS
+
+# The hosted machines have ext4, which cannot clone, so the Go workflow only ever
+# tests the copy there. This job also runs on drafts.
+on:
+  pull_request:
+    paths:
+      - "backend/internal/storage/sqlite/**"
+      - ".github/workflows/sqlite-clone-tests.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "backend/internal/storage/sqlite/**"
+      - ".github/workflows/sqlite-clone-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  clone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash # with pipefail, so tee cannot hide a failed test
+        working-directory: backend/internal/storage/sqlite
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Make a btrfs and an XFS disk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends btrfs-progs xfsprogs
+          uname -r
+          cp --version | sed -n 1p
+          make_disk() {
+            local fs=$1 disk=$RUNNER_TEMP/$1
+            shift
+            truncate -s 4G "$disk.img"
+            "mkfs.$fs" "$@" "$disk.img"
+            mkdir "$disk"
+            sudo mount -o loop "$disk.img" "$disk"
+            sudo chown "$(id -u):$(id -g)" "$disk"
+            test "$(findmnt -n -o FSTYPE "$disk")" = "$fs"
+            head -c 1M /dev/urandom > "$disk/probe"
+            cp --reflink=always "$disk/probe" "$disk/probe.clone"
+            rm "$disk/probe" "$disk/probe.clone"
+          }
+          make_disk btrfs -q
+          make_disk xfs -q -m reflink=1
+          findmnt -t btrfs,xfs -o TARGET,FSTYPE,SIZE,OPTIONS
+
+      # Measured once for the pull request; goes before it is merged. cp makes the same
+      # one call to the kernel as the service.
+      - name: Time a clone of 1 GiB in many pieces
+        run: |
+          for fs in btrfs xfs; do
+            file=$RUNNER_TEMP/$fs/big
+            python3 - "$file" <<'PY'
+          import os, subprocess, sys
+          path, block, size = sys.argv[1], 4096, 1 << 30
+          with open(path, "wb") as f:
+              for _ in range(size >> 20):
+                  f.write(os.urandom(1 << 20))
+              f.flush()
+              os.fsync(f.fileno())
+          # Writing every second page of a shared file gives each its own piece.
+          subprocess.run(["cp", "--reflink=always", path, path + ".shared"], check=True)
+          with open(path, "r+b", buffering=0) as f:
+              page = os.urandom(block)
+              for offset in range(0, size, 2 * block):
+                  f.seek(offset)
+                  f.write(page)
+              os.fsync(f.fileno())
+          PY
+            sudo filefrag "$file"
+            echo "$fs: clone of $file"
+            time cp --reflink=always "$file" "$file.clone"
+            rm "$file" "$file.shared" "$file.clone"
+          done
+
+      # The build stamp lets the host update tests recognise their own build; without
+      # it they skip.
+      - name: Build the tests
+        run: go test -c -o "$RUNNER_TEMP/sqlite.test" -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=clone-ci" .
+
+      - name: Test the clone on both disks
+        run: |
+          status=0
+          for fs in btrfs xfs; do
+            log=$RUNNER_TEMP/$fs.log
+            TMPDIR=$RUNNER_TEMP/$fs AO_TEST_DEMAND_CLONE=1 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m \
+              -test.run '^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)' 2>&1 | tee "$log" || status=1
+            passed=$(grep -c '^--- PASS' "$log" || true)
+            failed=$(grep -c '^--- FAIL' "$log" || true)
+            skipped=$(grep -c '^ *--- SKIP' "$log" || true)
+            echo "RESULT $fs: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
+            if ((passed + failed == 0 || skipped > 0)); then status=1; fi
+          done
+          exit "$status"

@@ -31,9 +31,9 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 	return copyDatabaseFrom(ctx, db, target, recoverLegacyStage, "")
 }
 
-// cloneMethod is what a copy that may clone reports on this platform.
+// cloneMethod is what a copy that may clone reports on this file system.
 func cloneMethod() string {
-	if platformCloneSupported {
+	if clonesHere() {
 		return "clone"
 	}
 	return "copy"
@@ -281,7 +281,7 @@ func TestCopyDatabaseThroughAReadOnlyConnectionLeavesAnEmptyWALAlone(t *testing.
 	if wal, ok := databaseFiles(t, dir)["-wal"]; !ok || wal.Size != 0 {
 		t.Fatalf("fixture has no empty WAL: %+v, %t", wal, ok)
 	}
-	if !platformCloneSupported {
+	if !clonesHere() {
 		setCloneDatabaseFile(t, copyDatabaseFile)
 	}
 	before := databaseFiles(t, dir)
@@ -412,11 +412,11 @@ func killedWriterDataDir(t *testing.T) string {
 	return dir
 }
 
-// useSomeClone stands in for the clone where the platform has none. Closing ao.db
+// useSomeClone stands in for the clone where the file system has none. Closing ao.db
 // drops this process's locks on it, so that waits for the end of the test.
 func useSomeClone(t *testing.T) {
 	t.Helper()
-	if platformCloneSupported {
+	if clonesHere() {
 		return
 	}
 	setCloneDatabaseFile(t, func(source, target string) error {
