@@ -140,7 +140,7 @@ async function startSwarm(page: Page, place: Place, width: number, height: numbe
 }
 
 for (const place of ["New task", "session chat"] as const) {
-	for (const [width, height, count] of [[960, 640, 4], [960, 640, 8], [1440, 923, 8], [390, 844, 3]] as const) {
+	for (const [width, height, count] of [[960, 640, 9], [960, 640, 12], [1440, 923, 16], [390, 844, 14]] as const) {
 		test(`${place}: ${count} workers at ${width}x${height} leave Send and Swarm in view @T0`, async ({ page }) => {
 			const swarm = await startSwarm(page, place, width, height);
 			await swarm.addWorkers(count);
@@ -152,7 +152,7 @@ for (const place of ["New task", "session chat"] as const) {
 	for (const [width, height] of [[960, 640], [1440, 923]] as const) {
 		test(`${place}: the word that suggesting failed stays in view over a long list at ${width}x${height} @T0`, async ({ page }) => {
 			const swarm = await startSwarm(page, place, width, height, "fails");
-			await swarm.addWorkers(8);
+			await swarm.addWorkers(16);
 			await page.getByRole("button", { name: "Suggest workers" }).click();
 			await swarm.expectFailedInView();
 			await swarm.expectSendInView();
@@ -215,12 +215,13 @@ for (const place of ["New task", "session chat"] as const) {
 			await swarm.tasks.nth(count++).fill(LONG_TASK);
 		}
 		expect(await swarm.scrolls()).toBe(true);
-		await swarm.addWorkers(6 - count);
+		const last = 10;
+		await swarm.addWorkers(last - count);
 		await swarm.list.evaluate((list) => { list.scrollTop = 0; });
 		await swarm.add.click();
-		await expect(swarm.tasks.nth(6)).toBeFocused();
+		await expect(swarm.tasks.nth(last)).toBeFocused();
 		expect(await cut()).toBe("");
-		await swarm.tasks.nth(6).fill(LONG_TASK);
+		await swarm.tasks.nth(last).fill(LONG_TASK);
 
 		// Each row holds three stops: its agent, its task and its remove button.
 		const walk = async (key: string, stops: number) => {
@@ -233,9 +234,9 @@ for (const place of ["New task", "session chat"] as const) {
 			return wrong;
 		};
 		await swarm.tasks.first().click();
-		expect.soft(await walk("Tab", 6 * 3)).toEqual([]);
-		await expect(swarm.tasks.nth(6)).toBeFocused();
-		expect.soft(await walk("Shift+Tab", 6 * 3)).toEqual([]);
+		expect.soft(await walk("Tab", last * 3)).toEqual([]);
+		await expect(swarm.tasks.nth(last)).toBeFocused();
+		expect.soft(await walk("Shift+Tab", last * 3)).toEqual([]);
 		await expect(swarm.tasks.first()).toBeFocused();
 
 		// From outside the list too: down from the goal, and back up from the button under the list.
@@ -258,7 +259,7 @@ for (const place of ["New task", "session chat"] as const) {
 
 	test(`${place}: the list follows the window, a longer goal and typing in a task @T0`, async ({ page }) => {
 		const swarm = await startSwarm(page, place, 1440, 923);
-		await swarm.addWorkers(4);
+		await swarm.addWorkers(10);
 		expect(await swarm.scrolls()).toBe(false);
 
 		await page.setViewportSize({ width: 960, height: 640 });
@@ -295,7 +296,7 @@ for (const [name, testId, conversation] of OVER_THE_BOX) {
 	test(`session chat: ${name} arriving over a long list stays in view, and the list takes the room back @T0`, async ({ page }) => {
 		let now: object = {};
 		const swarm = await startSwarm(page, "session chat", 960, 640, "off", { conversation: () => now });
-		await swarm.addWorkers(8);
+		await swarm.addWorkers(10);
 		const notice = page.getByTestId(testId);
 		await expect(notice).toHaveCount(0);
 		const whole = await swarm.listHeight();
@@ -317,7 +318,7 @@ for (const [name, testId, conversation] of OVER_THE_BOX) {
 	if (testId === "controller-band") continue;
 	test(`session chat: ${name} already there stays in view as the list grows @T0`, async ({ page }) => {
 		const swarm = await startSwarm(page, "session chat", 960, 640, "off", { conversation: () => conversation });
-		await swarm.addWorkers(8);
+		await swarm.addWorkers(10);
 		await swarm.expectShown(page.getByTestId(testId));
 		await swarm.expectSendInView();
 		expect(await swarm.scrolls()).toBe(true);
@@ -333,7 +334,7 @@ test("session chat: a message that was not sent stays in view, with its Retry, o
 			await expect(strip).toBeVisible();
 		},
 	});
-	await swarm.addWorkers(8);
+	await swarm.addWorkers(10);
 	await swarm.expectShown(strip);
 	await swarm.expectShown(strip.getByRole("button", { name: "Retry" }));
 	await swarm.expectSendInView();
@@ -341,7 +342,7 @@ test("session chat: a message that was not sent stays in view, with its Retry, o
 
 test("session chat: the queued messages and the word that suggesting failed stay in view together @T0", async ({ page }) => {
 	const swarm = await startSwarm(page, "session chat", 960, 640, "fails", { conversation: () => QUEUED });
-	await swarm.addWorkers(8);
+	await swarm.addWorkers(10);
 	await page.getByRole("button", { name: "Suggest workers" }).click();
 	await swarm.expectShown(swarm.failed);
 	await swarm.expectShown(page.getByTestId("queued-composer-dock"));
@@ -351,12 +352,11 @@ test("session chat: the queued messages and the word that suggesting failed stay
 /** Where "Suggest workers" and "Add worker" stand under the rows, in the language the page is in. */
 const suggestRow = (page: Page) => page.getByTestId("swarm-worker-rows").evaluate((rows) => {
 	const form = rows.closest("form")!.getBoundingClientRect();
-	const [suggest, add] = [...rows.lastElementChild!.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+	const [add, suggest] = [...rows.lastElementChild!.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
 	return {
 		inside: [suggest!, add!].every((box) => box.left >= form.left && box.right <= form.right),
-		lines: add!.top >= suggest!.bottom ? 2 : 1,
-		// Both end where the row ends, on one line or on two.
-		rightAligned: Math.abs(rows.lastElementChild!.getBoundingClientRect().right - add!.right) < 1 && (add!.top < suggest!.bottom || Math.abs(add!.right - suggest!.right) < 1),
+		lines: suggest!.top >= add!.bottom ? 2 : 1,
+		leftAligned: Math.abs(rows.lastElementChild!.getBoundingClientRect().left - add!.left) < 1 && (suggest!.top < add!.bottom || Math.abs(add!.left - suggest!.left) < 1),
 	};
 });
 
@@ -372,7 +372,7 @@ for (const place of ["New task", "session chat"] as const) {
 					await (await load()).appI18n.changeLanguage(locale);
 				}, locale);
 				if (locale !== "en") await expect(page.getByRole("button", { name: "Suggest workers" })).toHaveCount(0);
-				await expect.poll(() => suggestRow(page), { message: locale }).toMatchObject({ inside: true, rightAligned: true, ...(locale === "ru" ? { lines: 2 } : locale === "en" ? { lines: 1 } : {}) });
+				await expect.poll(() => suggestRow(page), { message: locale }).toMatchObject({ inside: true, leftAligned: true, ...(locale === "ru" ? { lines: width === 375 ? 2 : 1 } : locale === "en" ? { lines: 1 } : {}) });
 			}
 		});
 	}

@@ -20,21 +20,23 @@ func (m *Manager) ProjectOrchestratorAgent(ctx context.Context, projectID domain
 	if err != nil {
 		return ports.ProjectAgent{}, err
 	}
-	own, err := m.hasOwnAgentSettings(ctx, project, domain.HarnessClaudeCode)
-	if err != nil {
-		return ports.ProjectAgent{}, err
-	}
 	sessions, err := m.store.ListSessions(ctx, projectID)
 	if err != nil {
 		return ports.ProjectAgent{}, errors.Errorf("list sessions for %s: %w", projectID, err)
 	}
+	agent := ports.ProjectAgent{ProjectID: projectID}
 	if running, ok := domain.ActiveOrchestrator(sessions); ok {
-		return ports.ProjectAgent{ProjectID: projectID, SessionID: running.ID, Harness: running.Harness, Model: running.Metadata.Model, OwnSettings: own}, nil
+		agent.SessionID, agent.Harness, agent.Model = running.ID, running.Harness, running.Metadata.Model
+	} else {
+		agent.Harness = effectiveHarness("", domain.KindOrchestrator, project.Config)
+		spawn := m.withSavedModelDefault(ctx, ports.SpawnConfig{ProjectID: projectID, Kind: domain.KindOrchestrator, Harness: agent.Harness}, project.Config)
+		agent.Model = applySpawnAgentConfig(effectiveAgentConfig(agent.Harness, domain.KindOrchestrator, project.Config), spawn.AgentConfig).Model
 	}
-	harness := effectiveHarness("", domain.KindOrchestrator, project.Config)
-	spawn := m.withSavedModelDefault(ctx, ports.SpawnConfig{ProjectID: projectID, Kind: domain.KindOrchestrator, Harness: harness}, project.Config)
-	config := applySpawnAgentConfig(effectiveAgentConfig(harness, domain.KindOrchestrator, project.Config), spawn.AgentConfig)
-	return ports.ProjectAgent{ProjectID: projectID, Harness: harness, Model: config.Model, OwnSettings: own}, nil
+	agent.OwnSettings, err = m.hasOwnAgentSettings(ctx, project, agent.Harness)
+	if err != nil {
+		return ports.ProjectAgent{}, err
+	}
+	return agent, nil
 }
 
 // ProjectInstructions is the project's rules for both roles, less any unreadable rules file.

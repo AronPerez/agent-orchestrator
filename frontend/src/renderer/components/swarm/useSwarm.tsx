@@ -308,9 +308,7 @@ export function useSwarm({ requestKey, sourceSessionId, shown, hostId, projectId
 	const limit = useMemo(() => (limited ? <SwarmUsageLimit resetsAt={resetsAt} /> : null), [limited, resetsAt]);
 	// The orchestrator's own limit says more, with its reset time.
 	const underLimit = on && limited && suggestionFailure?.code === "CHAT_USAGE_LIMITED";
-	// Suggestions run on Claude Code. An orchestrator on it is at the same limit, so
-	// the refusal ends with that one instead of coming back with no time.
-	const sameLimit = underLimit && orchestrator?.provider === "claude-code";
+	const sameLimit = underLimit && orchestrator?.provider === suggestionFailure.harness;
 	useEffect(() => { if (sameLimit) dismissSuggestionFailure(draftId); }, [sameLimit, draftId]);
 	const failureShown = on && !underLimit ? suggestionFailure : undefined;
 	const suggestionNotice = useMemo(

@@ -1949,6 +1949,31 @@ describe("shell application shortcut subscriptions", () => {
 		});
 	});
 
+	it("skips hidden V2 orchestrators, here and on another machine, when jumping by number", async () => {
+		shellMocks.state.orchestratorMode = "v2";
+		const bot = (name: string) => ({ name, color: "blue", setUp: true, nameSet: true });
+		const remote = { ...workspaces[0], hostId: "box", identity: bot("Scout") };
+		setWorkspaces([{ ...workspaces[0], identity: bot("Atlas") }, { ...workspaces[1], identity: bot("Beta") }]);
+		shellMocks.state.remoteWorkspaces = [remote];
+		useSidebarViewStore.setState({ orchestratorProjectIds: ["proj-1", "proj-2", sessionUiKey("proj-1", "box")], orchestratorSort: "name" });
+		const { setProjectHidden } = useSidebarOrderStore.getState();
+		setProjectHidden(workspaces[0], true);
+		setProjectHidden(remote, true);
+		try {
+			await renderShell();
+			emitAppShortcut({ id: "jump-to-session", index: 0 });
+			expect(shellMocks.navigate).toHaveBeenLastCalledWith({
+				to: "/orchestrators/$orchestratorId", params: { orchestratorId: "proj-2" }, search: {},
+			});
+			shellMocks.navigate.mockClear();
+			emitAppShortcut({ id: "jump-to-session", index: 1 });
+			expect(shellMocks.navigate).not.toHaveBeenCalled();
+		} finally {
+			setProjectHidden(workspaces[0], false);
+			setProjectHidden(remote, false);
+		}
+	});
+
 	it("leaves the digits to the command palette while it is open", async () => {
 		await renderShell();
 		useUiStore.setState({ isCommandPaletteOpen: true });

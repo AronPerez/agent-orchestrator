@@ -3,7 +3,6 @@
 // (package.json test script) because it only auto-discovers vite.config.*.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { defineConfig } from "vitest/config";
 import type { ConfigEnv, Plugin, PluginOption, UserConfig } from "vite";
@@ -131,9 +130,6 @@ export function inlineScriptHashes(html: string): string[] {
 	return hashes;
 }
 
-/** Wrapped is framed with srcdoc, which inherits this policy, so its own script needs a hash here too. */
-const WRAPPED_PAGE = fileURLToPath(new URL("./src/renderer/components/wrapped/template.html", import.meta.url));
-
 export function contentSecurityPolicy(mode: "build" | "serve", scriptHashes: readonly string[] = []): string {
 	const scriptSrc = [
 		"script-src 'self' 'wasm-unsafe-eval'",
@@ -217,7 +213,7 @@ const injectCspMeta: Plugin = {
 					tag: "meta",
 					attrs: {
 						"http-equiv": "Content-Security-Policy",
-						content: contentSecurityPolicy("build", [...inlineScriptHashes(html), ...inlineScriptHashes(readFileSync(WRAPPED_PAGE, "utf8"))]),
+						content: contentSecurityPolicy("build", inlineScriptHashes(html)),
 					},
 					injectTo: "head-prepend",
 				},

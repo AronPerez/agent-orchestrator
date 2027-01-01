@@ -1093,6 +1093,10 @@ describe("the box with Swarm on", () => {
 		await user.unhover(sendButton().parentElement!);
 
 		await press(user, "Remove worker 1");
+		await press(user, "Cancel");
+		expect(taskBox(1)).toHaveValue("Filter saved items.");
+		await press(user, "Remove worker 1");
+		await press(user, "Remove worker 1");
 		expect(taskBox(1)).toHaveValue("Check the keyboard.");
 		expect(screen.queryByRole("textbox", { name: "Worker 2 task" })).not.toBeInTheDocument();
 		expect(storedWorkers()).toEqual([{ agent: "codex", task: "Check the keyboard." }]);

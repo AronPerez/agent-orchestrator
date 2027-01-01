@@ -5,7 +5,7 @@ import { useOrchestratorMode } from "../hooks/useOrchestratorMode";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { useWorkspaceTraySessions } from "../hooks/useWorkspaceQuery";
 import { aoBridge } from "../lib/bridge";
-import { orderedSidebarProjects } from "../lib/sidebar-order";
+import { orderedSidebarProjects, withoutHiddenProjects } from "../lib/sidebar-order";
 import { trayMascotIcon, trayStayAwakeIcons } from "../lib/tray-mascot-icon";
 import { useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
@@ -20,11 +20,12 @@ type TrayBot = { projectId: string; hostId?: string; name: string; look: string 
 
 const NO_WORKSPACES: WorkspaceSummary[] = [];
 
-/** The orchestrators in the order the sidebar lists them: pinned first, then each place's. Empty in V1. */
+/** The orchestrators in the order the sidebar lists them: pinned first, then each place's, hidden ones left out. Empty in V1. */
 function useTrayBots(workspaces: readonly WorkspaceSummary[], remoteWorkspaces: readonly WorkspaceSummary[], remoteHosts: readonly RemoteHost[]): TrayBot[] {
 	const mode = useOrchestratorMode();
 	const projectOrder = useSidebarOrderStore((state) => state.projectOrder);
 	const pinnedProjectIds = useSidebarOrderStore((state) => state.pinnedProjectIds);
+	const hiddenProjectKeys = useSidebarOrderStore((state) => state.hiddenProjectKeys);
 	const orchestratorProjectIds = useSidebarViewStore((state) => state.orchestratorProjectIds);
 	const orchestratorOrder = useSidebarViewStore((state) => state.orchestratorOrder);
 	const orchestratorSort = useSidebarViewStore((state) => state.orchestratorSort);
@@ -34,8 +35,8 @@ function useTrayBots(workspaces: readonly WorkspaceSummary[], remoteWorkspaces: 
 	const cloudUserId = useCloudMeUserId();
 	return useMemo(() => {
 		if (mode !== "v2") return [];
-		const projects = orderedSidebarProjects(workspaces, projectOrder, pinnedProjectIds);
-		const sorted = sidebarOrchestrators(projects, remoteWorkspaces, { orchestratorProjectIds, orchestratorOrder, orchestratorSort, orchestratorActivityAt, pinnedOrchestratorIds, cloudUserId });
+		const projects = orderedSidebarProjects(withoutHiddenProjects(workspaces, hiddenProjectKeys), projectOrder, pinnedProjectIds);
+		const sorted = sidebarOrchestrators(projects, withoutHiddenProjects(remoteWorkspaces, hiddenProjectKeys), { orchestratorProjectIds, orchestratorOrder, orchestratorSort, orchestratorActivityAt, pinnedOrchestratorIds, cloudUserId });
 		const layout = orchestratorSidebarLayout(sorted, pinnedOrchestratorIds, remoteHosts, placeOrder);
 		const hostLabels = new Map(remoteHosts.map((host) => [host.hostId, host.label]));
 		return [...layout.pinned, ...layout.places.flatMap((place) => place.projects)].map((bot) => ({
@@ -44,7 +45,7 @@ function useTrayBots(workspaces: readonly WorkspaceSummary[], remoteWorkspaces: 
 			name: [bot.identity.name || bot.name, bot.hostId ? hostLabels.get(bot.hostId) : undefined].filter(Boolean).join(" · "),
 			look: bot.identity.color,
 		}));
-	}, [cloudUserId, mode, orchestratorActivityAt, orchestratorOrder, orchestratorProjectIds, orchestratorSort, pinnedOrchestratorIds, pinnedProjectIds, placeOrder, projectOrder, remoteHosts, remoteWorkspaces, workspaces]);
+	}, [cloudUserId, hiddenProjectKeys, mode, orchestratorActivityAt, orchestratorOrder, orchestratorProjectIds, orchestratorSort, pinnedOrchestratorIds, pinnedProjectIds, placeOrder, projectOrder, remoteHosts, remoteWorkspaces, workspaces]);
 }
 
 export function TrayRuntime({ workspaces = NO_WORKSPACES, remoteWorkspaces = NO_WORKSPACES, remoteHosts = [] }: {
