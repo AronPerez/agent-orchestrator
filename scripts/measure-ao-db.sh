@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Measures a saved copy of ao.db without changing it: table and index sizes,
-# free pages, and raw provider event counts by age. Prints no row contents.
+# free pages, and raw provider event counts by age. Prints no row contents and
+# no paths, also not in an error.
 #
 #   scripts/measure-ao-db.sh <copy of ao.db>
 #
@@ -13,7 +14,12 @@ if [ $# -ne 1 ] || [ ! -f "$db" ] || [ -L "$db" ]; then
 	echo "usage: ${0##*/} <copy of ao.db> (a regular file)" >&2
 	exit 2
 fi
-db="$(cd "$(dirname "$db")" && pwd -P)/$(basename "$db")"
+folder="$(cd "$(dirname "$db")" 2>/dev/null && pwd -P)" || folder=""
+if [ -z "$folder" ] || [ ! -r "$folder" ] || [ ! -r "$db" ]; then
+	echo "refused: no permission to read the file or its folder" >&2
+	exit 2
+fi
+db="$folder/$(basename "$db")"
 for suffix in -wal -shm -journal; do
 	if [ -e "$db$suffix" ]; then
 		echo "refused: a $suffix file is next to the database, so a service may be using it" >&2
@@ -21,17 +27,21 @@ for suffix in -wal -shm -journal; do
 	fi
 done
 
-work="$(mktemp -d "${TMPDIR:-/tmp}/measure-ao-db.XXXXXX")"
+if ! work="$(mktemp -d "${TMPDIR:-/tmp}/measure-ao-db.XXXXXX" 2>/dev/null)"; then
+	echo "refused: cannot create a temp folder" >&2
+	exit 2
+fi
 trap 'rm -rf "$work"' EXIT
 export SQLITE_TMPDIR="$work"
 
 state() {
-	stat -f 'size=%z changed=%Fm inode=%i' "$1" 2>/dev/null || stat -c 'size=%s changed=%.9Y inode=%i' "$1"
+	stat -f 'size=%z changed=%Fm inode=%i' "$1" 2>/dev/null ||
+		stat -c 'size=%s changed=%.9Y inode=%i' "$1" 2>/dev/null
 }
 snapshot() {
 	state "$db"
-	state "$(dirname "$db")"
-	ls -lan "$(dirname "$db")"
+	state "$folder"
+	ls -lan "$folder" 2>/dev/null
 }
 snapshot >"$work/before"
 echo "file before: $(head -1 "$work/before")"
@@ -42,7 +52,9 @@ query() {
 	echo
 	echo "== $1"
 	if ! sqlite3 -batch -init /dev/null -header -column "$uri" "$2" 2>"$work/error"; then
-		echo "not available: $(head -1 "$work/error")"
+		# sqlite3 can name the file in its error, so only known reasons are printed.
+		reason="$(grep -Eo -m1 'no such (column|table|function|module): [A-Za-z_.]+|unable to open database file|file is not a database|database disk image is malformed|disk I/O error|database or disk is full|unrecognized token|syntax error' "$work/error" | head -1)" || true
+		echo "not available: ${reason:-the query failed}"
 		failed=1
 	fi
 }
@@ -114,7 +126,8 @@ WITH ref AS MATERIALIZED (
     LEFT JOIN ok ON ok.branch_id = e.branch_id AND ok.conversation_id = e.conversation_id
         AND ok.session_id = e.session_id
 )
-SELECT CASE WHEN age < 7 THEN printf('%d to %d days', age, CAST(age AS INTEGER) + 1)
+SELECT CASE WHEN age IS NULL THEN 'no valid time'
+            WHEN age < 7 THEN printf('%d to %d days', age, CAST(age AS INTEGER) + 1)
             WHEN age < 14 THEN '7 to 14 days' WHEN age < 30 THEN '14 to 30 days'
             ELSE '30 days or more' END AS age_bucket,
        count(*) AS rows, sum(cleared) AS cleared,
