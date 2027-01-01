@@ -241,8 +241,14 @@ function refreshCachedNativeView(viewId: string, update: Partial<Omit<CachedNati
 }
 
 /** A cleared preview took its tab along: the panel drops it too, and opens Summary if it was selected. */
-function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsState): void {
+function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsState, restoreFocus = false): void {
 	if (change?.kind !== "preview-cleared") return;
+	const frame = restoreFocus && document.activeElement instanceof Element
+		? document.activeElement.closest('[data-testid^="inspector-tab-"]')
+		: null;
+	const strip = frame?.getAttribute("data-testid") === `inspector-tab-browser:${change.tabId}`
+		? frame.closest('[role="tablist"]')
+		: null;
 	const store = useUiStore.getState();
 	if (store.inspectorSessions[sessionId]?.agentViewsWaiting?.views.includes("browser")) releaseHeldView(sessionId, "browser");
 	const before = useUiStore.getState().inspectorSessions[sessionId];
@@ -254,6 +260,11 @@ function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsS
 	else if (before?.openTabs?.includes(cleared) && !useUiStore.getState().inspectorSessions[sessionId]?.openTabs?.some(isBrowserInspectorView)) {
 		store.reorderInspectorTabs(sessionId, ["browser"]);
 	}
+	if (strip) requestAnimationFrame(() => {
+		if (document.activeElement === document.body && useUiStore.getState().inspectorSessions[sessionId]?.isOpen && strip.getClientRects().length) {
+			strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+		}
+	});
 }
 
 export function resetClosedTabsForTest(): void {
@@ -1023,7 +1034,7 @@ export function useBrowserView({
 			}
 			tabsStateRef.current = state;
 			setTabsState(state);
-			dropClearedPreviewTab(sessionId, state);
+			dropClearedPreviewTab(sessionId, state, true);
 			const change = state.change;
 			if (change?.kind === "popup") {
 				showTabNotice("Opened new tab");

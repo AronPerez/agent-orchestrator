@@ -162,6 +162,16 @@ test("@P1 in a narrow window the cleared preview's tab is gone and the closed pa
 	await expect(tabRow(page).getByRole("tab")).toHaveCount(1);
 });
 
+test("@P1 clearing a focused preview moves focus to the selected inspector tab", async ({ page }) => {
+	await openApp(page, 1280);
+	await setPreview(page, previewUrl);
+	const preview = tabRow(page).getByRole("tab", { name: "Upload a file" });
+	await preview.focus();
+	await expect(preview).toBeFocused();
+	await setPreview(page, "");
+	await expect(tabRow(page).getByRole("tab", { name: "Summary" })).toBeFocused();
+});
+
 test("@P1 a held preview clears back to Files in a narrow window", async ({ page }) => {
 	await openApp(page, 390);
 	await openPanel(page);

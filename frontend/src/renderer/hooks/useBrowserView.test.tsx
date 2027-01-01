@@ -2515,6 +2515,58 @@ describe("useBrowserView", () => {
 		expect(bridge.navigate).toHaveBeenCalledTimes(2);
 	});
 
+	it.each(["tab", "close", "message", "other", "clicked elsewhere", "hidden"])('preserves focus appropriately when a preview clears (%s)', async (place) => {
+		const bridge = setupBridge();
+		const sessionId = "preview-focus";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		useUiStore.getState().setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: true, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const strip = document.createElement("div");
+		strip.setAttribute("role", "tablist");
+		vi.spyOn(strip, "getClientRects").mockReturnValue({ length: place === "hidden" ? 0 : 1 } as DOMRectList);
+		strip.innerHTML = '<div data-testid="inspector-tab-browser:t1"><button role="tab">Preview</button><button>Close</button></div><button role="tab" aria-selected="true">Summary</button><button role="tab">Other</button>';
+		const message = document.createElement("input");
+		message.value = "hello";
+		document.body.append(strip, message);
+		const frame = strip.querySelector<HTMLElement>('[data-testid="inspector-tab-browser:t1"]')!;
+		const [tab, close] = frame.querySelectorAll("button");
+		const [summary, other] = strip.querySelectorAll<HTMLButtonElement>(":scope > button");
+		const target = place === "close" ? close! : place === "message" ? message : place === "other" ? other! : tab!;
+		target.focus();
+		if (target === message) message.setSelectionRange(2, 2);
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const removed = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab: removed } }));
+		frame.remove();
+		if (place === "clicked elsewhere") message.focus();
+		act(() => callbacks.forEach((callback) => callback(0)));
+		expect(document.activeElement).toBe(place === "tab" || place === "close" ? summary : place === "clicked elsewhere" ? message : place === "hidden" ? document.body : target);
+		if (place === "message") expect(message.selectionStart).toBe(2);
+	});
+
+	it("does not move focus when a cached session's preview clears", async () => {
+		const bridge = setupBridge();
+		useUiStore.getState().setInspectorView("background", "browser:t1");
+		const { result, rerender } = renderHook(({ sessionId }) => useBrowserView({ sessionId, active: true, poppedOut: false }), { initialProps: { sessionId: "background" } });
+		await waitFor(() => expect(result.current.viewId).toBe("42:background"));
+		rerender({ sessionId: "visible" });
+		await waitFor(() => expect(result.current.viewId).toBe("42:visible"));
+		const frame = document.createElement("div");
+		frame.innerHTML = '<div role="tablist"><div data-testid="inspector-tab-browser:t1"><button role="tab">Current preview</button></div><button role="tab" aria-selected="true">Summary</button></div>';
+		document.body.append(frame);
+		const current = frame.querySelector("button")!;
+		current.focus();
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: "42:background", activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		act(() => callbacks.forEach((callback) => callback(0)));
+		expect(current).toHaveFocus();
+		expect(useUiStore.getState().inspectorSessions.background?.view).toBe("summary");
+	});
+
 	it("opens Summary when the cleared preview's tab was selected, and keeps a closed panel closed", async () => {
 		const bridge = setupBridge();
 		const sessionId = "preview-removal";
