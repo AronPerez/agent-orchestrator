@@ -13,7 +13,8 @@ import type { Swarm } from "./swarm-record";
 import type { SwarmFeedState } from "./useSwarmFeed";
 
 /** How long one step stays while playing. */
-export const REPLAY_STEP_MS = 1_550;
+export const REPLAY_STEP_MS = 1_350;
+const REPLAY_SPEEDS = [1, 2, 4, 8] as const;
 
 /** In a phone-width window everything to touch is at least 44px, the drawing's cards and buttons included. */
 const TOUCH = "max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_input]:h-11";
@@ -49,6 +50,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 	// A worker deleted since it was picked has no card to put back.
 	const picked = view.picked && !gone.includes(view.picked) ? view.picked : undefined;
 	const [playing, setPlaying] = useState(false);
+	const [speed, setSpeed] = useState<(typeof REPLAY_SPEEDS)[number]>(1);
 	const updates = swarmUpdates(swarm, feed.entries);
 	const held = at === undefined ? -1 : updates.findIndex((update) => update.id === at);
 	const last = updates.length - 1;
@@ -70,9 +72,9 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 			setPlaying(false);
 			return;
 		}
-		const timer = setTimeout(() => patchSwarmView(viewKey, { at: next }), REPLAY_STEP_MS);
+		const timer = setTimeout(() => patchSwarmView(viewKey, { at: next }), REPLAY_STEP_MS / speed);
 		return () => clearTimeout(timer);
-	}, [playing, atEnd, next, viewKey]);
+	}, [playing, atEnd, next, viewKey, speed]);
 	const move = (index: number) => {
 		setPlaying(false);
 		seek(index);
@@ -98,7 +100,6 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 		);
 	}
 	const time = words.time(step);
-	const kind = words.kind(step);
 	// Its message may be on an older page still on its way.
 	const nothingSaid = feed.hasEarlier && !feed.earlierStopped ? "swarm.replay.loading" : swarm.state === "open" ? "swarm.replay.empty" : "swarm.replay.none";
 	const newest = at === undefined || held < 0;
@@ -130,6 +131,9 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 				>
 					{playing ? <Pause aria-hidden="true" className="size-icon-sm" /> : <Play aria-hidden="true" className="size-icon-sm" />}
 				</Button>
+				<Button size="sm" type="button" variant="quiet" aria-label={t("swarm.replay.speed", { speed })} onClick={() => setSpeed(REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length]!)}>
+					{speed}×
+				</Button>
 				<input
 					type="range"
 					className="min-w-0 flex-1 accent-foreground"
@@ -139,6 +143,11 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 					aria-label={t("swarm.replay.position")}
 					aria-valuetext={t("swarm.replay.positionText", { ...VALUES_AS_TYPED, current: position + 1, total: updates.length, time })}
 					onChange={(event) => move(Number(event.target.value))}
+					onKeyDown={(event) => {
+						if (!event.shiftKey || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+						event.preventDefault();
+						move(Math.max(0, Math.min(last, position + (event.key === "ArrowRight" ? 10 : -10))));
+					}}
 				/>
 				<Button size="sm" type="button" variant="quiet" aria-pressed={live} onClick={() => move(last)}>
 					{t(swarm.state === "open" ? "swarm.replay.live" : "swarm.replay.latest")}
@@ -155,7 +164,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 					patchSwarmView(viewKey, { picked: sessionId === picked ? undefined : sessionId });
 				}}
 			/>
-			<div className="flex flex-col gap-1.5 border-t border-border pt-2" aria-live={playing ? "off" : "polite"}>
+			<div className="flex flex-col gap-1.5" aria-live={playing ? "off" : "polite"}>
 				<div className="flex items-center justify-between gap-1">
 					<Button size="icon-sm" type="button" variant="quiet" disabled={position === 0} aria-label={t("swarm.replay.previous")} onClick={() => move(position - 1)}>
 						<ChevronLeft aria-hidden="true" className="size-icon-sm" />
@@ -169,7 +178,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 						</span>
 					) : (
 						<span className="min-w-0 text-center text-xs text-muted-foreground tabular-nums">
-							{[`${position + 1} / ${updates.length}`, kind, time].filter(Boolean).join(" · ")}
+							{`${position + 1} / ${updates.length}`}
 						</span>
 					)}
 					<Button size="icon-sm" type="button" variant="quiet" disabled={position === last} aria-label={t("swarm.replay.next")} onClick={() => move(position + 1)}>

@@ -270,20 +270,20 @@ describe("Swarm replay", () => {
 		panel();
 		(await screen.findByRole("tab", { name: "Workers" })).focus();
 		await userEvent.keyboard("{ArrowRight}{ArrowRight}");
-		expect(await step(`5 / 5 · Message · ${clock(5)}`)).toBeInTheDocument();
+		expect(await step(`5 / 5`)).toBeInTheDocument();
 		expect(screen.getByRole("slider", { name: "Replay position" })).toHaveAttribute("aria-valuetext", `5 of 5, ${clock(5)}`);
 		expect(screen.getByRole("button", { name: "Live" })).toHaveAttribute("aria-pressed", "true");
 		expect(screen.getByRole("button", { name: "Next update" })).toBeDisabled();
 
 		screen.getByRole("button", { name: "Previous update" }).focus();
 		await userEvent.keyboard("{Enter}");
-		expect(await step(`4 / 5 · Message · ${clock(4)}`)).toBeInTheDocument();
+		expect(await step(`4 / 5`)).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Live" })).toHaveAttribute("aria-pressed", "false");
 
 		fireEvent.change(screen.getByRole("slider"), { target: { value: "1" } });
-		expect(await step(`2 / 5 · Message · ${clock(2)}`)).toBeInTheDocument();
+		expect(await step(`2 / 5`)).toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Live" }));
-		expect(await step(`5 / 5 · Message · ${clock(5)}`)).toBeInTheDocument();
+		expect(await step(`5 / 5`)).toBeInTheDocument();
 	});
 
 	it("holds its step as new entries arrive, unless it follows the newest", async () => {
@@ -293,31 +293,49 @@ describe("Swarm replay", () => {
 		await userEvent.click(await screen.findByRole("button", { name: "Previous update" }));
 		service.write(feedEntry(3));
 		await readAgain(client);
-		expect(await step(`1 / 3 · Message · ${clock(1)}`)).toBeInTheDocument();
+		expect(await step(`1 / 3`)).toBeInTheDocument();
 
 		await userEvent.click(screen.getByRole("button", { name: "Live" }));
 		service.write(feedEntry(4));
 		await readAgain(client);
-		expect(await step(`4 / 4 · Message · ${clock(4)}`)).toBeInTheDocument();
+		expect(await step(`4 / 4`)).toBeInTheDocument();
 	});
 
 	it("plays from the start to the end and stops there", async () => {
 		service.write(feedEntry(1), feedEntry(2), feedEntry(3));
 		const { redraw } = panel();
 		await openTab("Fleet");
-		await step(`3 / 3 · Message · ${clock(3)}`);
+		await step(`3 / 3`);
 		vi.useFakeTimers();
 
 		fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
-		expect(screen.getByText(`1 / 3 · Message · ${clock(1)}`)).toBeInTheDocument();
+		expect(screen.getByText(`1 / 3`)).toBeInTheDocument();
 		// A redraw part way through does not start the step over.
 		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS - 100));
 		redraw(<SwarmPanel swarm={feedSwarm()} onToggleMaximized={vi.fn()} />);
 		act(() => void vi.advanceTimersByTime(100));
-		expect(screen.getByText(`2 / 3 · Message · ${clock(2)}`)).toBeInTheDocument();
+		expect(screen.getByText(`2 / 3`)).toBeInTheDocument();
 		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS));
-		expect(screen.getByText(`3 / 3 · Message · ${clock(3)}`)).toBeInTheDocument();
+		expect(screen.getByText(`3 / 3`)).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Play replay" })).toBeInTheDocument();
+	});
+
+
+	it("changes replay speed while playing and moves ten steps with Shift", async () => {
+		service.write(...Array.from({ length: 15 }, (_, index) => feedEntry(index + 1)));
+		panel();
+		await openTab("Fleet");
+		await step(`15 / 15`);
+		fireEvent.keyDown(screen.getByRole("slider"), { key: "ArrowLeft", shiftKey: true });
+		expect(screen.getByText(`5 / 15`)).toBeInTheDocument();
+		vi.useFakeTimers();
+		fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
+		act(() => void vi.advanceTimersByTime(100));
+		fireEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
+		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS / 2 - 1));
+		expect(screen.getByText(`5 / 15`)).toBeInTheDocument();
+		act(() => void vi.advanceTimersByTime(1));
+		expect(screen.getByText(`6 / 15`)).toBeInTheDocument();
 	});
 
 	describe("while its history loads", () => {
@@ -338,7 +356,7 @@ describe("Swarm replay", () => {
 			service.waiting.at(-1)!.answer();
 			await pass();
 		};
-		const at = (current: number, total: number, minute: number) => screen.getByText(`${current} / ${total} · Message · ${clock(minute)}`);
+		const at = (current: number, total: number, _minute: number) => screen.getByText(`${current} / ${total}`);
 		const retry = () => screen.getByRole("button", { name: "Retry" });
 
 		it("says so before the first page", async () => {
