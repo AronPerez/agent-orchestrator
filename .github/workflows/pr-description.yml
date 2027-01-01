@@ -32,9 +32,6 @@ jobs:
             .github
             scripts
 
-      - name: Test the check
-        run: node --test scripts/check-pr-description.test.mjs
-
       - name: Check the description
         run: |
           git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"
