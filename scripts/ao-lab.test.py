@@ -1015,8 +1015,7 @@ for _ in range(600):
         self.assert_running(far_daemon, far_host)
         self.assertEqual({path: path.read_bytes() for path in far.rglob("*") if path.is_file()}, files)
 
-    @hosted_only
-    def test_end_refuses_a_false_claim_to_a_lab_outside_system_temp(self):
+    def check_false_claim(self, only):
         near, near_daemon, near_host = self.start_lab()
         scratch, far, far_daemon, far_host = self.start_lab_outside_system_temp()
         running = (near_daemon, near_host, far_daemon, far_host)
@@ -1038,6 +1037,8 @@ for _ in range(600):
         for claim, root, token in (("wrong token", far, "0" * 64), ("copied token", far, owner),
                                    ("no registration", far.with_name("lab-unregistered"), owner),
                                    ("link", link / far.name, owner)):
+            if claim != only:
+                continue
             with self.subTest(claim=claim):
                 claimant = self.process(int(subprocess.check_output(
                     [sys.executable, "-c", launcher, self.fixture], text=True, timeout=30,
@@ -1048,6 +1049,9 @@ for _ in range(600):
                 self.assertNotIn(far_daemon, refused_for(claimant["pid"]))
                 self.reap_fixture([claimant])
 
+        if only:
+            return
+
         marker = scratch / ".git"
         for name, spoil, restore in (
             ("other users can write", lambda: scratch.chmod(0o770), lambda: scratch.chmod(0o700)),
@@ -1057,6 +1061,27 @@ for _ in range(600):
                 spoil()
                 refused_for(far_daemon)
                 restore()
+
+    @hosted_only
+    def test_end_refuses_a_false_claim_to_a_lab_outside_system_temp(self):
+        # The part after the claims: a folder that is no longer accepted.
+        self.check_false_claim(None)
+
+    @hosted_only
+    def test_false_claim_wrong_token(self):
+        self.check_false_claim("wrong token")
+
+    @hosted_only
+    def test_false_claim_copied_token(self):
+        self.check_false_claim("copied token")
+
+    @hosted_only
+    def test_false_claim_no_registration(self):
+        self.check_false_claim("no registration")
+
+    @hosted_only
+    def test_false_claim_link(self):
+        self.check_false_claim("link")
 
     @hosted_only
     def test_lab_outside_system_temp_is_recognised_only_on_an_accepted_folder_and_drive(self):
