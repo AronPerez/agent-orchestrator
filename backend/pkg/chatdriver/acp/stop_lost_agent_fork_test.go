@@ -142,7 +142,10 @@ func TestAStopOfALivingChatIsUnchanged(t *testing.T) {
 	if _, err := s.manager.ExitAgent(t.Context(), s.session); err != nil {
 		t.Fatal(err)
 	}
-	s.waitForTurns(domain.TurnStateInterrupted)
+	eventually(t, "the turn never ended", func() bool {
+		turns := s.turns()
+		return len(turns) == 1 && turns[0].State.Terminal()
+	})
 	if _, err := s.manager.ExitAgent(t.Context(), s.session); !errors.Is(err, sessionmanager.ErrAgentExited) {
 		t.Fatalf("a second stop = %v, want the agent exited", err)
 	}
