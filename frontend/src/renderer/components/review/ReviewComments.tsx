@@ -44,10 +44,13 @@ export type ReviewCommentActions = {
 
 const verdictTone: Record<ReviewReviewerStatus, string> = {
 	approved: "text-success",
-	changes_requested: "text-status-in-review",
+	changes_requested: "text-status-in-review-text",
 	commented: "text-muted-foreground",
 	pending: "text-passive",
 };
+
+/** The dot keeps the review amber; its word is darker in light mode. */
+const verdictDot: Partial<Record<ReviewReviewerStatus, string>> = { changes_requested: "text-status-in-review" };
 
 const verdictKey = {
 	approved: "inspector.review.approved",
@@ -301,7 +304,7 @@ function ReviewPRBlockView({
 				</span>
 				{/* Open, the tabs carry the counts; folded, the header says what is waiting. */}
 				{!open ? (
-					<span className={cn("mt-0.5 shrink-0 whitespace-nowrap text-caption", openComments.length > 0 ? "font-medium text-status-in-review" : "text-passive")}>
+					<span className={cn("mt-0.5 shrink-0 whitespace-nowrap text-caption", openComments.length > 0 ? "font-medium text-status-in-review-text" : "text-passive")}>
 						{openComments.length > 0 ? t("inspector.review.openCount", { count: openComments.length }) : t("inspector.review.allResolved")}
 					</span>
 				) : null}
@@ -421,7 +424,7 @@ function ReviewersMenu({ actions, block }: { actions: ReviewCommentActions; bloc
 							<span className={cn("ml-auto inline-flex shrink-0 items-center gap-1.5 text-caption font-medium", failed.has(rowKey) ? "text-error" : verdictTone[status])}>
 								{failed.has(rowKey) ? t("inspector.rereviewRequestFailed") : (
 									<>
-										<span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+										<span aria-hidden="true" className={cn("size-1.5 rounded-full bg-current", verdictDot[status])} />
 										{t(verdictKey[status])}
 									</>
 								)}
@@ -579,7 +582,7 @@ function ReviewCommentRow({
 
 	const where = comment.kind === "summary" && comment.verdict ? (
 		<span className={cn("inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-caption font-medium", verdictTone[comment.verdict])}>
-			<span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
+			<span aria-hidden="true" className={cn("size-1.5 rounded-full bg-current", verdictDot[comment.verdict])} />
 			{t(verdictKey[comment.verdict])}
 		</span>
 	) : location ? (

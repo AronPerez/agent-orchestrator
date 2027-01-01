@@ -673,8 +673,8 @@ export function PRComments({ detailsFailed, detailsUnsupported, hostId, linked, 
 						roomy
 						sent={sent.has(item.key)}
 						status={verdict === "commented" ? null : (
-							<span className={cn("inline-flex shrink-0 items-center gap-0.5 text-caption font-medium", verdict === "approved" ? "text-success" : "text-status-in-review")}>
-								{verdict === "approved" ? <CircleCheck aria-hidden="true" className="size-icon-xs" /> : <CircleAlert aria-hidden="true" className="size-icon-xs" />}
+							<span className={cn("inline-flex shrink-0 items-center gap-0.5 text-caption font-medium", verdict === "approved" ? "text-success" : "text-status-in-review-text")}>
+								{verdict === "approved" ? <CircleCheck aria-hidden="true" className="size-icon-xs" /> : <CircleAlert aria-hidden="true" className="size-icon-xs text-status-in-review" />}
 								{t(`pr.comments.verdict.${verdict}`)}
 							</span>
 						)}

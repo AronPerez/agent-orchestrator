@@ -177,6 +177,14 @@ jobs:
         if: matrix.shard == 0
         run: go test -count=1 -timeout=15m ./internal/storage/sqlite
 
+      # Without a build stamp these four skip themselves and go test still passes, so count them.
+      - name: Test update recovery with a build stamp
+        if: matrix.shard == 0
+        shell: bash
+        run: |
+          go test -count=1 -v -timeout=5m -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=linux-ci" -run '^(TestUnmanagedFailedMigrationRetryKeepsOneSnapshot|TestStoppedSelectedHostRecoversBeforeWriter|TestHostUpdateRecoversAbruptWriterExit|TestUpdateCopyKeepsRetryTrackingWhenTheWALHadRows)$' ./internal/storage/sqlite | tee "$RUNNER_TEMP/update-recovery.log"
+          test "$(grep -c '^--- PASS: ' "$RUNNER_TEMP/update-recovery.log")" = 4 || { echo "::error::An update recovery test was skipped or renamed"; exit 1; }
+
   # Keep the existing required check as the gate for every backend race test.
   build-test:
     if: ${{ always() && (github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))) }}

@@ -43,10 +43,10 @@ const STATE_KEYS = {
 	stopped: "chat.subagent.state.stopped",
 } as const satisfies Record<SwarmPanelState, string>;
 
-const STATE_TONES: Partial<Record<SwarmPanelState, string>> = { needsYou: "text-status-in-review", finished: "text-success" };
+const STATE_TONES: Partial<Record<SwarmPanelState, string>> = { needsYou: "text-status-in-review-text", finished: "text-success" };
 
 const WORKER_STATES = {
-	needsYou: { label: "decisions.state.needsYou", icon: <SessionMarkerIcon aria-hidden="true" marker="input" />, tone: "text-status-in-review" },
+	needsYou: { label: "decisions.state.needsYou", icon: <SessionMarkerIcon aria-hidden="true" marker="input" />, tone: "text-status-in-review-text" },
 	working: { label: "chat.subagent.state.working", icon: <span aria-hidden="true" className="size-1.5 rounded-full bg-status-working" />, tone: "text-muted-foreground" },
 	waiting: { label: "swarm.worker.waiting", icon: <Clock3 aria-hidden="true" className="size-icon-xs" />, tone: "text-muted-foreground" },
 	done: { label: "chat.subagent.state.done", icon: <CircleCheck aria-hidden="true" className="size-icon-xs text-success" />, tone: "text-muted-foreground" },

@@ -1946,7 +1946,7 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 		_, err = db.ExecContext(ctx, `
 			WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i < ?)
 			INSERT INTO conversation_provider_events (conversation_id, session_id, provider_event_id, method, payload_json, received_at, branch_id)
-			SELECT ?, ?, printf('test-%d', i), 'message.delta', '{"kind":"message.delta"}', ?, ? FROM rows`,
+			SELECT ?, ?, printf('test-%d', i), 'message.delta', printf('{"kind":"message.delta","text":"%s"}', hex(zeroblob(1700))), ?, ? FROM rows`,
 			count, conv.ID, rec.ID, old, conv.ActiveBranchID)
 		if err != nil {
 			t.Fatal(err)
@@ -1971,12 +1971,31 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 	}
 
 	log := slog.New(slog.DiscardHandler)
-	protected := seed("protected-prefix", providerEventBatchSize*providerEventBatches)
+	oneWindow := func() {
+		t.Helper()
+		runProviderEventRetention(ctx, store, log, dir, 0)
+	}
+	dayLater := func() {
+		t.Helper()
+		yesterday := time.Now().Add(-providerEventPassEvery)
+		if err := os.Chtimes(filepath.Join(dir, "provider-event-retention.cursor"), yesterday, yesterday); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pages := func() (used, free int64) {
+		t.Helper()
+		if err := db.QueryRowContext(ctx, "SELECT page_count - freelist_count, freelist_count FROM pragma_page_count, pragma_freelist_count").Scan(&used, &free); err != nil {
+			t.Fatal(err)
+		}
+		return used, free
+	}
+
+	protected := seed("protected-prefix", providerEventBatchSize)
 	eligible := seed("eligible-tail", 1)
 	archive(eligible)
-	maintainProviderEventArchive(ctx, store, log, dir)
+	oneWindow()
 	assertPayload(eligible, true)
-	seed("new-arrivals", providerEventBatchSize*providerEventBatches)
+	arrivals := seed("new-arrivals", providerEventBatchSize)
 
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
@@ -1985,11 +2004,33 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	maintainProviderEventArchive(ctx, store, log, dir)
+	oneWindow()
 	assertPayload(eligible, false)
 	assertPayload(protected, true)
 
+	before, _ := pages()
 	archive(protected)
-	maintainProviderEventArchive(ctx, store, log, dir)
+	dayLater()
+	oneWindow()
 	assertPayload(protected, false)
+
+	archive(arrivals)
+	oneWindow()
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(arrivals, false)
+	after, free := pages()
+	if before-after <= 2*providerEventPageLimit {
+		t.Fatalf("pages in use = %d, before %d: emptied rows no longer share pages", after, before)
+	}
+	if free >= providerEventPageLimit {
+		t.Fatalf("free pages left in the file = %d, want fewer than %d", free, providerEventPageLimit)
+	}
+
+	late := seed("late", 1)
+	archive(late)
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(late, true)
+	dayLater()
+	maintainProviderEventArchive(ctx, store, log, dir)
+	assertPayload(late, false)
 }
