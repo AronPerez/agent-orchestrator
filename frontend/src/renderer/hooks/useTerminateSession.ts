@@ -33,7 +33,7 @@ type TerminateSessionOptions = {
 
 export const terminateSessionMutationKey = ["terminate-session"] as const;
 
-const ARCHIVE_ERROR_TOAST_MS = 12_000;
+export const ARCHIVE_ERROR_TOAST_MS = 12_000;
 
 /**
  * The session to archive. `deleteArtifacts` asks the daemon, or the control

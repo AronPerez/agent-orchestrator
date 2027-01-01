@@ -38,6 +38,7 @@ import { Activity, Archive, ArrowLeft, Bot, Check, ChevronLeft, ChevronRight, Ci
 import { useCanChangeManagers } from "../hooks/useCanChangeManagers";
 import { useCanStartForManagers } from "../hooks/useCanStartForManagers";
 import { useUiStore } from "../stores/ui-store";
+import { ARCHIVE_ERROR_TOAST_MS, useTerminateSession } from "../hooks/useTerminateSession";
 import { fleetReturnConflicts, sessionRollupStatus, stateView, type FleetReturn } from "../hooks/useOpenFleetSession";
 import { useFleetListEntries, type FleetListEvents } from "../hooks/useFleetListEntries";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -51,7 +52,7 @@ import { fleetTeams } from "../lib/fleet-team-list";
 import { LOCAL_HOST, sessionUiKey } from "../lib/hosts";
 import { getSessionStatusView, sessionNeedsInput } from "../lib/session-presentation";
 import { cn } from "../lib/utils";
-import { CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
+import { canArchiveWorkerSession, CLOUD_PROJECT_KIND, type WorkspaceSession, type WorkspaceSummary } from "../types/workspace";
 import { FleetCanvas, type FleetCanvasCard, type FleetCanvasHandle, type FleetMapHandle } from "./FleetCanvas";
 import { EmptyState } from "./EmptyState";
 import { FleetManagerPicker } from "./FleetManagerPicker";
@@ -59,6 +60,7 @@ import { FleetPath, type FleetPathStep } from "./FleetPath";
 import { FleetSessionDetails } from "./FleetSessionDetails";
 import { FleetTeamList, type FleetTeamEntry, type FleetTeamSection } from "./FleetTeamList";
 import { FilterChip, ToolbarSearch } from "./PageToolbar";
+import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
 import { Button } from "./ui/button";
 import { CloseButton } from "./ui/close-button";
 import {
@@ -758,7 +760,36 @@ function machinesWithWork(
 	return machines;
 }
 
+/** Mounted only while it asks; the archive goes on without it. */
+function FleetArchiveDialog({ session, failureToast, onClose }: { session: WorkspaceSession; failureToast: boolean; onClose: () => void }) {
+	const { t } = useTranslation();
+	const { mutateAsync } = useTerminateSession();
+	const archive = async ({ deleteArtifacts }: SessionArchiveChoice) => {
+		onClose();
+		try {
+			await mutateAsync({ ...session, deleteArtifacts });
+		} catch (error) {
+			if (!failureToast) return;
+			useUiStore.getState().showGlobalToast(t("shell.couldNotArchiveNamed", { name: session.title }), error instanceof Error ? error.message : undefined, {
+				tone: "error",
+				dismissible: true,
+				durationMs: ARCHIVE_ERROR_TOAST_MS,
+				dedupeKey: `archive-failed:${sessionUiKey(session.id, session.hostId)}`,
+			});
+		}
+	};
+	return (
+		<SessionArchiveDialog
+			onConfirm={(choice) => void archive(choice)}
+			onOpenChange={(open) => { if (!open) onClose(); }}
+			open
+			session={session}
+		/>
+	);
+}
+
 export function FleetOverview({
+	archiveFailureToast = false,
 	localHostId,
 	localWorkspaces,
 	localWorkspacesLoaded = true,
@@ -795,6 +826,8 @@ export function FleetOverview({
 	 * project with exactly this ID on exactly this machine is drawn.
 	 */
 	scope?: { projectId: string; machineId: string };
+	/** For a page that does not report refused archives itself, as a project's page does. */
+	archiveFailureToast?: boolean;
 	/** This computer's stable daemon host ID, used by remote rows to address local parents. */
 	localHostId?: string;
 	localWorkspaces: readonly WorkspaceSummary[];
@@ -884,10 +917,14 @@ export function FleetOverview({
 	const searchRef = searchInputRef ?? ownSearchRef;
 	const searchRequested = useRef(false);
 	/** The session whose card or row the menu was opened on, and what it offered then: an open menu does not grow. */
-	const [menu, setMenu] = useState<{ key: string; change: boolean; start: boolean }>();
+	const [menu, setMenu] = useState<{ key: string; change: boolean; start: boolean; archive: boolean }>();
 	const pickerRequested = useRef<string>(undefined);
 	/** Whose manager is being chosen, and the button that asked; without one the keyboard returns to the card. */
 	const [picking, setPicking] = useState<{ key: string; button?: HTMLElement }>();
+	const archiveRequested = useRef<string>(undefined);
+	const [archivingKey, setArchivingKey] = useState<string>();
+	/** The card the archive was asked from, until the keyboard has a place without it. */
+	const archivedFrom = useRef<{ key: string; card: Element | null }>(undefined);
 	const hostsById = useMemo(() => new Map(remoteHosts.map((host) => [host.hostId, host])), [remoteHosts]);
 	const refusedHostIds = useMemo(
 		() => new Set(remoteHosts.filter((host) => host.failureReason === "unauthorized").map((host) => host.hostId)),
@@ -1790,13 +1827,28 @@ export function FleetOverview({
 			},
 		};
 	};
+	const archivableSession = (key?: string) => {
+		const source = key ? sessionsByKey.get(key)?.source : undefined;
+		return source && canArchiveWorkerSession(source) ? source : undefined;
+	};
+	const canReach = ({ hostId }: WorkspaceSession) => !hostId || (hostsById.get(hostId)?.status === "connected" && !refusedHostIds.has(hostId));
 	const openMenuOn = (target: Element) => {
 		const key = target.closest("[data-fleet-session]")?.getAttribute("data-fleet-session");
-		setMenu(key ? { key, change: Boolean(changeableRow(key)), start: Boolean(startableRow(key)) } : undefined);
+		const archivable = archivableSession(key ?? undefined);
+		setMenu(key ? {
+			key,
+			change: Boolean(changeableRow(key)),
+			start: Boolean(startableRow(key)),
+			archive: archivable !== undefined && canReach(archivable),
+		} : undefined);
 	};
 	const changeRow = menu?.change ? changeableRow(menu.key) : undefined;
 	const startRow = menu?.start ? startableRow(menu.key) : undefined;
-	const menuRow = changeRow ?? startRow;
+	const toArchive = menu?.archive ? archivableSession(menu.key) : undefined;
+	const menuSession = (changeRow ?? startRow)?.node.session ?? toArchive;
+	const archivingSession = archivableSession(archivingKey);
+	// Archived elsewhere or gone meanwhile.
+	if (archivingKey && !archivingSession) setArchivingKey(undefined);
 	const pickerRow = changeableRow(picking?.key);
 	// Its session closed or left meanwhile.
 	if (picking && !pickerRow) setPicking(undefined);
@@ -1872,6 +1924,20 @@ export function FleetOverview({
 			if (entry) listRef.current?.focusCard(entry);
 			else listRef.current?.focusTabStop();
 		}
+	});
+	useEffect(() => {
+		const from = archivedFrom.current;
+		if (!from || archivingKey) return;
+		const active = document.activeElement;
+		if (active && active !== document.body) {
+			if (active !== from.card) archivedFrom.current = undefined;
+			return;
+		}
+		// While its card is there, the closing confirmation gives it the keyboard.
+		if (from.card?.isConnected) return;
+		archivedFrom.current = undefined;
+		if (listed && hasEntry(from.key)) listRef.current?.focusCard(from.key);
+		else focusMap();
 	});
 	useEffect(() => {
 		if (openedOnKey) listRef.current?.revealCard(openedOnKey);
@@ -2089,6 +2155,16 @@ export function FleetOverview({
 								pickerRequested.current = undefined;
 								return;
 							}
+							if (archiveRequested.current) {
+								event.preventDefault();
+								const key = archiveRequested.current;
+								archiveRequested.current = undefined;
+								// The confirmation gives the keyboard back to what has it as it opens.
+								drawnView()?.focusCard(key);
+								archivedFrom.current = { key, card: document.activeElement };
+								setArchivingKey(key);
+								return;
+							}
 							if (searchRequested.current) {
 								searchRequested.current = false;
 								event.preventDefault();
@@ -2105,11 +2181,13 @@ export function FleetOverview({
 							}
 						}}
 					>
-						{menuRow ? (
+						{menuSession ? (
 							<>
-								<ContextMenuLabel>{menuRow.node.session.title}</ContextMenuLabel>
+								<ContextMenuLabel>{menuSession.title}</ContextMenuLabel>
 								{changeRow ? <ContextMenuItem disabled={isChanging(changeRow)} onSelect={() => { pickerRequested.current = changeRow.key; }}>{t("fleet.changeManager")}</ContextMenuItem> : null}
 								{startRow ? <ContextMenuItem onSelect={() => startTaskFor(startRow)}>{t("fleet.newTaskForManager")}</ContextMenuItem> : null}
+								{toArchive && (changeRow || startRow) ? <ContextMenuSeparator /> : null}
+								{toArchive ? <ContextMenuItem onSelect={() => { archiveRequested.current = menu?.key; }}>{t("shell.archiveSession")}</ContextMenuItem> : null}
 								<ContextMenuSeparator />
 							</>
 						) : null}
@@ -2204,6 +2282,7 @@ export function FleetOverview({
 					}}
 				/>
 			) : null}
+			{archivingSession ? <FleetArchiveDialog failureToast={archiveFailureToast} onClose={() => setArchivingKey(undefined)} session={archivingSession} /> : null}
 			<span aria-live="polite" className="sr-only">{announcedCount.text}</span>
 		</section>
 	);

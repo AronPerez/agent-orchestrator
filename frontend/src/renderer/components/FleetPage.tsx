@@ -20,6 +20,7 @@ export function FleetPage() {
 			<PageTopbar lead={<PageTopbarTitle>{t("fleet.tab")}</PageTopbarTitle>} />
 			{localWorkspaces.isError ? <p className="px-4 py-2 text-xs text-destructive" role="alert">{t(localWorkspaces.data === undefined ? "shell.couldNotLoadSessions" : "fleet.stale")}</p> : null}
 			<FleetOverview
+				archiveFailureToast
 				localHostId={localHostId}
 				localWorkspaces={localWorkspaces.data ?? []}
 				localWorkspacesLoaded={localWorkspaces.data !== undefined}
