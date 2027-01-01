@@ -37,10 +37,19 @@ type lostReviewer struct {
 	// failedCommits counts the closes of the reviewer's work that still fail.
 	failedCommits atomic.Int32
 	onAppend      func(stored bool)
+	onProjected   func(string)
 	agent         func(*fakeConversation) ports.ChatConversation
 	ids           atomic.Uint64
 	// onReleasedList runs once the service has read which reviewers were given up.
 	onReleasedList func()
+}
+
+func (s failingCommits) ProjectReviewProviderEvent(ctx context.Context, conversationID string, session domain.SessionID, reviewID, generation, providerEventID, method, payloadJSON string, now time.Time, project func(context.Context) error) (bool, error) {
+	projected, err := s.Store.ProjectReviewProviderEvent(ctx, conversationID, session, reviewID, generation, providerEventID, method, payloadJSON, now, project)
+	if s.r.onProjected != nil {
+		s.r.onProjected(method)
+	}
+	return projected, err
 }
 
 // errOnlyHostExited is a stop that found the host killed and its agent gone.

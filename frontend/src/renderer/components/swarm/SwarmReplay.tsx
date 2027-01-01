@@ -55,7 +55,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 	const held = at === undefined ? -1 : updates.findIndex((update) => update.id === at);
 	const last = updates.length - 1;
 	const standing = held < 0 ? last : held;
-	const latest = picked && updates.findLastIndex((update) => [update.from, update.to].some((party) => swarmMember(swarm, party?.sessionId) === picked));
+	const latest = picked ? updates.findLastIndex((update) => [update.from, update.to].some((party) => swarmMember(swarm, party?.sessionId) === picked)) : undefined;
 	/** A picked worker shows its own latest message, and none where it has none. */
 	const silent = latest === -1;
 	const position = latest === undefined || silent ? standing : latest;
