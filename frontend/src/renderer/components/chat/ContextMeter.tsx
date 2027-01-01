@@ -56,7 +56,7 @@ const RING: Record<Severity, string> = {
 /** The card's percentage: plain at normal fullness, in the ring's colour once it warns. */
 const PERCENT: Record<Severity, string> = {
 	normal: "text-foreground",
-	warn: "text-status-in-review",
+	warn: "text-status-in-review-text",
 	critical: "text-status-exited",
 };
 

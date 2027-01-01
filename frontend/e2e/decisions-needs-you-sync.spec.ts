@@ -21,7 +21,7 @@ test("decisions: unreachable machines appear above waiting and empty lists, then
 	await openWithStatus(page, waitingCalls(["Which route should we take?"]));
 	const line = page.getByText("Birch workstation is not answering; last synced 3 hours ago · Willow tablet is not answering", { exact: true });
 	await expect(line).toBeVisible();
-	await expect(line).toHaveClass(/text-status-in-review/);
+	await expect(line).toHaveClass(/text-status-in-review-text/);
 	expect(await line.evaluate((el) => el.compareDocumentPosition(document.querySelector('[aria-label="Calls that need you"]')!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 	await page.unroute(api);
 	let failures = 0;
