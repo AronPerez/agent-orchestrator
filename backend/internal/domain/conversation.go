@@ -988,6 +988,8 @@ type ConversationMessage struct {
 	// exposes it through the conversation message response.
 	AuthoredByUser     bool `json:"-"`
 	SpawnOpeningPrompt bool `json:"-"`
+	// WhileWaking has the message saved although its chat no longer sleeps and has no agent yet. It is not stored.
+	WhileWaking bool `json:"-"`
 	// StartedInSessionID and StartedFrom are read only when a goal is written, for its swarm record.
 	StartedInSessionID SessionID `json:"-"`
 	StartedFrom        string    `json:"-"`

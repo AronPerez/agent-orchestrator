@@ -2069,8 +2069,7 @@ func (s *Service) Send(
 		}
 		return domain.ConversationTurn{}, writerErr
 	}
-	sharedClaudeImport := record.Harness == domain.HarnessClaudeCode && record.Metadata.ImportSource != nil &&
-		record.Metadata.ProviderConversationID == cmp.Or(record.Metadata.ImportSource.ResumeNativeID, record.Metadata.ImportSource.NativeID)
+	sharedClaudeImport := sharesClaudeHistory(record)
 	if restarting && !sharedClaudeImport {
 		defer s.startBackgroundWake(id)
 	}
@@ -2142,11 +2141,13 @@ func (s *Service) Send(
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, orchestratorNote)
 	msg.Text = reportsvc.AppendNoteToUserMessage(msg.Text, msg.AgentNote)
 	var turn domain.ConversationTurn
-	if record.ProvisionState.IsProvisioning() || record.HibernatedAt != nil || behindAccountMove {
+	waking := !behindAccountMove && s.startsWithoutAgent(record)
+	if record.ProvisionState.IsProvisioning() || record.HibernatedAt != nil || behindAccountMove || waking {
 		// Keep messages on the durable queue until provisioning finishes so a
 		// new message cannot overtake the opening prompt during handoff.
-		turn, err = s.queueWithoutController(ctx, record, msg, behindAccountMove, false)
+		turn, err = s.queueWithoutAgent(ctx, record, msg, behindAccountMove, waking)
 		if errors.Is(err, ErrNotProvisioning) {
+			waking = false
 			// Startup may have become ready after the first read. The store
 			// refused a stale queue append; hand the message to its controller.
 			latest, readErr := s.requireChatSession(ctx, id)
@@ -2164,7 +2165,7 @@ func (s *Service) Send(
 				}
 			}
 		}
-		if err == nil && record.HibernatedAt != nil && turn.ID != "" {
+		if err == nil && (record.HibernatedAt != nil || waking) && turn.ID != "" {
 			s.startBackgroundWake(id)
 		}
 	} else {
@@ -4448,7 +4449,8 @@ func (s *Service) relayChatTurn(
 			stoppedForOtherWriter = true
 			continue
 		}
-		if record.HibernatedAt != nil {
+		waking := s.startsWithoutAgent(record)
+		if record.HibernatedAt != nil || waking {
 			if err := s.refuseIfHeldAsleep(ctx, id, msg); err != nil {
 				return domain.ConversationTurn{}, err
 			}
@@ -4458,7 +4460,7 @@ func (s *Service) relayChatTurn(
 					return domain.ConversationTurn{}, err
 				}
 			}
-			turn, err := s.queueWithoutController(ctx, record, queued, false, false)
+			turn, err := s.queueWithoutAgent(ctx, record, queued, false, waking)
 			if err == nil {
 				if turn.ID == "" {
 					return s.retriedSendTurn(ctx, id, msg), nil

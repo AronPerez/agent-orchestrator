@@ -203,8 +203,7 @@ func TestAMessageSentWhileAnOpenedChatStartsSlowlyIsSent(t *testing.T) {
 	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
 		t.Run(point, func(t *testing.T) {
 			w := newSlowStart(t, point)
-			opened := make(chan error, 1)
-			go func() { opened <- w.svc.SetChatView(context.Background(), testSession, "view-1", true) }()
+			opened := w.opens()
 			w.awaitHeld(point)
 			sent := w.sends("typed while it opens")
 			select {
@@ -246,77 +245,134 @@ func TestARelayedMessageDuringASlowStartIsSavedAtOnce(t *testing.T) {
 	}
 }
 
-func TestAMessageSentDuringASlowStartWaitsForASendHold(t *testing.T) {
-	w := newSlowStart(t, whileTheAgentLoads)
-	w.send("first")
-	w.awaitHeld(whileTheAgentLoads)
-	releaseSends := w.svc.HoldSends(testSession)
-	second := w.sends("second")
-	if slices.Contains(w.savedTexts(), "second") {
-		t.Error("the message did not wait for the hold")
-	}
-	w.gets("first")
-	releaseSends()
-	if err := <-second; err != nil {
-		t.Errorf("send: %v", err)
-	}
-	if !slices.Contains(w.savedTexts(), "second") {
-		t.Error("the message is in no record after the hold")
-	}
+func (w *wakingChat) opens() <-chan error {
+	opened := make(chan error, 1)
+	go func() { opened <- w.svc.SetChatView(context.Background(), testSession, "view-1", true) }()
+	return opened
 }
 
-// The start fails and its queue is emptied, and only then is a message saved
-// that was sent while it still ran.
-func TestAMessageSavedAsASlowStartFailsIsNotLeftWaiting(t *testing.T) {
+func TestAMessageSentDuringASlowStartWaitsForASendHold(t *testing.T) {
+	w := newSlowStart(t, whileTheAgentLoads)
+	opened := w.opens()
+	w.awaitHeld(whileTheAgentLoads)
+	releaseSends := w.svc.HoldSends(testSession)
+	sent := w.sends("sent during the hold")
+	w.release()
+	if err := <-opened; err != nil {
+		t.Errorf("open: %v", err)
+	}
+	if slices.Contains(w.savedTexts(), "sent during the hold") {
+		t.Error("the message did not wait for the hold")
+	}
+	releaseSends()
+	if err := <-sent; err != nil {
+		t.Errorf("send: %v", err)
+	}
+	w.gets("sent during the hold")
+}
+
+// A person's relay looks for the reports an earlier Stop put back.
+func TestAPersonsRelayDuringASlowStartReturns(t *testing.T) {
 	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
 		t.Run(point, func(t *testing.T) {
 			w := newSlowStart(t, point)
-			load := w.resuming
-			w.resuming = func() error { return errors.Join(load(), errors.New("the agent did not start")) }
 			w.send("first")
 			w.awaitHeld(point)
-
-			saving, goOn := make(chan struct{}), make(chan struct{})
-			w.saving = func(text string) {
-				if text == "second" {
-					close(saving)
-					<-goOn
-				}
-			}
-			second := make(chan error, 1)
+			relayed := make(chan error, 1)
 			go func() {
-				_, err := w.svc.Send(context.Background(), testSession, ports.ChatUserMessage{Text: "second", Origin: domain.MessageOriginHuman})
-				second <- err
+				_, err := w.svc.RelayUserAuthoredChatTurn(context.Background(), testSession, "from a person")
+				relayed <- err
 			}()
 			select {
-			case <-saving:
+			case err := <-relayed:
+				if err != nil {
+					t.Errorf("relay: %v", err)
+				}
 			case <-time.After(time.Second):
-				t.Error("the message is not being saved while the agent starts")
+				t.Error("the relay does not return while the agent starts")
 			}
-			w.emptied = sync.OnceFunc(func() {
-				close(goOn)
+			w.getsInOrder("first", "from a person")
+		})
+	}
+}
+
+// The last message is accepted while the start still runs and saved after it
+// failed: once its queue is emptied, or as late as the emptying lets it.
+func TestAMessageSavedAsASlowStartFailsIsNotLeftWaiting(t *testing.T) {
+	const late = "saved late"
+	send := func(w *wakingChat) error {
+		_, err := w.svc.Send(context.Background(), testSession, ports.ChatUserMessage{Text: late, Origin: domain.MessageOriginHuman})
+		return err
+	}
+	park := func(w *wakingChat) error {
+		_, err := w.svc.RelayChatTurn(ports.WithParked(context.Background()), testSession, late)
+		return err
+	}
+	for _, test := range []struct {
+		name   string
+		opened bool
+		send   func(*wakingChat) error
+	}{
+		{"a message, after another one woke the chat", false, send},
+		{"a parked message, after another one woke the chat", false, park},
+		{"a message, after opening the chat woke it", true, send},
+	} {
+		for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
+			t.Run(test.name+", "+point, func(t *testing.T) {
+				w := newSlowStart(t, point)
+				load := w.resuming
+				w.resuming = func() error { return errors.Join(load(), errors.New("the agent did not start")) }
+				if test.opened {
+					w.opens()
+				} else {
+					w.send("first")
+				}
+				w.awaitHeld(point)
+
+				saving, saveNow := make(chan struct{}), make(chan struct{})
+				goOn := sync.OnceFunc(func() { close(saveNow) })
+				w.saving = func(text string) {
+					if text == late {
+						close(saving)
+						<-saveNow
+					}
+				}
+				sent := make(chan error, 1)
+				go func() { sent <- test.send(w) }()
 				select {
-				case err := <-second:
+				case <-saving:
+				case <-time.After(time.Second):
+					t.Error("the message is not saved while the agent starts")
+				}
+				ended := make(chan struct{})
+				w.emptied = sync.OnceFunc(func() {
+					goOn()
+					select {
+					case <-ended:
+					case <-time.After(5 * time.Second):
+					}
+				})
+				w.release()
+				time.AfterFunc(300*time.Millisecond, goOn)
+				select {
+				case err := <-sent:
 					if err != nil {
 						t.Errorf("send: %v", err)
 					}
 				case <-time.After(5 * time.Second):
-					t.Error("the send did not end")
+					t.Error("the send does not end")
+				}
+				close(ended)
+
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) && w.stateOf(late) != domain.TurnStateFailed {
+					time.Sleep(5 * time.Millisecond)
+				}
+				if state := w.stateOf(late); state != domain.TurnStateFailed {
+					t.Errorf("the message is %s, want failed", state)
 				}
 			})
-			w.release()
-
-			deadline := time.Now().Add(2 * time.Second)
-			for time.Now().Before(deadline) && w.stateOf("second") != domain.TurnStateFailed {
-				time.Sleep(5 * time.Millisecond)
-			}
-			for _, text := range []string{"first", "second"} {
-				if state := w.stateOf(text); state != domain.TurnStateFailed {
-					t.Errorf("%q is %s, want failed", text, state)
-				}
-			}
-			w.gets()
-		})
+		}
 	}
 }
 

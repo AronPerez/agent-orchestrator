@@ -1539,7 +1539,7 @@ func (s *Store) appendUserMessage(
 		if record.IsTerminated {
 			return false, domain.ErrSessionNotProvisioning
 		}
-		if !record.ProvisionState.IsProvisioning() && !record.HibernatedAt.Valid {
+		if !record.ProvisionState.IsProvisioning() && !record.HibernatedAt.Valid && !msg.WhileWaking {
 			move, moveErr := s.qw.GetActiveSessionInterfaceTransition(ctx, session)
 			if moveErr != nil && !errors.Is(moveErr, sql.ErrNoRows) {
 				return false, errors.Errorf("check account move of %s: %w", session, moveErr)

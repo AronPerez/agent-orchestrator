@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"cmp"
 	"context"
 	"sync"
 	"time"
@@ -72,6 +73,58 @@ func (s *Service) keepsQueueForStart(id domain.SessionID) bool {
 	s.wakeMu.Lock()
 	defer s.wakeMu.Unlock()
 	return s.waking[id] > 0 || s.backgroundWakes[id] != nil || s.updateStops[id] || s.launchStops[id]
+}
+
+// queueWithoutAgent saves a message of a chat with no agent. While a wake starts
+// one, past the sleep marker, that is done under mu: a Stop finds the message, and
+// the wake sends or fails it. ErrNotProvisioning has it wait for the agent instead.
+func (s *Service) queueWithoutAgent(ctx context.Context, record domain.SessionRecord, msg ports.ChatUserMessage, behindAccountMove, waking bool) (domain.ConversationTurn, error) {
+	if !waking {
+		return s.queueWithoutController(ctx, record, msg, behindAccountMove, false, false)
+	}
+	queue := s.agentlessQueue(record.ID)
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	if s.agentRuns(record.ID) || !s.beginAppendWhileWaking(record.ID) {
+		return domain.ConversationTurn{}, ErrNotProvisioning
+	}
+	defer s.finishAgentlessAppend(record.ID)
+	return s.queueWithoutController(ctx, record, msg, false, true, false)
+}
+
+// beginAppendWhileWaking counts a message being saved, as for a sleeping chat,
+// unless no wake runs or messages are held back.
+func (s *Service) beginAppendWhileWaking(id domain.SessionID) bool {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	if s.waking[id] == 0 || s.sendHolds[id] != nil {
+		return false
+	}
+	s.hibernatedAppends[id]++
+	return true
+}
+
+func (s *Service) finishAgentlessAppend(id domain.SessionID) {
+	s.wakeMu.Lock()
+	defer s.wakeMu.Unlock()
+	if s.hibernatedAppends[id]--; s.hibernatedAppends[id] <= 0 {
+		delete(s.hibernatedAppends, id)
+	}
+}
+
+// startsWithoutAgent reports a wake past the sleep marker with no agent yet. A chat
+// that shares its history with Claude Code has to read that history first.
+func (s *Service) startsWithoutAgent(record domain.SessionRecord) bool {
+	s.wakeMu.Lock()
+	waking := s.waking[record.ID] > 0
+	s.wakeMu.Unlock()
+	return waking && record.HibernatedAt == nil && !sharesClaudeHistory(record) && !s.agentRuns(record.ID)
+}
+
+func sharesClaudeHistory(record domain.SessionRecord) bool {
+	source := record.Metadata.ImportSource
+	return record.Harness == domain.HarnessClaudeCode && source != nil &&
+		record.Metadata.ProviderConversationID == cmp.Or(source.ResumeNativeID, source.NativeID)
 }
 
 // wakeStillSends reports a wake that has not sent the queue to its agent yet.
