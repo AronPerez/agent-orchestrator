@@ -4,11 +4,13 @@ import errno
 import fcntl
 import hashlib
 import io
+import itertools
 import json
 import os
 import pathlib
 import pwd
 import runpy
+import shutil
 import signal
 import socket
 import struct
@@ -94,6 +96,8 @@ else:
         (second / "apply_patch").write_bytes(b"disposable file")
     if pathlib.Path(__file__).with_name("escape-helper").exists():
         subprocess.run([sys.executable, __file__, "provider", data / "escaped-pids"], check=True)
+    if pathlib.Path(__file__).with_name("report-environment").exists():
+        (data / "environment").write_text(json.dumps(dict(os.environ)))
     (data / "fixture-pids").write_text(f"{os.getpid()} {host.pid}")
     time.sleep(120)
 """
@@ -145,7 +149,9 @@ class OwnedLabTest(unittest.TestCase):
 
     def start_lab(self, registry=None, scratch=None):
         output = self.call("start", "--", self.fixture, "daemon", registry=registry, scratch=scratch)
-        root = pathlib.Path(output.strip().removeprefix("Registered isolated lab at "))
+        return self.adopt(pathlib.Path(output.strip().removeprefix("Registered isolated lab at ")))
+
+    def adopt(self, root):
         pids = root / "data" / "fixture-pids"
         for _ in range(100):
             if pids.is_file():
@@ -1176,6 +1182,79 @@ for _ in range(600):
                 named_root()
             with self.subTest(reached_from="recognition"):
                 self.assertIsNone(self.recognition_of(service), "the lab was accepted")
+
+    def store(self, *args, ok=True, registry=None):
+        result = subprocess.run([sys.executable, "-I", SCRIPT.with_name("ao-lab-store.py"), *args],
+                                env=self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry)),
+                                text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
+        return result.stdout + result.stderr
+
+    @hosted_only
+    def test_labs_share_one_dependency_store_beside_them_and_nothing_of_the_home(self):
+        (self.parent / "report-environment").touch()
+        self.env.update(NPM_TOKEN="caller-token", AO_WARM_DIR=str(self.home / "warm"),
+                        npm_config_cache=str(self.home / ".npm"), npm_config_userconfig=str(self.home / ".npmrc"))
+        store = self.parent / "registry" / "dependencies"
+        labs = [self.start_lab()[0] for _ in range(2)]
+        for root in labs:
+            environment = json.loads((root / "data" / "environment").read_text())
+            outside = {name: value for name, value in environment.items()
+                       if str(self.parent) in value and not value.startswith(str(root))}
+            self.assertEqual(outside, {"AO_WARM_DIR": str(store), "npm_config_cache": str(store / "npm-cache")})
+            self.assertNotIn("caller-token", environment.values())
+        self.assertEqual(list(self.home.iterdir()), [])
+
+        kept = self.parent / "kept"
+        kept.write_text("outside the store")
+        (store / "npm-cache" / "link").symlink_to(kept)
+        self.assertIn("Nothing deleted", self.store())
+        self.assertIn(str(labs[0] / "data"), self.store("delete", ok=False))
+        for root in labs:
+            self.assertTrue(store.is_dir())
+            self.call("end", root)
+            self.call("clean", "--dry-run", root)
+            self.call("clean", root)
+        self.assertTrue((store / "npm-cache" / "link").is_symlink())
+        self.assertIn(f"Deleted {store}", self.store("delete"))
+        self.assertEqual(sorted((self.parent / "registry").iterdir()), sorted(labs))
+        self.assertEqual(kept.read_text(), "outside the store")
+        self.assertIn("No dependency store", self.store("delete"))
+
+    @hosted_only
+    def test_start_refuses_a_store_folder_that_is_a_link_or_not_private(self):
+        def link(folder, elsewhere):
+            shutil.rmtree(folder)
+            folder.symlink_to(elsewhere, target_is_directory=True)
+
+        def mode(folder, _):
+            folder.chmod(0o755)
+
+        def owner(folder, _):
+            # Given back first, because the temp folder cannot be removed otherwise.
+            self.addCleanup(subprocess.run, ["sudo", "-n", "chown", str(os.getuid()), folder], check=True)
+            subprocess.run(["sudo", "-n", "chown", "root", folder], check=True)
+
+        folders = ("dependencies", "dependencies/npm-cache", "dependencies/.ao-cache-v2",
+                   "dependencies/.ao-cache-v2/node_modules")
+        for number, (name, spoil) in enumerate(itertools.product(folders, (link, mode, owner))):
+            with self.subTest(folder=name, wrong=spoil.__name__):
+                registry = self.private(self.parent, f"registry-{number}")
+                elsewhere = self.private(self.parent, f"elsewhere-{number}")
+                for folder in folders:
+                    self.private(registry, folder)
+                spoil(registry / name, elsewhere)
+                try:
+                    refusal = self.call("start", "--", self.fixture, "daemon", ok=False, registry=registry)
+                    self.assertIn(f"unsafe or noncanonical lab directory {registry / name}\n", refusal)
+                finally:
+                    # Without the check, start runs the stand-in, and only this ends it.
+                    for root in registry.glob("lab-*"):
+                        self.adopt(root)
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                if name == "dependencies":
+                    for args in ((), ("delete",)):
+                        self.assertIn("unsafe or noncanonical", self.store(*args, ok=False, registry=registry))
 
     def test_system_temp_registry_does_not_depend_on_the_scratch_root(self):
         default = pathlib.Path("/tmp").resolve() / f"ao-labs-{os.getuid()}"
