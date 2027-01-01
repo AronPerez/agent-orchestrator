@@ -41,8 +41,11 @@ const swarm = (state: "open" | "done") => ({
 	],
 });
 
-async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open", feedAnswers?: Promise<void>) {
-	const record = swarm(state);
+/** What the feed answers for a page, by its cursor; `null` leaves the read without an answer. */
+type FeedPage = (cursor: string | null) => object | null;
+
+async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open", feed?: FeedPage, workers = swarm(state).workers, feedAnswers?: Promise<void>) {
+	const record = { ...swarm(state), workers };
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width, height: 844 });
 	await page.addInitScript(() => localStorage.setItem("ao.activeTime.v1", "0"));
@@ -65,7 +68,11 @@ async function openChatWithSwarm(page: Page, width: number, state: "open" | "don
 		else if (pathname.startsWith("/api/v1/agents/readiness")) json = { agents: [agentReadiness("claude-code", "Claude Code")] };
 		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "claude-code", config: {} } };
 		else if (pathname === "/api/v1/swarms") json = { swarms: [record] };
-		else if (pathname === `/api/v1/swarms/${record.id}/feed`) {
+		else if (feed && pathname === `/api/v1/swarms/${record.id}/feed`) {
+			const answer = feed(new URL(route.request().url()).searchParams.get("cursor"));
+			if (!answer) return;
+			json = answer;
+		} else if (pathname === `/api/v1/swarms/${record.id}/feed`) {
 			await feedAnswers;
 			json = {
 				entries: [{ id: "report-1", kind: "report", at, from: { sessionId: "worker-backoff", name: "Backoff timing" }, state: "done", text: "Retries now wait longer each time.", mayBeOtherWork: false, truncated: false }],
@@ -216,7 +223,7 @@ test("@P1 a session left with its swarm open reopens with the chat and its messa
 for (const width of [390, 1280]) {
 	test(`@P1 the worker rows stay where they are when the swarm's updates arrive at ${width} px`, async ({ page }) => {
 		let answer = () => {};
-		await openChatWithSwarm(page, width, "open", new Promise((resolve) => (answer = resolve)));
+		await openChatWithSwarm(page, width, "open", undefined, undefined, new Promise((resolve) => (answer = resolve)));
 		const panel = page.getByTestId("swarm-panel");
 		await expect(panel.getByRole("tab", { name: "Workers", exact: true })).toHaveAttribute("aria-selected", "true");
 		const row = panel.getByRole("button", { name: /Backoff timing/ });
@@ -251,3 +258,35 @@ for (const width of [320, 390, 768, 1280, 1920]) {
 		}
 	});
 }
+test("@P1 Replay fits every width while older updates load, with room to touch on a phone", async ({ page }) => {
+	// More than the graph draws, so the list stands in for it.
+	const workers = Array.from({ length: 13 }, (_, index) => worker(`worker-${index + 1}`, `Upload check ${index + 1}`, "working"));
+	const entries = Array.from({ length: 200 }, (_, index) => {
+		const from = workers[index % workers.length]!;
+		return { id: `message:m${index}`, kind: "message", at: new Date(Date.parse(at) - index * 60_000).toISOString(), from: { sessionId: from.sessionId, name: from.name }, to: { sessionId: `${projectId}-orchestrator`, name: "Orchestrator" }, text: `Check ${200 - index} passed.`, mayBeOtherWork: false, truncated: false };
+	});
+	const gaps = { deletedSessions: [], reportsMayBeMissing: false };
+	await openChatWithSwarm(page, 1280, "open", (cursor) => (cursor ? null : { entries, nextCursor: "older", gaps }), workers);
+	const swarmPanel = page.getByTestId("swarm-panel");
+	await swarmPanel.getByRole("tab", { name: "Replay", exact: true }).click();
+	const replay = swarmPanel.getByRole("tabpanel", { name: "Replay" });
+	await expect(replay.getByText("Loading earlier updates · 200 loaded")).toBeVisible();
+	await replay.getByRole("button", { name: "Play replay" }).click();
+	await expect(replay.getByText(/^1 \/ 200 · Message/)).toBeVisible();
+	await replay.getByRole("button", { name: "Pause replay" }).click();
+
+	for (const width of [1920, 1280, 768, 390, 320]) {
+		await page.setViewportSize({ width, height: 844 });
+		await expect(replay.getByText("Loading earlier updates · 200 loaded")).toBeVisible();
+		await expect.poll(() => swarmPanel.evaluate((element) => element.scrollWidth - element.clientWidth), `sideways at ${width}`).toBe(0);
+		if (width >= 768) continue;
+		const small = () =>
+			replay.locator("button, input").evaluateAll((controls) =>
+				controls.flatMap((control) => {
+					const { width: w, height: h } = control.getBoundingClientRect();
+					return w < 44 || h < 44 ? [`${control.getAttribute("aria-label") ?? control.textContent}: ${w} x ${h}`] : [];
+				}),
+			);
+		await expect.poll(small, `too small to touch at ${width}`).toEqual([]);
+	}
+});

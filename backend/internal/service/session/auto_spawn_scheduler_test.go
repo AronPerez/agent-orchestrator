@@ -64,6 +64,8 @@ func TestScheduledRunFailsOnceRealBreakerPauses(t *testing.T) {
 
 type automationSpawner struct{ *Service }
 
+func (automationSpawner) StoppedAgentMayRun(domain.SessionRecord) bool { return false }
+
 func (s automationSpawner) SendAutomationPrompt(ctx context.Context, id domain.SessionID, message, _, _, _ string) error {
 	return s.Send(ctx, id, message, nil)
 }

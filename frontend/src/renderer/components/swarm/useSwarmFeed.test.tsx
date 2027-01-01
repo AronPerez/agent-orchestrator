@@ -5,29 +5,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
 
 type FeedQuery = { cursor?: string; limit?: number };
-const { fake } = vi.hoisted(() => ({ fake: {} as { get: (path: string, query: FeedQuery) => unknown } }));
+const { fake } = vi.hoisted(() => ({ fake: {} as { get: (path: string, query: FeedQuery, signal?: AbortSignal) => unknown } }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { query: FeedQuery } }) => fake.get(path, options.params.query),
+		GET: async (path: string, options: { params: { query: FeedQuery }; signal?: AbortSignal }) => fake.get(path, options.params.query, options.signal),
 	}),
 }));
 
-import { useSwarmFeed } from "./useSwarmFeed";
+import { FEED_ANSWER_MS, useSwarmFeed } from "./useSwarmFeed";
 
 const service = createFeedService();
 /** The page size each read asked for. */
 let limits: (number | undefined)[] = [];
-const serve = (path: string, query: FeedQuery) => {
+const serve = (path: string, query: FeedQuery, signal?: AbortSignal) => {
 	expect(path).toBe(FEED_PATH);
 	limits.push(query.limit);
-	return service.get(query);
+	return service.get(query, signal);
 };
 
-type Props = { state?: "open" | "done"; enabled?: boolean; live?: boolean; all?: boolean };
+type Props = { id?: string; state?: "open" | "done"; enabled?: boolean; live?: boolean; all?: boolean };
 
 function read(initialProps: Props = {}) {
 	const client = new QueryClient();
-	return renderHook(({ state = "open", enabled = true, live = true, all = false }: Props) => useSwarmFeed(feedSwarm({ state }), { enabled, live, all }), {
+	return renderHook(({ id = "sw1", state = "open", enabled = true, live = true, all = false }: Props) => useSwarmFeed(feedSwarm({ id, state }), { enabled, live, all }), {
 		initialProps,
 		wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
 	});
@@ -326,6 +326,123 @@ describe("useSwarmFeed", () => {
 		await pass();
 		expect(view.result.current.failed).toBe(false);
 		expect(lines(view)).toEqual(["Line 2", "Line 1"]);
+	});
+
+	it("gives up on a first read without an answer, and still takes a late one", async () => {
+		service.write(feedEntry(1));
+		service.silent = () => true;
+		const view = read();
+		await pass(FEED_ANSWER_MS - 100);
+		expect(view.result.current).toMatchObject({ supported: undefined, failed: false });
+		await pass(100);
+		expect(view.result.current).toMatchObject({ supported: true, failed: true, loaded: false });
+		// Nothing was sent after it, not even by the clock.
+		expect(service.waiting).toHaveLength(1);
+
+		service.waiting[0]!.answer();
+		await pass();
+		expect(view.result.current).toMatchObject({ failed: false, loaded: true });
+	});
+
+	it("takes a late word that the service has no feed", async () => {
+		service.silent = () => true;
+		const view = read();
+		await pass(FEED_ANSWER_MS);
+		service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
+		service.waiting[0]!.answer();
+		await pass();
+		expect(view.result.current).toMatchObject({ supported: false, failed: false });
+	});
+
+	it("calls a silent first read off before it asks again", async () => {
+		service.write(feedEntry(1));
+		service.silent = () => true;
+		const view = read();
+		await pass(FEED_ANSWER_MS);
+		await act(async () => view.result.current.retry());
+		await pass();
+		expect(service.waiting.map(({ signal }) => signal!.aborted)).toEqual([true, false]);
+		expect(view.result.current).toMatchObject({ supported: true, failed: false, loaded: false });
+		await pass(FEED_ANSWER_MS);
+		expect(view.result.current.failed).toBe(true);
+	});
+
+	it("stays failed while it asks again by itself", async () => {
+		service.failure = { status: 500, code: "INTERNAL" };
+		const view = read();
+		await pass();
+		expect(view.result.current).toMatchObject({ supported: true, failed: true });
+		service.silent = () => true;
+		await pass(5_000);
+		expect(service.waiting).toHaveLength(1);
+		expect(view.result.current).toMatchObject({ supported: true, failed: true });
+	});
+
+	it.each([
+		["fails", { status: 500, code: "INTERNAL" }],
+		["is not known to the service any more", { status: 404, code: "ROUTE_NOT_FOUND" }],
+	])("asks no more for an older page that %s, until Retry", async (_, failure) => {
+		service.pageSize = 1;
+		service.write(feedEntry(1), feedEntry(2));
+		const failing = async (path: string, query: FeedQuery) => {
+			// As long as an answer takes: one at once would hide a loop.
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			service.failure = query.cursor ? failure : undefined;
+			return serve(path, query);
+		};
+		fake.get = failing;
+		const view = read({ all: true });
+		const older = () => service.reads.filter((cursor) => cursor !== undefined);
+		await pass(20_000);
+		expect(older()).toHaveLength(1);
+		expect(view.result.current).toMatchObject({ supported: true, earlierStopped: true });
+
+		await act(async () => view.result.current.retry());
+		await pass(20_000);
+		expect(older()).toHaveLength(2);
+		expect(lines(view)).toEqual(["Line 2"]);
+
+		fake.get = serve;
+		service.failure = undefined;
+		await act(async () => view.result.current.retry());
+		await pass();
+		expect(lines(view)).toEqual(["Line 2", "Line 1"]);
+	});
+
+	it("does not take one swarm's stopped history for another's", async () => {
+		service.pageSize = 1;
+		service.write(feedEntry(1), feedEntry(2));
+		service.silent = (cursor) => cursor !== undefined;
+		const view = read({ all: true });
+		await pass(FEED_ANSWER_MS);
+		expect(view.result.current).toMatchObject({ earlierStopped: true, failed: false });
+
+		service.entries = [];
+		service.silent = undefined;
+		service.write(feedEntry(3), feedEntry(4));
+		view.rerender({ id: "sw2", all: true });
+		for (let turn = 0; turn < 3; turn++) await pass();
+		expect(view.result.current.earlierStopped).toBe(false);
+		expect(lines(view)).toEqual(["Line 4", "Line 3"]);
+	});
+
+	it("drops an older page that no longer follows the list", async () => {
+		service.pageSize = 1;
+		service.write(feedEntry(1), feedEntry(2));
+		const view = read();
+		await pass();
+		service.silent = (cursor) => cursor === "message:m2";
+		act(() => view.result.current.loadEarlier());
+		await pass();
+		// More came than one refresh follows back, so the list starts over.
+		service.write(...later(14).slice(1));
+		await pass(5_000);
+		const fresh = lines(view);
+		expect(fresh).toHaveLength(10);
+		service.waiting[0]!.answer();
+		await pass();
+		expect(lines(view)).toEqual(fresh);
+		expect(view.result.current.hasEarlier).toBe(true);
 	});
 
 	it("says reports may be missing for a deleted session", async () => {

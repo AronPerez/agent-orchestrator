@@ -399,7 +399,7 @@ export type WorkspaceSession = {
 	artifactFiles?: SessionArtifact[];
 	/** Archiving with its artifacts deleted keeps the files the lists leave out; see {@link sessionArchiveDeletedFiles}. */
 	artifactDeleteKeepsOtherFiles?: boolean;
-	/** A cloud session counts artifacts whose list has not loaded yet. */
+	/** The artifact list is not known yet: a cloud session's has not loaded, or this read could not list the files. */
 	artifactFilesPending?: boolean;
 	/**
 	 * Present only for sessions that run in a control-plane sandbox. Carries the

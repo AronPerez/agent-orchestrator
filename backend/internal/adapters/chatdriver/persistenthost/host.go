@@ -457,7 +457,7 @@ func ConnectOrStart(ctx context.Context, cfg Config) (*Transport, error) {
 		// process observation permits clearing the descriptor and falling back to
 		// native resume in a new host.
 		if !processalive.Exited(d.PID) {
-			return nil, errors.Errorf("%w: %w", ErrOwnershipInconclusive, attachErr)
+			return nil, errors.Errorf("%w: %w", ErrOwnershipInconclusive, labelSilence(ctx, attachErr))
 		}
 		// Do not remove stale ownership files here. Another starter may have
 		// already reclaimed the dead lock and published a replacement descriptor

@@ -35361,6 +35361,10 @@ components:
           items:
             $ref: '#/components/schemas/SessionArtifact'
           type: array
+        artifactFilesUnreadable:
+          description: Set when this read could not list the session's artifact files,
+            so a missing artifactFiles does not mean it has none.
+          type: boolean
         autoInjectCI:
           type: boolean
         autoInjectReview:

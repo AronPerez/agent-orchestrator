@@ -3684,8 +3684,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	// authoritative at once; stale data is refetched on mount, and until that
 	// read lands the baseline keeps absorbing what it sees. A cloud session's
 	// artifact list loads after the session itself, so it waits for that too.
-	// A local session whose listing failed reads as having none; the next good
-	// read can then open an existing artifact, which is harmless.
+	// So does a session whose files could not be listed. An older service does not
+	// say so and reads as having none; the next good read can then open an
+	// existing artifact, which is harmless.
 	const registeredArtifactsBaselineRef = useRef<{ sessionId: string; keys: Set<string>; settled: boolean } | null>(null);
 	const artifactFiles = session?.artifactFiles;
 	const artifactListUnsettled = (Boolean(hostId) && remoteSessionQuery.isStale) || Boolean(session?.artifactFilesPending);
@@ -3731,9 +3732,10 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, filesPoppedOut, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
 	// A file removed before the panel showed it no longer waits there: the newest
-	// one left does. A list that failed to load reads as empty too, so a file that
-	// comes back counts as new and waits again. A renamed file waits under its new
-	// path only, or the old one would still make it known when it comes back.
+	// one left does. A list that could not be read changes nothing here, but one
+	// from an older service reads as empty, so a file that comes back counts as new
+	// and waits again. A renamed file waits under its new path only, or the old one
+	// would still make it known when it comes back.
 	useEffect(() => {
 		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
 		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;

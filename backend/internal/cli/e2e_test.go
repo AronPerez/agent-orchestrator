@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/testenv"
 )
 
@@ -356,6 +357,30 @@ func TestE2E_SecondDaemonOnSameDataDir(t *testing.T) {
 	second.startDaemon(t)
 	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
 		t.Fatalf("a ready daemon left an exited one's starting.json: %v", err)
+	}
+}
+
+// The desktop app reads starting.json to say why a daemon is not ready yet.
+func TestE2E_WaitingDaemonReportsTheLockWait(t *testing.T) {
+	e := newEnv(t)
+	held, err := datadirlock.Acquire(context.Background(), e.dataDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusFile := filepath.Join(filepath.Dir(e.runFile), "starting.json")
+	seen := make(chan string, 1)
+	go func() {
+		var data []byte
+		for deadline := time.Now().Add(8 * time.Second); len(data) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			data, _ = os.ReadFile(statusFile)
+		}
+		_ = held.Release()
+		seen <- string(data)
+	}()
+	e.startDaemon(t)
+	mustContain(t, <-seen, `"phase":"lock_wait"`)
+	if _, err := os.Stat(statusFile); !os.IsNotExist(err) {
+		t.Fatalf("a ready daemon left its starting.json: %v", err)
 	}
 }
 

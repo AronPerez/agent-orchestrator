@@ -94,6 +94,22 @@ it.each(["", "box-b"])("keeps parent ownership host-qualified in local and remot
 	client.clear();
 });
 
+it("keeps a session's file list pending only while the service says it could not be read", async () => {
+	const { toLocalWorkspaceSession, toWorkspaceSession } = await import("./useWorkspaceQuery");
+	type Listed = Parameters<typeof toWorkspaceSession>[0];
+	const session = { id: "worker", projectId: "workers", kind: "worker", harness: "codex", status: "working", prs: [] } as unknown as Listed;
+	const mappings = [
+		(listed: Listed) => toLocalWorkspaceSession(listed, "workers", "Workers"),
+		(listed: Listed) => toWorkspaceSession(listed, { id: "workers", name: "Workers" }),
+	];
+	for (const map of mappings) {
+		const read = (fields: Partial<Listed>) => map({ ...session, ...fields });
+		expect(read({ artifactFilesUnreadable: true })).toMatchObject({ artifactFilesPending: true });
+		expect(read({ artifactFilesUnreadable: false })).not.toHaveProperty("artifactFilesPending");
+		expect(read({})).not.toHaveProperty("artifactFilesPending");
+	}
+});
+
 function wrapper({ children }: { children: ReactNode }) {
 	// The hook pins its own retry policy; retryDelay 0 keeps the error tests fast.
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });

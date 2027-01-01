@@ -151,7 +151,12 @@ function npmCi(frontend) {
 	if (result.error || result.status !== 0) throw new Error(`npm ci failed (${result.error?.message ?? `exit ${result.status}`})`);
 }
 
-function seedStore(store, key, frontend, nodeModules) {
+export function seedStore(store, key, frontend, nodeModules) {
+	const drift = nodeModulesDrift(frontend);
+	if (drift.length > 0) {
+		log(`not caching this install: it does not match package-lock.json (${summarizeDrift(drift)})`);
+		return;
+	}
 	const links = absoluteSymlinks(nodeModules);
 	if (links.length > 0) {
 		log(`not caching this install: it has absolute symlinks (${links.slice(0, 3).join(", ")})`);

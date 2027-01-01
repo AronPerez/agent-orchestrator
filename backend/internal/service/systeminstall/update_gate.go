@@ -138,15 +138,19 @@ func (s *Service) effectiveUpdateLevel(level UpdateWhileRunning) UpdateWhileRunn
 	return level
 }
 
-// harnessInUse lists the live sessions and reviewers that run target.
+// harnessInUse lists the live sessions and reviewers that run target, also a
+// session that reads stopped while its agent may still run.
 func (s *Service) harnessInUse(ctx context.Context, target Target) (sessions, reviewers []domain.SessionID, err error) {
 	if s.sessions != nil {
 		records, err := s.sessions.ListAllSessions(ctx)
 		if err != nil {
 			return nil, nil, errors.Errorf("systeminstall: list sessions before harness operation: %w", err)
 		}
+		s.mu.Lock()
+		coordinator := s.idleCoordinator
+		s.mu.Unlock()
 		for _, record := range records {
-			if record.Harness == domain.AgentHarness(target) && liveSession(record) {
+			if record.Harness == domain.AgentHarness(target) && (liveSession(record) || coordinator != nil && coordinator.StoppedAgentMayRun(record)) {
 				sessions = append(sessions, record.ID)
 			}
 		}

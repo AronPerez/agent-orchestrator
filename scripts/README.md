@@ -49,6 +49,44 @@ If a drive was disconnected while it held labs, `end` and `clean` can refuse
 them afterwards, because macOS may give the drive a new device number. Nothing
 is deleted. Check that no process uses the lab, then remove its folder yourself.
 
+### Labs share one dependency store
+
+`start` makes the folder `dependencies` beside the labs of a registry and names it
+to each lab: finished installs (`AO_WARM_DIR`) and the npm cache in `npm-cache`.
+The first `npm run dev:warm` in a lab session downloads, and the next ones copy
+that install. Your `~/.ao/warm`, `~/.npm`, `.npmrc` and sign-ins are neither read
+nor changed. A registry of its own has a store of its own.
+
+An install that code under test puts there is reused by later labs. Delete the
+store before a proof that must not depend on earlier labs.
+
+A test home that you set up yourself can use the same store. Name it before you
+change `HOME`:
+
+```sh
+store="${AO_LAB_PARENT:-${AO_SCRATCH_ROOT:-/private/tmp}/ao-labs-$(id -u)}/dependencies"
+python3 -I scripts/ao-lab-store.py &&
+  (umask 077; mkdir -p "$store/npm-cache" "$store/.ao-cache-v2/node_modules") &&
+  export AO_WARM_DIR="$store" npm_config_cache="$store/npm-cache"
+```
+
+The first command refuses a store that is a link, belongs to somebody else or is
+open to other users. It does not check the folders inside. Only `start` does.
+
+Each install takes about 1.3 GB. The store keeps the three that were used last,
+and the npm cache starts at about 0.3 GB and only grows. Keep the checkouts on the
+same drive, because a copy to another drive takes the full space again. You can
+delete the store at any time no install runs. The command below refuses while a
+lab runs, but it does not notice an install in a test home outside a lab. It also
+refuses for a lab that cannot be verified: check that none of its programs runs,
+then move its folder out of the scratch root, and never remove it. `end` and
+`clean` never delete the store: whoever ran the QA round does that afterwards.
+
+```sh
+python3 -I scripts/ao-lab-store.py           # shows the path and size, deletes nothing
+python3 -I scripts/ao-lab-store.py delete    # refused while a lab of this registry runs
+```
+
 ### What teardown and cleanup check
 
 Teardown checks the registered launch and the identity of owned descendants,

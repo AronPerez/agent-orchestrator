@@ -10,7 +10,7 @@ import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed
 import type { Swarm } from "./swarm-record";
 
 const { fake, local, navigateMock } = vi.hoisted(() => ({
-	fake: {} as { get: (path: string, query: { cursor?: string }) => unknown },
+	fake: {} as { get: (path: string, query: { cursor?: string }, signal?: AbortSignal) => unknown },
 	local: { current: [] as unknown[] },
 	navigateMock: vi.fn(),
 }));
@@ -24,18 +24,19 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 }));
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
-		GET: async (path: string, options: { params: { query?: { cursor?: string } } }) =>
-			path === FEED_PATH ? fake.get(path, options.params.query!) : { data: { activities: [], turns: [] } },
+		GET: async (path: string, options: { params: { query?: { cursor?: string } }; signal?: AbortSignal }) =>
+			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : { data: { activities: [], turns: [] } },
 		POST: async () => ({ data: {} }),
 	}),
 }));
 
-import { resetSwarmViews } from "./swarm-feed";
+import { patchSwarmView, resetSwarmViews, swarmViewKey } from "./swarm-feed";
 import { SwarmPanel } from "./SwarmPanel";
 import { REPLAY_STEP_MS } from "./SwarmReplay";
+import { FEED_ANSWER_MS } from "./useSwarmFeed";
 
 const service = createFeedService();
-fake.get = (_path, query) => service.get(query);
+fake.get = (_path, query, signal) => service.get(query, signal);
 
 const session = (id: string, overrides: Partial<WorkspaceSession> = {}) =>
 	({ id, workspaceId: "storefront", title: id, provider: "codex", status: "working", activity: { state: "active", lastActivityAt: "2026-06-10T09:00:00Z" }, ...overrides }) as WorkspaceSession;
@@ -137,7 +138,7 @@ describe("Swarm updates", () => {
 		expect(peekSessionSearchReveal("w3")).toEqual({ messageId: "", text: "" });
 	});
 
-	it("says earlier reports may be missing in both tabs, and opens nothing of a deleted session", async () => {
+	it("says what may be missing in both tabs, and opens nothing of a deleted session", async () => {
 		load("w1");
 		service.gaps = { deletedSessions: ["w2"], reportsMayBeMissing: false };
 		service.write(feedEntry(1, { chat: { sessionId: "w2", sequence: 1 } }), feedEntry(2));
@@ -148,7 +149,9 @@ describe("Swarm updates", () => {
 		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
 
 		await openTab("Replay");
-		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
+		// Nothing brings them back, so there is no Retry.
+		expect(await screen.findByText("Some updates are missing.")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 		// The deleted worker has no box.
 		expect(screen.queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
 	});
@@ -313,6 +316,162 @@ describe("Swarm replay", () => {
 		act(() => void vi.advanceTimersByTime(REPLAY_STEP_MS));
 		expect(screen.getByText(`3 / 3 · Message · ${clock(3)}`)).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Play replay" })).toBeInTheDocument();
+	});
+
+	describe("while its history loads", () => {
+		const pass = async (ms = 0) => {
+			await act(() => vi.advanceTimersByTimeAsync(ms));
+			await act(() => vi.advanceTimersByTimeAsync(1));
+		};
+		/** Replay already open on a swarm, whose older pages answer only when told to. */
+		const openReplay = async (swarm?: Swarm) => {
+			vi.useFakeTimers();
+			patchSwarmView(swarmViewKey(undefined, "sw1"), { tab: "replay" });
+			const view = panel(swarm);
+			await pass();
+			return view;
+		};
+		const older = (cursor?: string) => cursor !== undefined;
+		const answer = async () => {
+			service.waiting.at(-1)!.answer();
+			await pass();
+		};
+		const at = (current: number, total: number, minute: number) => screen.getByText(`${current} / ${total} · Message · ${clock(minute)}`);
+		const retry = () => screen.getByRole("button", { name: "Retry" });
+
+		it("says so before the first page", async () => {
+			vi.useFakeTimers();
+			service.silent = () => true;
+			patchSwarmView(swarmViewKey(undefined, "sw1"), { tab: "replay" });
+			draw(<SwarmPanel swarm={feedSwarm()} />);
+			await pass();
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+		});
+
+		it("plays what it has from the first page on, and keeps the step picked as older pages arrive", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			expect(at(2, 2, 5)).toBeInTheDocument();
+			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
+
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			expect(at(1, 2, 4)).toBeInTheDocument();
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(screen.getByText("Loading earlier updates · 4 loaded")).toBeInTheDocument();
+			await answer();
+			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
+		});
+
+		it("plays on without a jump, or the step starting over, when an older page arrives", async () => {
+			service.pageSize = 3;
+			service.write(...[1, 2, 3, 4, 5].map((minute) => feedEntry(minute)));
+			service.silent = older;
+			await openReplay();
+			fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
+			expect(at(1, 3, 3)).toBeInTheDocument();
+			await pass(REPLAY_STEP_MS - 100);
+			await answer();
+			expect(at(3, 5, 3)).toBeInTheDocument();
+			await pass(100);
+			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Pause replay" })).toBeInTheDocument();
+		});
+
+		it("says when an older page gets no answer, keeps what it has, and still takes a late one", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			await pass(FEED_ANSWER_MS);
+			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
+			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			expect(at(1, 2, 4)).toBeInTheDocument();
+
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(screen.queryByText("Earlier updates stopped loading.")).not.toBeInTheDocument();
+		});
+
+		it("asks for a silent page again on Retry, after calling off the first", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
+			await pass(FEED_ANSWER_MS);
+			fireEvent.click(retry());
+			await pass();
+			expect(service.waiting.map(({ cursor, signal }) => [cursor, signal!.aborted])).toEqual([
+				["message:m4", true],
+				["message:m4", false],
+			]);
+			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
+			expect(at(1, 2, 4)).toBeInTheDocument();
+			await answer();
+			expect(at(3, 4, 4)).toBeInTheDocument();
+		});
+
+		it("says the same of an older page that fails", async () => {
+			five();
+			service.silent = older;
+			await openReplay();
+			service.failure = { status: 500, code: "INTERNAL" };
+			await answer();
+			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
+			expect(at(2, 2, 5)).toBeInTheDocument();
+
+			service.failure = undefined;
+			service.silent = undefined;
+			fireEvent.click(retry());
+			for (let page = 0; page < 3; page++) await pass();
+			expect(at(5, 5, 5)).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+		});
+
+		it("says when the first page fails, and stays on Replay through Retry", async () => {
+			service.failure = { status: 500, code: "INTERNAL" };
+			await openReplay();
+			expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load updatesCheck your connection and try again.");
+
+			service.failure = undefined;
+			service.silent = () => true;
+			service.write(feedEntry(1));
+			fireEvent.click(retry());
+			await pass();
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+			await answer();
+			expect(at(1, 1, 1)).toBeInTheDocument();
+		});
+
+		it("ends with the workers alone when a silent service turns out to have no feed", async () => {
+			service.silent = () => true;
+			await openReplay();
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByText("Loading updates")).toBeInTheDocument();
+			await pass(FEED_ANSWER_MS);
+			expect(screen.getByRole("tab", { name: "Replay" })).toHaveAttribute("aria-selected", "true");
+			expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t load updates");
+
+			service.failure = { status: 404, code: "ROUTE_NOT_FOUND" };
+			await answer();
+			expect(screen.queryByRole("tab")).not.toBeInTheDocument();
+			expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+			expect(screen.getByRole("list", { name: "Workers" })).toBeInTheDocument();
+		});
+
+		it("says when there is nothing to play, and what to expect only while more can come", async () => {
+			const view = await openReplay();
+			expect(screen.getByText("No updates yet")).toBeInTheDocument();
+			expect(screen.getByText("The first message will appear here when a worker checks in.")).toBeInTheDocument();
+
+			view.redraw(<SwarmPanel swarm={feedSwarm({ state: "stopped" })} />);
+			await pass();
+			expect(screen.getByText("No updates")).toBeInTheDocument();
+			expect(screen.queryByText(/The first message will appear here/)).not.toBeInTheDocument();
+		});
 	});
 
 	it("lights the step's two boxes and line, and only the sender's where nobody receives", async () => {

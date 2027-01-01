@@ -11928,6 +11928,8 @@ export interface components {
             /** @description Set when the kill route takes deleteArtifactFiles, so archiving deletes only the artifacts counted and keeps the other files in the session's artifact directory. Absent from a daemon that can only delete the whole directory. */
             artifactDeleteKeepsOtherFiles?: boolean;
             artifactFiles?: components["schemas"]["SessionArtifact"][];
+            /** @description Set when this read could not list the session's artifact files, so a missing artifactFiles does not mean it has none. */
+            artifactFilesUnreadable?: boolean;
             autoInjectCI: boolean;
             autoInjectReview: boolean;
             autoReviewEnabled: boolean;

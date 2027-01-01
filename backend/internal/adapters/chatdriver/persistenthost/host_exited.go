@@ -26,8 +26,8 @@ func OnlyHostExited(err error) (int, bool) {
 	return pids[0], true
 }
 
-// RestartRequiredError is an admitted host that exited on this boot without
-// proving its cleanup. Its block lasts until the computer restarts.
+// RestartRequiredError is an admitted host, shared or not, that exited on this
+// boot without proving its cleanup. Its block lasts until the computer restarts.
 type RestartRequiredError struct{ Err error }
 
 func (e *RestartRequiredError) Error() string { return e.Err.Error() }

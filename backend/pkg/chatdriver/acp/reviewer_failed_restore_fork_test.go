@@ -55,7 +55,7 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID, ReconnectOnly: start.ReconnectOnly,
 	})
 	if err != nil {
-		return "", err
+		return "", persistenthost.LabelRestartRequired(err)
 	}
 	return started.ProviderConversationID, nil
 }
@@ -93,6 +93,10 @@ type chatReviewer struct {
 }
 
 func (r chatReviewer) ReviewChatHarness() domain.AgentHarness { return r.harness }
+
+func (r chatReviewer) ReviewMessage(_ context.Context, inv ports.ReviewInvocation) (string, error) {
+	return inv.Prompt, nil
+}
 
 // projectWorker reads the worker with the project and folder a review needs; the
 // harness starts it without them.
