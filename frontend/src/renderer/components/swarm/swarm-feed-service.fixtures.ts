@@ -35,12 +35,15 @@ export const feedEntry = (minute: number, overrides: Partial<SwarmFeedEntry> = {
 	...overrides,
 });
 
+type FeedGaps = { deletedSessions: string[]; reportsMayBeMissing: boolean };
+type FeedAnswer = { error?: { code: string }; data?: { entries: SwarmFeedEntry[]; nextCursor?: string; gaps: FeedGaps }; response: { status: number } };
+
 /** A stand-in for the feed route: newest first, cut into pages by the last id of the one before. */
 export function createFeedService() {
 	const service = {
 		entries: [] as SwarmFeedEntry[],
 		pageSize: 100,
-		gaps: { deletedSessions: [] as string[], reportsMayBeMissing: false },
+		gaps: { deletedSessions: [], reportsMayBeMissing: false } as FeedGaps,
 		/** Set to answer the next reads with that failure. */
 		failure: undefined as undefined | { status: number; code: string },
 		reads: [] as (string | undefined)[],
@@ -59,15 +62,15 @@ export function createFeedService() {
 			service.silent = undefined;
 			service.waiting = [];
 		},
-		get({ cursor }: { cursor?: string }, signal?: AbortSignal) {
+		get({ cursor }: { cursor?: string }, signal?: AbortSignal): FeedAnswer | Promise<FeedAnswer> {
 			service.reads.push(cursor);
 			if (!service.silent?.(cursor)) return service.page(cursor);
-			return new Promise<ReturnType<typeof service.page>>((resolve, reject) => {
+			return new Promise<FeedAnswer>((resolve, reject) => {
 				service.waiting.push({ cursor, signal, answer: () => resolve(service.page(cursor)) });
 				signal?.addEventListener("abort", () => reject(signal.reason));
 			});
 		},
-		page(cursor?: string): { error?: { code: string }; data?: { entries: SwarmFeedEntry[]; nextCursor?: string; gaps: typeof service.gaps }; response: { status: number } } {
+		page(cursor?: string): FeedAnswer {
 			if (service.failure) return { error: { code: service.failure.code }, response: { status: service.failure.status } };
 			const start = cursor ? service.entries.findIndex((entry) => entry.id === cursor) + 1 : 0;
 			const entries = service.entries.slice(start, start + service.pageSize);
