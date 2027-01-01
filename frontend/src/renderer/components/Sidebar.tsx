@@ -1,4 +1,3 @@
-import { wrappedInSeason } from "../../shared/wrapped";
 import { QuietMachineCaption, QuietProjectMenu, QuietStandaloneActions, QuietProjectChooser, quietHiddenWorkspaces, quietHostStatus, useQuietMachineDescription } from "./QuietRows.fork";
 import { CloudSuggestionSidebarBanner } from "./cloud-suggestions/CloudSuggestionSidebarBanner";
 import { markNavRowPending, settleNavRowPending } from "../lib/optimistic-nav-row";
@@ -22,7 +21,7 @@ import {
 	type DragEndEvent,
 } from "@dnd-kit/core";
 import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { WandSparkles,
+import {
 	Archive,
 	ArrowRightLeft,
 	CalendarClock,
@@ -223,7 +222,6 @@ import { SidebarForkNav } from "./SidebarForkNav";
 import { SidebarMachineSections } from "./SidebarMachineSections";
 import { focusShownSessionPane } from "../lib/session-pane-target";
 import { SortableDropLine, type SortableDropOrder } from "./SortableDropLine";
-import { prefetchWrapped } from "./wrapped/prefetch";
 import { hideDropLine, showDropLine } from "@aoagents/product-ui";
 
 // macOS paints framed chrome: the fixed TitlebarNav cluster carries the
@@ -648,7 +646,6 @@ function useSelection() {
 	const goHome = useCallback(() => void navigate({ to: "/" }), [navigate]);
 	const goAutomations = useCallback(() => void navigate({ to: "/automations" }), [navigate]);
 	const goArtifacts = useCallback(() => void navigate({ to: "/artifacts" }), [navigate]);
-	const goWrapped = useCallback(() => void navigate({ to: "/wrapped" }), [navigate]);
 	const goThreads = useCallback(() => void navigate({ to: "/threads" }), [navigate]);
 	const goUsage = useCallback(() => void navigate({ to: "/usage" }), [navigate]);
 	const goStandaloneBoard = useCallback(() => void navigate({ to: "/sessions" }), [navigate]);
@@ -677,7 +674,6 @@ function useSelection() {
 		isHome: pathname === "/",
 		isAutomations: pathname === "/automations",
 		isArtifacts: pathname === "/artifacts",
-		isWrapped: pathname === "/wrapped",
 		isThreads: pathname === "/threads",
 		isUsage: pathname === "/usage",
 		activeRemoteHostId: params.hostId,
@@ -688,7 +684,6 @@ function useSelection() {
 		goHome,
 		goAutomations,
 		goArtifacts,
-		goWrapped,
 		goThreads,
 		goUsage,
 		goStandaloneBoard,
@@ -699,7 +694,7 @@ function useSelection() {
 		goSettings,
 		goProject,
 		goSession,
-	}), [goArtifacts, goWrapped, goAutomations, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
+	}), [goArtifacts, goAutomations, goThreads, goUsage, goConnectMobile, goGlobalSettings, goHome, goProject, goSession, goSettings, goStandaloneBoard, params.hostId, params.projectId, params.sessionId, pathname]);
 }
 
 // The sidebar's resize line traces the center panel's left border, wherever its inset puts it.
@@ -1455,18 +1450,6 @@ export const Sidebar = memo(function Sidebar({
 							trailing: artifactTotal > 0 ? String(artifactTotal) : undefined,
 						}}
 					/>
-					{wrappedInSeason() ? (
-						<SidebarMenuItem onFocus={prefetchWrapped} onPointerDown={prefetchWrapped} onPointerEnter={prefetchWrapped}>
-							<SidebarTopNavRow
-								active={selection.isWrapped}
-								icon={<WandSparkles aria-hidden="true" />}
-								label="Wrapped"
-								onClick={selection.goWrapped}
-								tooltip="Wrapped"
-								trailing="2026"
-							/>
-						</SidebarMenuItem>
-					) : null}
 					{/* The comment threads the person is in, once the control plane has the view. */}
 					{threads.supported ? (
 						<SidebarMenuItem>

@@ -83,7 +83,6 @@ export async function installFakeBridge(page: Page, opts: FakeBridgeOptions = {}
 					pushes: false,
 					onState: () => () => undefined,
 				},
-				wrapped: { stats: async () => null, prefetch: () => undefined },
 				triage: {
 					launch: async () => ({ ok: true }),
 				},
@@ -1257,7 +1256,6 @@ export async function installFakeAgent(page: Page, opts: FakeAgentOptions = {}):
 					pushes: false,
 					onState: () => () => undefined,
 				},
-				wrapped: { stats: async () => null, prefetch: () => undefined },
 				triage: {
 					launch: async () => ({ ok: true }),
 				},

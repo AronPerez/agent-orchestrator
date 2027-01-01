@@ -15,10 +15,6 @@ async function desktopIssueArtifactRequired(): Promise<never> {
 export const aoBridge: AoBridge =
 	window.ao ??
 	({
-		wrapped: {
-			stats: async () => null,
-			prefetch: () => undefined,
-		},
 		triage: {
 			launch: async () => ({ ok: false, error: "report.desktopRequired" as const }),
 		},
