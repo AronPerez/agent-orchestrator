@@ -1136,10 +1136,13 @@ type SessionView struct {
 	// LastEventAt is when something a person would notice last happened: an
 	// activity-state transition, a PR lifecycle or CI change, or a review
 	// submission. Derived at read time; see domain.Session.LastEventAt.
-	LastEventAt                   time.Time             `json:"lastEventAt"`
-	PRs                           []SessionPRFacts      `json:"prs"`
-	ArtifactFiles                 []SessionArtifactView `json:"artifactFiles,omitempty"`
-	ArtifactDeleteKeepsOtherFiles bool                  `json:"artifactDeleteKeepsOtherFiles,omitempty" description:"Set when the kill route takes deleteArtifactFiles, so archiving deletes only the artifacts counted and keeps the other files in the session's artifact directory. Absent from a daemon that can only delete the whole directory."`
+	LastEventAt   time.Time             `json:"lastEventAt"`
+	PRs           []SessionPRFacts      `json:"prs"`
+	ArtifactFiles []SessionArtifactView `json:"artifactFiles,omitempty"`
+	// ArtifactFilesUnreadable is set when this read could not list the session's
+	// artifact files, so a missing artifactFiles does not mean it has none.
+	ArtifactFilesUnreadable       bool `json:"artifactFilesUnreadable,omitempty" description:"Set when this read could not list the session's artifact files, so a missing artifactFiles does not mean it has none."`
+	ArtifactDeleteKeepsOtherFiles bool `json:"artifactDeleteKeepsOtherFiles,omitempty" description:"Set when the kill route takes deleteArtifactFiles, so archiving deletes only the artifacts counted and keeps the other files in the session's artifact directory. Absent from a daemon that can only delete the whole directory."`
 	// LatestDoneReport is present after the session reports done. Verification
 	// is absent when the project had no configured verify commands.
 	LatestDoneReport *SessionDoneReportResponse `json:"latestDoneReport,omitempty"`
