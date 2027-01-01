@@ -31,11 +31,28 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 	const words = useSwarmEntryWords(swarm);
 	const { filter, open, read, seen } = useSwarmView(viewKey);
 	const all = swarmUpdates(swarm, feed.entries);
+	const held = useRef<{ key: string; updates: SwarmUpdate[] }>(undefined);
+	const synthetic: SwarmUpdate[] = [];
 	for (const { sessionId, activity } of questions) {
 		const id = `question:${activity.id}`;
 		if (all.some((entry) => entry.id === id)) continue;
-		all.push({ id, at: activity.createdAt || swarm.requestedAt, kind: "question", from: { sessionId }, text: typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary, state: "pending", truncated: false });
+		synthetic.push({ id, at: activity.createdAt || swarm.requestedAt, kind: "question", from: { sessionId }, text: typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary, state: "pending", truncated: false });
 	}
+	all.push(...synthetic);
+	if (open && held.current?.key === open) {
+		for (const update of held.current.updates) {
+			if (!all.some((entry) => entry.id === update.id)) all.push(update);
+		}
+	}
+	useEffect(() => {
+		if (!open) {
+			held.current = undefined;
+			return;
+		}
+		const previous = held.current?.key === open ? held.current.updates : [];
+		const candidates = [...synthetic, ...previous.filter((entry) => !synthetic.some(({ id }) => id === entry.id) && !feed.entries.some(({ id }) => id === entry.id))];
+		held.current = { key: open, updates: swarmConversations(swarm, candidates).find(({ key }) => key === open)?.updates ?? [] };
+	});
 	all.sort((a, b) => isOlderEntry(a, b) ? -1 : isOlderEntry(b, a) ? 1 : 0);
 	const conversations = swarmConversations(swarm, all).filter((conversation) => !filter || isConversationOf(conversation, filter));
 	const selected = conversations.find(({ key }) => key === open);

@@ -343,6 +343,22 @@ describe("Swarm conversations", () => {
 		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
 	});
 
+	it("keeps an open unloaded question after it is answered until the real entry arrives", async () => {
+		waitingWorkerQuestion();
+		service.reset();
+		fake.post = () => { settleWorkerQuestion("accept", "yes"); return { data: {} }; };
+		const { client } = panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		await waitFor(() => expect(within(list()).getByText(/Answered · Yes/)).toBeVisible());
+		expect(within(list()).getByText("Retry?")).toBeVisible();
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "resolved", text: "Retry?" }));
+		await readAgain(client);
+		expect(lines()).toHaveLength(1);
+		expect(within(list()).getByText(/Answered · Yes/)).toBeVisible();
+	});
+
 	it("has one row for each pair, whichever way it was said, the newest first", async () => {
 		service.write(
 			feedEntry(1, { kind: "assignment", text: "Add the filter." }),
