@@ -87,6 +87,7 @@ func TestStartupStatusClearRemovesOnlyItsOwnFile(t *testing.T) {
 	s, path := testStartupStatus(t)
 	other := newStartupStatus(filepath.Join(filepath.Dir(path), "running.json"), nil)
 	other.pid = s.pid + 1
+	t.Cleanup(other.clear)
 	other.reportCopy(sqlite.UpdateCopyProgress{})
 
 	s.clear()
@@ -130,6 +131,7 @@ func TestStartupStatusLogsAFailedWriteOnce(t *testing.T) {
 	var logs bytes.Buffer
 	dir := filepath.Join(t.TempDir(), "missing")
 	s := newStartupStatus(filepath.Join(dir, "running.json"), slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(s.clear)
 
 	for done := range int64(3) {
 		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: done, Total: 3})
