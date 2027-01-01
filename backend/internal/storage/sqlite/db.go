@@ -508,10 +508,6 @@ WHERE is_applied = 1
 	)
 }
 
-func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) error {
-	return migrateWithUpdateCopyContext(context.Background(), db, dataDir, lock, update)
-}
-
 func migrateWithUpdateCopyContext(ctx context.Context, db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) (err error) {
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
