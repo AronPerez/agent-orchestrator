@@ -18,8 +18,17 @@ func (e *settingRefusal) Error() string { return e.err.Error() }
 
 func (e *settingRefusal) Unwrap() error { return e.err }
 
-// answeredRefusal marks err only when the agent answered that the value is invalid.
+// settingSignIn marks a setting the agent wants a sign-in for. It reads as its cause.
+type settingSignIn struct{ error }
+
+func (e settingSignIn) Unwrap() []error { return []error{ports.ErrChatAuthRequired, e.error} }
+
+// answeredRefusal marks err only when the agent answered that the value is invalid, or
+// that it needs a sign-in first.
 func answeredRefusal(id, value string, err error) error {
+	if isACPAuthRequired(err) {
+		return settingSignIn{err}
+	}
 	if !isACPInvalidParams(err) {
 		return err
 	}

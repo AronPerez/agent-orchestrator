@@ -1350,6 +1350,7 @@ const waitingWorkers = Array.from({ length: 120 }, (_, index) => ({
 
 for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "/#/projects/fake-proj"]] as const) {
 	test(`120 waiting workers keep readable names on ${scope}, top down and left to right @T0`, async ({ page }, testInfo) => {
+		test.slow(); // 120 workers, both directions, and two window sizes.
 		await page.setViewportSize({ width: 1280, height: 900 });
 		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
 		await installFakeAgent(page, { workers: waitingWorkers });
