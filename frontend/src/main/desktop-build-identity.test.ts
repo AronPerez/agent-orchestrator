@@ -87,15 +87,43 @@ process.stdout.write(JSON.stringify(loaded.config.define.stamp));`;
 	return JSON.parse(result.stdout);
 }
 
-function stamps(root: string, cwd = join(root, "frontend")) {
+// What the app's Vite config calls, without loading the config.
+function runSourceIdentity(root: string) {
+	const module = pathToFileURL(join(root, "frontend/scripts/build-identity.mjs")).href;
+	return spawnSync(process.execPath, ["--input-type=module", "-e", `import { sourceIdentity } from ${JSON.stringify(module)}; console.log(sourceIdentity());`], { cwd: root, env: buildEnv(root), encoding: "utf8" });
+}
+
+function stamps(root: string, cwd = join(root, "frontend"), app = appStamp(root, cwd)) {
 	return {
-		app: appStamp(root, cwd),
+		app,
 		desktopDaemon: daemonStamp(root, cwd, process.execPath, "frontend/scripts/build-daemon.mjs"),
 		localDaemon: daemonStamp(root, cwd, "bash", "scripts/daemon-build.sh"),
 	};
 }
 
 const everywhere = (stamp: string) => ({ app: stamp, desktopDaemon: stamp, localDaemon: stamp });
+
+const packageFile = "frontend/package.json";
+const versionWriters = [...new Set(["build-artifacts", "fork-release", "host-packages", "linux-arm64-host"].flatMap((name) => {
+	const writers = readFileSync(join(checkout, `.github/workflows/${name}.yml`), "utf8").match(/node -e ".*p\.version=.*"$/gm);
+	if (!writers) throw new Error(`${name}.yml no longer writes the version this way`);
+	return writers;
+}))];
+
+function writeReleaseVersion(root: string, writer = versionWriters[0]) {
+	const version = "99.1.2-fork.3";
+	const env = { ...buildEnv(root), PATH: `${dirname(process.execPath)}:/usr/bin:/bin`, VERSION: version, BUILD_VERSION: version };
+	const result = spawnSync("bash", ["-c", writer], { cwd: join(root, "frontend"), env, encoding: "utf8" });
+	expect(result.status, result.stderr).toBe(0);
+	expect(JSON.parse(readFileSync(join(root, packageFile), "utf8")).version).toBe(version);
+}
+
+function editPackage(root: string, from: string | RegExp, to: string) {
+	const before = readFileSync(join(root, packageFile), "utf8");
+	const after = before.replace(from, to);
+	expect(after).not.toBe(before);
+	writeFileSync(join(root, packageFile), after);
+}
 
 // The fake Go executable uses a POSIX shebang.
 describe.skipIf(process.platform === "win32")("source identity of a checkout", { timeout: 60_000 }, () => {
@@ -134,8 +162,7 @@ describe.skipIf(process.platform === "win32")("source identity of a checkout", {
 			put(root, "frontend/public/new.svg");
 		}
 		const env = buildEnv(root);
-		const module = pathToFileURL(join(root, "frontend/scripts/build-identity.mjs")).href;
-		const node = spawnSync(process.execPath, ["--input-type=module", "-e", `import { sourceIdentity } from ${JSON.stringify(module)}; console.log(sourceIdentity());`], { cwd: root, env, encoding: "utf8" });
+		const node = runSourceIdentity(root);
 		const shell = spawnSync("bash", [join(root, "scripts/daemon-build.sh")], { cwd: root, env, encoding: "utf8" });
 		if (["empty", "missing", "invalid"].includes(variant)) {
 			put(root, "frontend/daemon/ao", "previous daemon");
@@ -174,6 +201,37 @@ describe.skipIf(process.platform === "win32")("source identity of a checkout", {
 		const nextHead = git(root, "rev-parse", "HEAD");
 		expect(nextHead).not.toBe(head);
 		expect(stamps(root)).toEqual(everywhere(nextHead));
+	});
+
+	it.each(versionWriters)("keeps an untouched checkout clean after a release writes its version (form %#)", (writer) => {
+		const { root, head } = throwawayCheckout();
+		writeReleaseVersion(root, writer);
+		expect(git(root, "status", "--porcelain")).toBe(`M ${packageFile}`);
+		expect(stamps(root)).toEqual(everywhere(head));
+	});
+
+	it.each<[string, (root: string) => void]>([
+		["another line of package.json", (root) => editPackage(root, '"private": true', '"private": false')],
+		["a line added beside the version", (root) => editPackage(root, /^(\t"version": .*)$/m, '$1\n\t"extra": true,')],
+		["a nested version", (root) => editPackage(root, '"scripts": {', '"scripts": {\n\t\t"version": "1.0.0",')],
+		["a reformatted version line", (root) => editPackage(root, '\t"version": ', '  "version": ')],
+		["a deleted version line", (root) => editPackage(root, /^\t"version": .*\n/m, "")],
+		["a moved version line", (root) => editPackage(root, /^(\t"version": .*\n)(.*\n)/m, "$2$1")],
+		["a doubled version line", (root) => editPackage(root, /^(\t"version": .*\n)/m, "$1$1")],
+		["a changed file mode", (root) => chmodSync(join(root, packageFile), 0o755)],
+		["an edit that is only staged", (root) => {
+			const released = readFileSync(join(root, packageFile), "utf8");
+			editPackage(root, '"private": true', '"private": false');
+			git(root, "add", packageFile);
+			writeFileSync(join(root, packageFile), released);
+		}],
+		["another tracked file", (root) => put(root, "docs/guide.md", "edited\n")],
+		["a new source file", (root) => put(root, "backend/internal/example/new.go")],
+	])("counts %s beside a release version in the app and both daemon builds", (_name, change) => {
+		const { root, head } = throwawayCheckout();
+		writeReleaseVersion(root);
+		change(root);
+		expect(stamps(root, root, runSourceIdentity(root).stdout.trim())).toEqual(everywhere(`${head}-dirty`));
 	});
 
 	it("gives the same answer in a linked worktree and from any starting folder", () => {

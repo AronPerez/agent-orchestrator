@@ -117,6 +117,9 @@ frontend or product UI dependencies. It then builds the daemon and installs or
 links `ao` on your PATH. Its build-time stamp ends in `-dirty` when a tracked
 file changed, or when a source path in `scripts/build-identity-paths.txt` holds
 a new file that git does not ignore, including a scratch file left there.
+A changed value on the top-level `version` line of `frontend/package.json` alone
+does not count, because release workflows write their version there before they
+build. Any other change to that file does.
 The desktop app and its daemon build use the same list and rule. Two different
 dirty trees still get the same stamp.
 
