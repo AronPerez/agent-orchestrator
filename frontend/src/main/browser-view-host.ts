@@ -3531,6 +3531,11 @@ export function createBrowserViewHost(
             if (!child.openerTabId || !closing.has(child.openerTabId)) continue;
             child.closingWithPreview = true;
             closing.add(child.tabId);
+            if (child.tabId === session.activeTabId) {
+              forgetNativeFocus(viewId);
+              forgetBrowserShortcutTarget(viewId);
+            }
+            if (child.view.webContents.isFocused?.()) shellContents(options).focus();
           }
           // The keyboard stays in the chat, and returns to it from a page that goes.
           if (entry.view.webContents.isFocused?.()) shellContents(options).focus();

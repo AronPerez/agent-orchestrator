@@ -3930,6 +3930,27 @@ describe("browser:clear", () => {
 		}
 	});
 
+	it.each(["popup", "message", "own popup"])("moves native focus from a preview-owned popup only when it holds the keyboard (%s)", async (focused) => {
+		const { invoke, viewId, shown, tabs, views, shellFocus } = await openPreview();
+		await shown;
+		if (focused === "own popup") await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+		views[focused === "own popup" ? 1 : 0].webContents.openWindow("https://example.com/popup");
+		await vi.waitFor(async () => expect((await tabs()).tabs.length).toBe(focused === "own popup" ? 3 : 2));
+		if (focused !== "own popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+			if (focused === "popup") await invoke("browser:selectTab", { viewId, tabId: "t2" });
+		}
+		Object.assign(views[1].webContents, { isFocused: () => focused === "popup" });
+		Object.assign(views[2].webContents, { isFocused: () => focused === "own popup" });
+		shellFocus.mockClear();
+		for (const view of views) view.webContents.focus.mockClear();
+		await invoke("browser:clear", viewId);
+		if (focused === "popup") expect(shellFocus).toHaveBeenCalledTimes(1);
+		else expect(shellFocus).not.toHaveBeenCalled();
+		for (const view of views) expect(view.webContents.focus).not.toHaveBeenCalled();
+		if (focused === "own popup") expect((await tabs()).tabs.map((tab) => tab.id)).toContain("t3");
+	});
+
 	it("takes the preview's own tab along and leaves the keyboard in the chat", async () => {
 		const { invoke, viewId, shown, tabs, changes, sent, shellFocus, views } = await openPreview();
 		await shown;
