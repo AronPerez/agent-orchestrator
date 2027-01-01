@@ -211,7 +211,8 @@ export function FleetCanvas({
 		for (const box of layout.boxes) children.set(box.parentKey, [...(children.get(box.parentKey) ?? []), box]);
 		return children;
 	}, [layout]);
-	const tabStopKey = focusedKey && boxesByKey.has(focusedKey) ? focusedKey : layout.boxes[0]?.key;
+	const focusKey = hasFocus ? focusedKey : (shownKey ?? focusedKey);
+	const tabStopKey = focusKey && boxesByKey.has(focusKey) ? focusKey : layout.boxes[0]?.key;
 	const activeKey = hoveredKey ?? (hasFocus ? tabStopKey : undefined) ?? selectedKey;
 	const pathKeys = useMemo(() => {
 		const keys = new Set<string>();
@@ -498,8 +499,8 @@ export function FleetCanvas({
 	useEffect(() => {
 		// Where the keyboard is on a card, it stays there. Elsewhere, it finds the shown card when it comes back.
 		if (shownKey === undefined || hasFocus) return;
-		setFocusedKey(shownKey);
-		revealShown(shownKey);
+		const frame = requestAnimationFrame(() => revealShown(shownKey));
+		return () => cancelAnimationFrame(frame);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- leaving the map must not move it
 	}, [shownKey]);
 	useEffect(() => {

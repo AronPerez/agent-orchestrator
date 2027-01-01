@@ -9249,6 +9249,7 @@
 	"swarm.feed.newCount_one": "{{count}} yeni güncelleme",
 	"swarm.feed.newCount_other": "{{count}} yeni güncelleme",
 	"swarm.feed.gaps": "Önceki raporlar eksik olabilir.",
+	"swarm.replay.fromHere": "Buradan oynat",
 	"swarm.replay.speed": "Oynatma hızı {{speed}}×",
 	"swarm.replay.play": "Tekrarı oynat",
 	"swarm.replay.pause": "Tekrarı duraklat",

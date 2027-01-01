@@ -9283,6 +9283,7 @@
 	"swarm.feed.newCount_one": "新しい更新 {{count}} 件",
 	"swarm.feed.newCount_other": "新しい更新 {{count}} 件",
 	"swarm.feed.gaps": "以前の報告が欠けている可能性があります。",
+	"swarm.replay.fromHere": "ここから再生",
 	"swarm.replay.speed": "再生速度 {{speed}}×",
 	"swarm.replay.play": "リプレイを再生",
 	"swarm.replay.pause": "リプレイを一時停止",

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useContext, useRef, type ReactNode, type KeyboardEvent } from "react";
+import { useContext, useEffect, useRef, type ReactNode, type KeyboardEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
 import { conversationQueryKey } from "../../hooks/useConversation";
@@ -279,7 +279,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const focusTab = (id: SwarmTab) => tabs.current?.querySelector<HTMLElement>(`[data-tab=${id}]`)?.focus();
 	// Both take away what had the keyboard, so it goes to the tab.
 	const showLatest = () => {
-		patchSwarmView(viewKey, { at: undefined, picked: undefined });
+		patchSwarmView(viewKey, { at: undefined, picked: undefined, anchor: undefined });
 		focusTab("fleet");
 	};
 	/** Escape in Fleet undoes one thing at a time: the picked worker, then Fleet itself. */
@@ -294,7 +294,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const takeFocus = useRef(false);
 	const showWorker = (sessionId: string) => {
 		takeFocus.current = true;
-		patchSwarmView(viewKey, { tab: "updates", picked: undefined, filter: sessionId, open: undefined });
+		patchSwarmView(viewKey, { tab: "updates", picked: undefined, filter: sessionId, open: undefined, anchor: undefined });
 	};
 	useEffect(() => {
 		if (visible) leaveOtherSwarms(viewKey);

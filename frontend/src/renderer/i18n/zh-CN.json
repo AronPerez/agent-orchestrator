@@ -9265,6 +9265,7 @@
 	"swarm.feed.newCount_one": "{{count}} 条新动态",
 	"swarm.feed.newCount_other": "{{count}} 条新动态",
 	"swarm.feed.gaps": "较早的汇报可能缺失。",
+	"swarm.replay.fromHere": "从此处回放",
 	"swarm.replay.speed": "播放速度 {{speed}}×",
 	"swarm.replay.play": "播放回放",
 	"swarm.replay.pause": "暂停回放",

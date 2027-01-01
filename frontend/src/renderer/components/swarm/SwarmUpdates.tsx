@@ -27,7 +27,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 }) {
 	const { t } = useTranslation();
 	const words = useSwarmEntryWords(swarm);
-	const { filter, open, read, seen } = useSwarmView(viewKey);
+	const { filter, open, read, seen, anchor } = useSwarmView(viewKey);
 	const all = swarmUpdates(swarm, feed.entries);
 	const conversations = swarmConversations(swarm, all).filter((conversation) => !filter || isConversationOf(conversation, filter));
 	const selected = conversations.find(({ key }) => key === open);
@@ -75,6 +75,9 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 				<SwarmConversation
 					key={selected.key}
 					conversation={selected}
+					anchor={anchor}
+					onReplay={(id) => patchSwarmView(viewKey, { tab: "fleet", at: id, picked: undefined, anchor: id })}
+					onClearAnchor={() => patchSwarmView(viewKey, { anchor: undefined })}
 					words={words}
 					visible={visible && feed.loaded}
 					readUpTo={readUpTo(selected.key)}
@@ -85,7 +88,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 					}}
 					onBack={() => {
 						returnTo.current = selected.key;
-						patchSwarmView(viewKey, { open: undefined });
+						patchSwarmView(viewKey, { open: undefined, anchor: undefined });
 					}}
 					onOpenEntry={onOpenEntry}
 				/>
@@ -102,7 +105,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 					returnTo={returnTo}
 					onOpen={(key) => {
 						takeFocus.current = true;
-						patchSwarmView(viewKey, { open: key });
+						patchSwarmView(viewKey, { open: key, anchor: undefined });
 					}}
 				/>
 			);

@@ -9256,6 +9256,7 @@
 	"swarm.feed.newCount_one": "{{count}} new update",
 	"swarm.feed.newCount_other": "{{count}} new updates",
 	"swarm.feed.gaps": "Earlier reports may be missing.",
+	"swarm.replay.fromHere": "Replay from here",
 	"swarm.replay.speed": "Playback speed {{speed}}×",
 	"swarm.replay.play": "Play replay",
 	"swarm.replay.pause": "Pause replay",

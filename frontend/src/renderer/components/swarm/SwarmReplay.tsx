@@ -6,7 +6,8 @@ import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { EmptyState } from "../EmptyState";
 import { SessionActivityGlyph } from "../SessionMarkerGlyph";
 import { Button } from "../ui/button";
-import { patchSwarmView, swarmUpdates, useSwarmView } from "./swarm-feed";
+import { Pressable } from "../ui/pressable";
+import { patchSwarmView, swarmConversations, swarmUpdates, useSwarmView } from "./swarm-feed";
 import { SwarmFeedError, SwarmRoute, useSwarmEntryWords } from "./SwarmEntryParts";
 import { SwarmFleet, swarmMember } from "./SwarmFleet";
 import type { Swarm } from "./swarm-record";
@@ -50,7 +51,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 	// A worker deleted since it was picked has no card to put back.
 	const picked = view.picked && !gone.includes(view.picked) ? view.picked : undefined;
 	const [playing, setPlaying] = useState(false);
-	const [speed, setSpeed] = useState<(typeof REPLAY_SPEEDS)[number]>(1);
+	const speed = view.speed ?? 1;
 	const updates = swarmUpdates(swarm, feed.entries);
 	const held = at === undefined ? -1 : updates.findIndex((update) => update.id === at);
 	const last = updates.length - 1;
@@ -60,9 +61,10 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 	const silent = latest === -1;
 	const position = latest === undefined || silent ? standing : latest;
 	const step = updates[position];
+	const conversation = step && swarmConversations(swarm, updates).find((item) => item.updates.some((update) => update.id === step.id));
 
 	// The newest is followed, not held, so that a new line moves a replay standing at the end.
-	const seek = (index: number) => patchSwarmView(viewKey, { at: index >= last ? undefined : updates[index]!.id, picked: undefined });
+	const seek = (index: number) => patchSwarmView(viewKey, { at: index >= last ? undefined : updates[index]!.id, picked: undefined, ...(index >= last ? { anchor: undefined } : {}) });
 	// Named, so that a re-read, an older page or another redraw does not start the step over.
 	const next = position + 1 >= last ? undefined : updates[position + 1]!.id;
 	const atEnd = position >= last;
@@ -131,7 +133,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 				>
 					{playing ? <Pause aria-hidden="true" className="size-icon-sm" /> : <Play aria-hidden="true" className="size-icon-sm" />}
 				</Button>
-				<Button size="sm" type="button" variant="quiet" aria-label={t("swarm.replay.speed", { speed })} onClick={() => setSpeed(REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length]!)}>
+				<Button size="sm" type="button" variant="quiet" aria-label={t("swarm.replay.speed", { speed })} onClick={() => patchSwarmView(viewKey, { speed: REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length]! })}>
 					{speed}×
 				</Button>
 				<input
@@ -161,7 +163,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 				picked={picked}
 				onPick={(sessionId) => {
 					setPlaying(false);
-					patchSwarmView(viewKey, { picked: sessionId === picked ? undefined : sessionId });
+					patchSwarmView(viewKey, { picked: sessionId === picked ? undefined : sessionId, anchor: undefined });
 				}}
 			/>
 			<div className="flex flex-col gap-1.5" aria-live={playing ? "off" : "polite"}>
@@ -191,8 +193,14 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 						<p className="text-sm text-muted-foreground">{t(nothingSaid)}</p>
 					) : (
 						<>
-							<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
-							<p className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</p>
+							{step.kind === "message" && conversation ? (
+								<Pressable aria-label={t("swarm.feed.conversations")} className="flex min-h-11 flex-col items-start gap-1.5 text-left" onClick={() => patchSwarmView(viewKey, { tab: "updates", filter: undefined, open: conversation.key, anchor: step.id })}>
+									<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
+									<span className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</span>
+								</Pressable>
+							) : (
+								<><SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} /><p className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</p></>
+							)}
 						</>
 					)}
 				</div>

@@ -9,7 +9,7 @@ import { TooltipProvider } from "../ui/tooltip";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
 import type { Swarm } from "./swarm-record";
 
-const { conversations, fake, local, navigateMock } = vi.hoisted(() => ({
+const { conversations: sessionConversations, fake, local, navigateMock } = vi.hoisted(() => ({
 	conversations: {} as Record<string, unknown>,
 	fake: {} as { get: (path: string, query: { cursor?: string }, signal?: AbortSignal) => unknown; post: () => unknown; conversation: object },
 	local: { current: [] as unknown[] },
@@ -26,7 +26,7 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
 		GET: async (path: string, options: { params: { path: { sessionId: string }; query?: { cursor?: string } }; signal?: AbortSignal }) =>
-			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : { data: conversations[options.params.path.sessionId] ?? fake.conversation },
+			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : { data: sessionConversations[options.params.path.sessionId] ?? fake.conversation },
 		POST: async () => fake.post(),
 	}),
 }));
@@ -83,6 +83,70 @@ const orch = { sessionId: "orch", name: "Orchestrator" };
 const filterWorker = { sessionId: "w1", name: "Size filter" };
 const keyboardWorker = { sessionId: "w2", name: "Keyboard review" };
 
+describe("Swarm navigation", () => {
+	it("opens the same message in Fleet and its conversation, retaining speed", async () => {
+		service.write(feedEntry(1, { text: "First message" }), feedEntry(2, { text: "Second message" }));
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Orchestrator, Size filter/);
+		await userEvent.click(within(lines()[0]!).getByRole("button", { name: "Replay from here" }));
+		expect(screen.getByRole("tab", { name: "Fleet" })).toHaveAttribute("aria-selected", "true");
+		expect(await screen.findByText("First message")).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
+		await userEvent.click(screen.getByRole("button", { name: "Conversations" }));
+		expect(back()).toHaveFocus();
+		expect(screen.getByText("First message").closest("li")).toHaveAttribute("data-entry-id");
+		await openTab("Fleet");
+		expect(screen.getByRole("button", { name: "Playback speed 2×" })).toBeInTheDocument();
+	});
+	it("clears the anchor on Back, list open, latest, worker click, and leaving the swarm", async () => {
+		const key = swarmViewKey(undefined, "sw1");
+		service.write(feedEntry(1), feedEntry(2));
+		const view = panel();
+		await openTab("Fleet");
+		await screen.findByText("Line 2");
+		act(() => patchSwarmView(key, { anchor: "message:m1" }));
+		await userEvent.click(screen.getByRole("button", { name: "Live" }));
+		expect(readSwarmView(key).anchor).toBeUndefined();
+		act(() => patchSwarmView(key, { anchor: "message:m1" }));
+		await openTab("Workers");
+		await userEvent.click(screen.getByRole("button", { name: /Size filter/ }));
+		expect(readSwarmView(key).anchor).toBeUndefined();
+		act(() => patchSwarmView(key, { anchor: "message:m1", filter: undefined }));
+		await openConversation(/^Orchestrator, Size filter/);
+		expect(readSwarmView(key).anchor).toBeUndefined();
+		act(() => patchSwarmView(key, { anchor: "message:m1" }));
+		await userEvent.click(back());
+		expect(readSwarmView(key).anchor).toBeUndefined();
+		act(() => patchSwarmView(key, { anchor: "message:m1" }));
+		view.redraw(<SwarmPanel swarm={feedSwarm({ id: "sw2" })} />);
+		await waitFor(() => expect(readSwarmView(key).anchor).toBeUndefined());
+	});
+
+	it("holds a step until its older page arrives", async () => {
+		const key = swarmViewKey(undefined, "sw1");
+		service.pageSize = 1;
+		service.silent = (cursor) => Boolean(cursor);
+		service.write(feedEntry(1, { text: "Older message" }), feedEntry(2, { text: "Newest message" }));
+		patchSwarmView(key, { tab: "fleet", at: "message:m1", anchor: "message:m1" });
+		panel();
+		expect(await screen.findByText("Newest message")).toBeInTheDocument();
+		await waitFor(() => expect(service.waiting).toHaveLength(1));
+		act(() => service.waiting[0]!.answer());
+		expect(await screen.findByText("Older message")).toBeInTheDocument();
+		expect(readSwarmView(key).anchor).toBe("message:m1");
+	});
+
+	it("does not offer replay on a question awaiting an answer", async () => {
+		service.write(feedEntry(1, { id: "question:q", kind: "question", from: filterWorker, to: undefined, state: "pending", text: "Question" }));
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		expect(screen.queryByRole("button", { name: "Replay from here" })).not.toBeInTheDocument();
+	});
+
+});
+
 describe("Swarm conversations", () => {
 	it("has one row for each pair, whichever way it was said, the newest first", async () => {
 		service.write(
@@ -117,7 +181,7 @@ describe("Swarm conversations", () => {
 		await userEvent.keyboard("{Enter}");
 		expect(back()).toHaveFocus();
 		expect(screen.getByText("2 updates")).toBeInTheDocument();
-		expect(lines().map((line) => line.textContent)).toEqual([`Size filterKeyboard reviewTry it with Tab?${clock(2)}Message`, `Keyboard reviewSize filterTab works.…${clock(3)}Message`]);
+		expect(lines().map((line) => line.textContent)).toEqual([`Size filterKeyboard reviewTry it with Tab?${clock(2)}MessageReplay from here`, `Keyboard reviewSize filterTab works.…${clock(3)}MessageReplay from here`]);
 
 		await userEvent.keyboard("{Enter}");
 		expect(screen.getByRole("button", { name: pair })).toHaveFocus();
@@ -135,8 +199,9 @@ describe("Swarm conversations", () => {
 		await openTab("Updates");
 		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
 		await openConversation(/^Orchestrator, Size filter/);
-		expect(within(lines()[0]!).queryByRole("button")).not.toBeInTheDocument();
-		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
+		expect(within(lines()[0]!).getAllByRole("button")).toHaveLength(1);
+		expect(within(lines()[0]!).getByRole("button", { name: "Replay from here" })).toBeInTheDocument();
+		expect(within(lines()[1]!).getAllByRole("button")).toHaveLength(2);
 
 		await openTab("Fleet");
 		// Nothing brings them back, so there is no Retry.
@@ -160,7 +225,6 @@ describe("Swarm conversations", () => {
 			`Size filterOrchestratorThe filter is in.…${clock(3)}Finished`,
 			`OrchestratorSize filterA kind from a newer service.${clock(4)}`,
 		]);
-
 	});
 
 	it("needs you while a question waits, over New and older than the newest, until it is answered", async () => {
@@ -366,7 +430,7 @@ describe("Swarm conversations", () => {
 		expect(lines()[1]).toHaveTextContent("Please number the steps");
 		expect(lines()[1]).not.toHaveTextContent("[from w1]");
 
-		await openTab("Replay");
+		await openTab("Fleet");
 		expect(await screen.findByText("Please number the steps")).toBeInTheDocument();
 	});
 
@@ -378,10 +442,11 @@ describe("Swarm conversations", () => {
 		await openTab("Updates");
 		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
 		await openConversation(/^Keyboard review, Size filter/);
-		expect(within(lines()[0]!).queryByRole("button")).not.toBeInTheDocument();
-		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
+		expect(within(lines()[0]!).getAllByRole("button")).toHaveLength(1);
+		expect(within(lines()[0]!).getByRole("button", { name: "Replay from here" })).toBeInTheDocument();
+		expect(within(lines()[1]!).getAllByRole("button")).toHaveLength(2);
 
-		await openTab("Replay");
+		await openTab("Fleet");
 		expect(await screen.findByText("Some updates are missing.")).toBeInTheDocument();
 		// The deleted worker has no box.
 		expect(screen.queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
@@ -709,7 +774,7 @@ describe("Swarm replay", () => {
 			service.waiting.at(-1)!.answer();
 			await pass();
 		};
-		const at = (current: number, total: number, _minute: number) => screen.getByText(`${current} / ${total}`);
+		const at = (current: number, total: number) => screen.getByText(`${current} / ${total}`);
 		const retry = () => screen.getByRole("button", { name: "Retry" });
 
 		it("says so before the first page", async () => {
@@ -725,16 +790,16 @@ describe("Swarm replay", () => {
 			five();
 			service.silent = older;
 			await openFleet();
-			expect(at(2, 2, 5)).toBeInTheDocument();
+			expect(at(2, 2)).toBeInTheDocument();
 			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
 
 			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
-			expect(at(1, 2, 4)).toBeInTheDocument();
+			expect(at(1, 2)).toBeInTheDocument();
 			await answer();
-			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(at(3, 4)).toBeInTheDocument();
 			expect(screen.getByText("Loading earlier updates · 4 loaded")).toBeInTheDocument();
 			await answer();
-			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(at(4, 5)).toBeInTheDocument();
 			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
 		});
 
@@ -744,12 +809,12 @@ describe("Swarm replay", () => {
 			service.silent = older;
 			await openFleet();
 			fireEvent.click(screen.getByRole("button", { name: "Play replay" }));
-			expect(at(1, 3, 3)).toBeInTheDocument();
+			expect(at(1, 3)).toBeInTheDocument();
 			await pass(REPLAY_STEP_MS - 100);
 			await answer();
-			expect(at(3, 5, 3)).toBeInTheDocument();
+			expect(at(3, 5)).toBeInTheDocument();
 			await pass(100);
-			expect(at(4, 5, 4)).toBeInTheDocument();
+			expect(at(4, 5)).toBeInTheDocument();
 			expect(screen.getByRole("button", { name: "Pause replay" })).toBeInTheDocument();
 		});
 
@@ -761,10 +826,10 @@ describe("Swarm replay", () => {
 			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
 			expect(screen.queryByText(/Loading earlier updates/)).not.toBeInTheDocument();
 			fireEvent.click(screen.getByRole("button", { name: "Previous update" }));
-			expect(at(1, 2, 4)).toBeInTheDocument();
+			expect(at(1, 2)).toBeInTheDocument();
 
 			await answer();
-			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(at(3, 4)).toBeInTheDocument();
 			expect(screen.queryByText("Earlier updates stopped loading.")).not.toBeInTheDocument();
 		});
 
@@ -781,9 +846,9 @@ describe("Swarm replay", () => {
 				["message:m4", false],
 			]);
 			expect(screen.getByText("Loading earlier updates · 2 loaded")).toBeInTheDocument();
-			expect(at(1, 2, 4)).toBeInTheDocument();
+			expect(at(1, 2)).toBeInTheDocument();
 			await answer();
-			expect(at(3, 4, 4)).toBeInTheDocument();
+			expect(at(3, 4)).toBeInTheDocument();
 		});
 
 		it("says the same of an older page that fails", async () => {
@@ -793,13 +858,13 @@ describe("Swarm replay", () => {
 			service.failure = { status: 500, code: "INTERNAL" };
 			await answer();
 			expect(screen.getByText("Earlier updates stopped loading.")).toBeInTheDocument();
-			expect(at(2, 2, 5)).toBeInTheDocument();
+			expect(at(2, 2)).toBeInTheDocument();
 
 			service.failure = undefined;
 			service.silent = undefined;
 			fireEvent.click(retry());
 			for (let page = 0; page < 3; page++) await pass();
-			expect(at(5, 5, 5)).toBeInTheDocument();
+			expect(at(5, 5)).toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
 		});
 
@@ -816,7 +881,7 @@ describe("Swarm replay", () => {
 			expect(screen.getByRole("tab", { name: "Fleet" })).toHaveAttribute("aria-selected", "true");
 			expect(screen.getByText("Loading updates")).toBeInTheDocument();
 			await answer();
-			expect(at(1, 1, 1)).toBeInTheDocument();
+			expect(at(1, 1)).toBeInTheDocument();
 		});
 
 		it("ends with the workers alone when a silent service turns out to have no feed", async () => {
@@ -854,7 +919,7 @@ describe("Swarm replay", () => {
 		const asks = feedEntry(3, { id: "question:q", kind: "question", from: { sessionId: "w2", name: "Keyboard review" }, to: undefined, text: "Which order?" });
 
 		afterEach(() => {
-			delete conversations.w2;
+			delete sessionConversations.w2;
 		});
 
 		it("marks a step's sender and receiver in words, and draws every worker from the first step", async () => {
@@ -876,7 +941,7 @@ describe("Swarm replay", () => {
 		it("says who needs you now, and not on an earlier step", async () => {
 			load("w1");
 			(local.current[0] as WorkspaceSummary).sessions.push(session("w2", { status: "needs_input", activity: { state: "waiting_input", lastActivityAt: "2026-06-10T09:00:00Z" } }));
-			conversations.w2 = { turns: [{ id: "t" }], messages: [], activities: [{ id: "a", requestId: "r", turnId: "t", activityKind: "user_input", status: "pending", summary: "Which order?", detail: { message: "Which order?" } }] };
+			sessionConversations.w2 = { turns: [{ id: "t" }], messages: [], activities: [{ id: "a", requestId: "r", turnId: "t", activityKind: "user_input", status: "pending", summary: "Which order?", detail: { message: "Which order?" } }] };
 			service.write(feedEntry(1), feedEntry(2, { from: { sessionId: "w2", name: "Keyboard review" }, to: { sessionId: "w1", name: "Size filter" } }), asks);
 			service.write(feedEntry(4, { to: { sessionId: "w2", name: "Keyboard review" } }));
 			panel();
