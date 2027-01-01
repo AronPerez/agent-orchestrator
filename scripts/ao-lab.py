@@ -316,6 +316,7 @@ def start(parent, binary):
     store = parent / "dependencies"
     for folder in (store, store / "npm-cache", store / ".ao-cache-v2", store / ".ao-cache-v2" / "node_modules"):
         folder.mkdir(mode=0o700, exist_ok=True)
+        private_dir(folder)
     root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     for name in STATE_DIRS:
         (root / name).mkdir(mode=0o700)
