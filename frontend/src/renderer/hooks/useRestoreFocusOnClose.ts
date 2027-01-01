@@ -1,7 +1,5 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { queryShown } from "../lib/dom-selectors";
-
-export const COMPOSER_SELECTOR = '[aria-label="Message the agent"]';
+import { COMPOSER_SELECTOR, queryShown } from "../lib/dom-selectors";
 
 /**
  * Radix aims its close-time focus at a DialogTrigger, but programmatically

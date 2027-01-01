@@ -3,24 +3,30 @@
 		"status": 409,
 		"error": "conflict",
 		"code": "REVIEWER_SETTING_REFUSED",
-		"message": "The agent refused the model setting \"model-refused\". Choose another one for the reviewer, then request the review again."
+		"message": "The agent refused the model setting \"model-refused\". Choose another one for the reviewer, then try again."
 	},
 	"refusedEffort": {
 		"status": 409,
 		"error": "conflict",
 		"code": "REVIEWER_SETTING_REFUSED",
-		"message": "The agent refused the effort setting \"Model-refused\". Choose another one for the reviewer, then request the review again."
+		"message": "The agent refused the effort setting \"Model-refused\". Choose another one for the reviewer, then try again."
 	},
 	"silentProcess": {
 		"status": 409,
 		"error": "conflict",
 		"code": "CHAT_RECOVERY_INCONCLUSIVE",
-		"message": "The reviewer's process does not respond, so the review was not started. Try again in a moment. If it keeps failing, restart the computer this session runs on, then request the review again."
+		"message": "The reviewer's process does not respond. Try again in a moment. If it keeps failing, restart the computer this session runs on, then try again."
 	},
 	"restartNeeded": {
 		"status": 409,
 		"error": "conflict",
 		"code": "CHAT_RECOVERY_INCONCLUSIVE",
-		"message": "Restart the computer this session runs on, then request the review again. The reviewer's agent did not shut down cleanly."
+		"message": "Restart the computer this session runs on, then try again. The reviewer's agent did not shut down cleanly."
+	},
+	"signedOut": {
+		"status": 409,
+		"error": "conflict",
+		"code": "REVIEWER_AUTH_REQUIRED",
+		"message": "The reviewer agent is installed but not authenticated"
 	}
 }

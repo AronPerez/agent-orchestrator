@@ -506,3 +506,29 @@ test("@P1 a new message moves no conversation under the reader, and coming back 
 	expect(Math.abs((await first.boundingBox())!.y - place)).toBeLessThan(1);
 
 });
+
+test("rapid stepping with no pauses", async ({ page }) => {
+	const workers = [worker("worker-1", "Worker 1", "working"), worker("worker-2", "Worker 2", "working")];
+	const entries = Array.from({ length: 900 }, (_, i) => ({ id: `message:rapid${i}`, kind: "message", at: new Date(Date.parse(at) - i * 1000).toISOString(), from: { sessionId: workers[i % 2]!.sessionId, name: workers[i % 2]!.name }, to: { sessionId: `${projectId}-orchestrator`, name: "Orchestrator" }, text: `Rapid ${i}`, mayBeOtherWork: false, truncated: false }));
+	const errors: string[] = [];
+	page.on("pageerror", (error) => errors.push(error.message));
+	await openChatWithSwarm(page, 1280, "open", () => ({ entries, gaps: { deletedSessions: [], reportsMayBeMissing: false } }), workers);
+	const panel = page.getByTestId("swarm-panel");
+	await panel.getByRole("tab", { name: "Fleet" }).click();
+	const fleet = panel.getByRole("tabpanel", { name: "Fleet" });
+	const slider = fleet.getByRole("slider", { name: "Replay position" });
+	await expect(slider).toHaveAttribute("max", "899");
+	await slider.evaluate((e) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(e, "799"); e.dispatchEvent(new Event("input", { bubbles: true })); });
+	await expect(slider).toHaveValue("799");
+	await slider.focus();
+	const cdp = await page.context().newCDPSession(page);
+	const sends = [];
+	for (let i = 0; i < 120; i++) sends.push(cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37, autoRepeat: i > 0 }));
+	await Promise.all(sends);
+	await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ArrowLeft", code: "ArrowLeft", windowsVirtualKeyCode: 37 });
+	await page.waitForTimeout(1500);
+	expect.soft(errors).toEqual([]);
+	await expect(slider).toHaveValue("679");
+	await expect(fleet.getByText("680 / 900")).toBeVisible();
+	await expect(fleet.getByText("Rapid 220", { exact: true })).toBeVisible();
+});

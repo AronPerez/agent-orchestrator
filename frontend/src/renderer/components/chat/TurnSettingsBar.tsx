@@ -33,8 +33,8 @@ import {
 } from "../ui/option-menu";
 import { fallbackEffort, useApplyEffortDefault } from "../../lib/effort";
 import { cn } from "../../lib/utils";
-import { effortDisplayLabel, EffortMenuItems, EffortPicker, formatEffortLabel } from "../settings/EffortPicker";
-import { agentModelDisplayLabel, splitClaudeModels } from "../../lib/agent-model-choices";
+import { allowsUnverifiedEffortFallback, effortDisplayLabel, EffortMenuItems, EffortPicker, formatEffortLabel, resolveEffortChoices } from "../settings/EffortPicker";
+import { agentModelDisplayLabel, isConcreteModelID, splitClaudeModels } from "../../lib/agent-model-choices";
 import { Switch } from "../ui/switch";
 import { DropdownMenuSegment, DropdownMenuSegmentedRow } from "../ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
@@ -42,7 +42,7 @@ import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import { agentLabel } from "../../lib/agent-options";
 import { AgentModelPicker, autoCompactKind, ToggleRow, type AgentSwitchProps, type PickerSource } from "./AgentSwitchPicker";
 import { ModelMenuChoices } from "./ModelMenuChoices";
-import { queryShown } from "../../lib/dom-selectors";
+import { COMPOSER_SELECTOR, queryShown } from "../../lib/dom-selectors";
 import { SwarmModeContext } from "../swarm/SwarmBoxContext";
 import {
 	AGY_MODEL_EFFORT,
@@ -197,6 +197,8 @@ export function TurnSettingsBar({
 	disabled,
 	lockedReason,
 	autoSelectEffortOnOpen = false,
+	catalogSource,
+	customEndpointCatalog,
 	agentSwitch,
 	beforePicker,
 	modelsLoading,
@@ -256,6 +258,10 @@ export function TurnSettingsBar({
 	 * always selects one regardless.
 	 */
 	autoSelectEffortOnOpen?: boolean;
+	/** Catalog provenance; configured gateways may omit model effort capabilities. */
+	catalogSource?: string;
+	/** True when the catalog came from a custom endpoint, even when it returned a model list. */
+	customEndpointCatalog?: boolean;
 	error?: string;
 	disabled?: boolean;
 	lockedReason?: string;
@@ -294,8 +300,40 @@ export function TurnSettingsBar({
 		? displayModels.find((model) => model.id === reroute.toModel)?.displayName ?? reroute.toModel
 		: undefined;
 	const modelLabel = rerouted ?? chosenLabel;
-	const availableEfforts = (selected ?? fallback)?.efforts ?? [];
-	const efforts = availableEfforts.filter((effort) => effort.toLowerCase() !== "default");
+	const settingsOwnerRef = useRef<{ harness: string | undefined; model: string | undefined }>({
+		harness,
+		model: settings.model,
+	});
+	const matchedListedModel = Boolean(selected ?? fallback);
+	if (
+		settingsOwnerRef.current.harness === harness ||
+		!settings.model ||
+		settings.model !== settingsOwnerRef.current.model ||
+		matchedListedModel
+	) {
+		settingsOwnerRef.current = { harness, model: settings.model };
+	}
+	const settingsBelongToOtherAgent = Boolean(
+		settings.model &&
+		settingsOwnerRef.current.harness !== undefined &&
+		settingsOwnerRef.current.harness !== harness &&
+		!matchedListedModel,
+	);
+	const switchingAgent = Boolean(agentSwitch?.pending);
+	const offerEffortFallback =
+		!switchingAgent &&
+		!settingsBelongToOtherAgent &&
+		allowsUnverifiedEffortFallback(
+			harness,
+			!modelsLoading,
+			Boolean(isConcreteModelID(settings.model ?? "") || matchedListedModel),
+			matchedListedModel,
+			Boolean(customEndpointCatalog || catalogSource === "configured"),
+		);
+	const { choices: efforts, unverified: unverifiedEfforts } = resolveEffortChoices(
+		(selected ?? fallback)?.efforts,
+		offerEffortFallback,
+	);
 	const selectedEffort =
 		settings.reasoningEffort && settings.reasoningEffort !== "default"
 			? settings.reasoningEffort
@@ -364,7 +402,7 @@ export function TurnSettingsBar({
 		`${harness}:${settings.model ?? fallback?.id}`,
 		// Only for a model this agent lists: just after a switch the settings can still be
 		// the previous agent's, and saving an effort would carry its model onto the new one.
-		nativeModelMenu && nativeEffortUnset && (selected ?? fallback) ? fallbackEffort(efforts, (selected ?? fallback)?.defaultEffort) : undefined,
+		nativeModelMenu && nativeEffortUnset && !unverifiedEfforts && (selected ?? fallback) ? fallbackEffort(efforts, (selected ?? fallback)?.defaultEffort) : undefined,
 		(value) => onChange?.({ ...settings, reasoningEffort: value }),
 		{ disabled: optionDisabled || !onChange || effortCleared, applyOnMount: autoSelectEffortOnOpen },
 	);
@@ -499,8 +537,8 @@ export function TurnSettingsBar({
 		? clearableEffort
 		: undefined;
 	// Codex names its levels in its own model list, not as a setting; a saved catalog names none.
-	const unlistedCodexEffort = harness === "codex" && !optionDisabled && !modelsLoading && availableEfforts.length > 0 &&
-		savedEffort && !availableEfforts.includes(savedEffort)
+	const unlistedCodexEffort = harness === "codex" && !unverifiedEfforts && !optionDisabled && !modelsLoading && efforts.length > 0 &&
+		savedEffort && !efforts.includes(savedEffort)
 		? clearableEffort
 		: undefined;
 	// Ultracode works at any effort level, so it is not tied to one.
@@ -530,6 +568,7 @@ export function TurnSettingsBar({
 			},
 			efforts: efforts.map((value) => ({ value, label: formatEffortLabel(value, t) })),
 			effort: effortLabel,
+			unverifiedEfforts,
 			onPickEffort: (value) => onChange({ ...settings, reasoningEffort: value }),
 			unavailableEffort: unlistedCodexEffort,
 			onClearEffort: clearEffort,
@@ -655,7 +694,9 @@ export function TurnSettingsBar({
 							groupLabel={modelGroupLabel}
 							efforts={efforts}
 							defaultEffort={(selected ?? fallback)?.defaultEffort}
-							availability={(selected ?? fallback)?.efforts === undefined ? "unknown" : efforts.length ? "supported" : "unsupported"}
+							availability={efforts.length ? "supported" : (selected ?? fallback)?.efforts !== undefined ? "unsupported" : "unknown"}
+							unverified={unverifiedEfforts}
+							agentId={harness}
 							reroute={reroute}
 							rerouted={rerouted}
 							chosenLabel={chosenLabel}
@@ -839,6 +880,8 @@ function ModelEffortPicker({
 	efforts,
 	defaultEffort,
 	availability,
+	unverified = false,
+	agentId,
 	reroute,
 	rerouted,
 	chosenLabel,
@@ -857,6 +900,8 @@ function ModelEffortPicker({
 	efforts: string[];
 	defaultEffort?: string;
 	availability: "supported" | "unsupported" | "unknown";
+	unverified?: boolean;
+	agentId?: string;
 	reroute?: ModelReroute;
 	rerouted?: string;
 	chosenLabel: string;
@@ -933,6 +978,8 @@ function ModelEffortPicker({
 								value={savedEffort}
 								choices={effortChoices}
 								availability={availability}
+								unverified={unverified}
+								agentId={agentId}
 								defaultEffort={defaultEffort}
 								compact
 								onChange={(value) => change({ ...settings, reasoningEffort: value || undefined })}
@@ -1130,7 +1177,7 @@ function restoreComposerFocus(event: Event) {
 	const trigger = document.querySelector<HTMLElement>("[data-shortcut-target='model-picker'][data-shortcut-opened]");
 	if (!trigger) return;
 	delete trigger.dataset.shortcutOpened;
-	const composer = queryShown<HTMLElement>('[aria-label="Message the agent"]');
+	const composer = queryShown<HTMLElement>(COMPOSER_SELECTOR);
 	if (!composer || composer.getAttribute("aria-disabled") === "true") return;
 	event.preventDefault();
 	composer.focus();

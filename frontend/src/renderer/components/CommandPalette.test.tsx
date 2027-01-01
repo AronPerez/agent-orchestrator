@@ -2883,7 +2883,7 @@ describe("CommandPalette swarms", () => {
 	it("gives the message box the caret when a reopened Search closes", async () => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		const box = document.body.appendChild(document.createElement("div"));
-		box.setAttribute("aria-label", "Message the agent");
+		box.dataset.messageBox = "true";
 		box.tabIndex = 0;
 		useSwarmListStore.setState({ paletteQuery: "holiday" });
 		await open();
@@ -2901,7 +2901,7 @@ describe("CommandPalette swarms", () => {
 		hiddenChat.hidden = true;
 		hiddenChat.inert = true;
 		const hiddenBox = hiddenChat.appendChild(document.createElement("div"));
-		hiddenBox.setAttribute("aria-label", "Message the agent");
+		hiddenBox.dataset.messageBox = "true";
 		hiddenBox.tabIndex = 0;
 
 		const parked = document.body.appendChild(document.createElement("div"));

@@ -246,6 +246,7 @@ var safeErrorCodes = map[string]struct{}{
 	"REPORT_LIST_FAILED":                        {},
 	"FOLLOW_UP_CANCEL_FAILED":                   {},
 	"FOLLOW_UP_CREATE_FAILED":                   {},
+	"FOLLOW_UP_EDIT_FAILED":                     {},
 	"FOLLOW_UP_LIST_FAILED":                     {},
 	"ROUTINE_LIST_FAILED":                       {},
 	"ROUTINE_PAUSE_FAILED":                      {},

@@ -550,6 +550,7 @@ describe("what an agent left waiting, across a page refresh", () => {
 
 	beforeEach(() => {
 		window.sessionStorage.clear();
+		window.localStorage.removeItem("ao.inspector.tabs");
 		vi.resetModules();
 		useUiStore.setState({ inspectorSessions: {} });
 	});
@@ -564,17 +565,17 @@ describe("what an agent left waiting, across a page refresh", () => {
 		store.getState().initializeInspectorSession("sess-held", true, true);
 		expect(held(store)).toMatchObject({ isOpen: false, view: "artifacts", browserUnseen: true, artifactsUnseen: true, agentViewsWaiting: { views: ["browser", "artifacts"], files: ["a1"] } });
 
-		// The rest of the panel starts over on a refresh, so that is what it goes back to.
+		// The saved tabs keep the choice made before the agent opened its views.
 		store.getState().releaseAgentView("sess-held", "artifacts");
 		store.getState().releaseAgentView("sess-held", "browser");
-		expect(held(store)).toMatchObject({ view: "summary", openTabs: ["summary"], agentViewsWaiting: undefined });
+		expect(held(store)).toMatchObject({ view: "files", openTabs: ["summary", "files"], agentViewsWaiting: undefined });
 		expect(window.sessionStorage.getItem(waitingKey)).toBeNull();
 	});
 
 	it("is not marked again once the panel showed it", async () => {
 		useUiStore.getState().holdAgentView("sess-held", "browser");
 		useUiStore.getState().setInspectorOpen("sess-held", true);
-		expect(held(await bootStore())).toBeUndefined();
+		expect(held(await bootStore())?.agentViewsWaiting).toBeUndefined();
 	});
 
 	it.each([

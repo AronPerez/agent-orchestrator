@@ -124,8 +124,14 @@ func TestWorkerGuardRefusesOrchestratorOnlyCommandsFromV2Workers(t *testing.T) {
 		"/api/v1/projects/p1/routines/r1/pause",
 		"/api/v1/projects/p1/orchestrator/ensure-chat",
 		"/api/v1/projects/p1/backlog",
+		"/api/v1/projects/p1/follow-ups",
+		"PATCH /api/v1/projects/p1/follow-ups/fu-1",
 	} {
-		rec := guardedCall(t, h, http.MethodPost, path, "ao-2", `{"kind":"worker"}`)
+		method := http.MethodPost
+		if patched, ok := strings.CutPrefix(path, "PATCH "); ok {
+			method, path = http.MethodPatch, patched
+		}
+		rec := guardedCall(t, h, method, path, "ao-2", `{"kind":"worker"}`)
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("POST %s from a worker = %d, want 403", path, rec.Code)
 		}

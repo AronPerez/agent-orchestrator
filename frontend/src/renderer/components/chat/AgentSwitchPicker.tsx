@@ -36,7 +36,7 @@ import { uiUsage, useTelemetrySurface } from "../../lib/ui-usage-telemetry";
 import { cn } from "../../lib/utils";
 import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import type { ApprovalMode, TurnSettings } from "../../types/conversation";
-import { ClearEffortItem, formatEffortLabel, SavedEffortItem, savedEffortUnavailableLabel } from "../settings/EffortPicker";
+import { ClearEffortItem, EffortMenuItems, formatEffortLabel, SavedEffortItem, savedEffortUnavailableLabel } from "../settings/EffortPicker";
 import {
 	OptionMenu,
 	OptionMenuContent,
@@ -196,6 +196,7 @@ export interface PickerSource {
 	onPickModel?: (id: string) => void;
 	efforts: Array<{ value: string; label: string }>;
 	effort?: string;
+	unverifiedEfforts?: boolean;
 	onPickEffort?: (value: string) => void;
 	unavailableEffort?: { value: string; onClear: () => void };
 	/** Resets the saved effort to the agent's default. */
@@ -653,38 +654,61 @@ export function AgentModelPicker({
 		) : null,
 		// Ultracode lives in the effort's side menu, so it opens for Ultracode alone when there are no levels
 		// to pick (a starting agent's), and Ultracode stays reachable.
-		settable && !waiting && (source.efforts.length > 0 || source.ultracode !== undefined || unavailableEffort || source.onClearEffort) ? (
+		settable && !waiting && (source.efforts.length > 0 || (source.effort && source.effort !== "default") || source.ultracode !== undefined || unavailableEffort || source.onClearEffort) ? (
 			<OptionMenuSub key="effort" closeOnSelect>
-				<OptionMenuSubTrigger label={t("agentSwitch.effort")} value={effortRowValue} />
+				<OptionMenuSubTrigger
+					label={t("agentSwitch.effort")}
+					value={effortRowValue}
+				/>
 				<OptionMenuSubContent align="end" sideOffset={10} className={SUB_CLASS}>
-					{unavailableEffort ? <SavedEffortItem value={unavailableEffort.value} compact dimmed /> : null}
-					{source.efforts.map((choice) => (
-						<OptionMenuItem
-							key={choice.value}
-							active={choice.value === source.effort}
-							radio
-							disabled={!source.onPickEffort}
-							onSelect={() => {
+					{source.unverifiedEfforts ? (
+						<EffortMenuItems
+							value={!source.effort || source.effort === "default" ? "" : source.effort}
+							choices={source.efforts}
+							defaultValue=""
+							availability={source.onPickEffort ? "supported" : "unknown"}
+							unverified
+							agentId={shownHarness}
+							compact
+							onChange={(value) => {
 								markModelPick();
 								// Remembered in every chat, so a switch to this agent starts at it next time.
-								if (source.onPickEffort && !agentSwitch.sideChat && !agentSwitch.label) rememberLastEffort(shownHarness, choice.value);
-								if (choice.value !== source.effort) source.onPickEffort?.(choice.value);
+								if (source.onPickEffort && !agentSwitch.sideChat && !agentSwitch.label) rememberLastEffort(shownHarness, value);
+								if (value !== source.effort) source.onPickEffort?.(value);
 							}}
-							className="text-xs text-foreground"
-						>
-							{/* On its own span: the row's highlight would otherwise be clipped to the text. */}
-							<span className={isUltraEffort(choice.value) ? "ultra-text" : undefined}>{choice.label}</span>
-						</OptionMenuItem>
-					))}
-					{unavailableEffort || source.onClearEffort ? (
-						<ClearEffortItem
-							onSelect={() => {
-								markModelPick();
-								(unavailableEffort?.onClear ?? source.onClearEffort)?.();
-							}}
-							compact
 						/>
-					) : null}
+					) : (
+						<>
+							{unavailableEffort ? <SavedEffortItem value={unavailableEffort.value} compact dimmed /> : null}
+							{source.efforts.map((choice) => (
+								<OptionMenuItem
+									key={choice.value}
+									active={choice.value === source.effort}
+									radio
+									disabled={!source.onPickEffort}
+									onSelect={() => {
+										markModelPick();
+										// Remembered in every chat, so a switch to this agent starts at it next time.
+										if (source.onPickEffort && !agentSwitch.sideChat && !agentSwitch.label) rememberLastEffort(shownHarness, choice.value);
+										if (choice.value !== source.effort) source.onPickEffort?.(choice.value);
+									}}
+									className="text-xs text-foreground"
+								>
+									{/* On its own span: the row's highlight would otherwise be clipped to the text. */}
+									<span className={isUltraEffort(choice.value) ? "ultra-text" : undefined}>{choice.label}</span>
+								</OptionMenuItem>
+							))}
+							{unavailableEffort || source.onClearEffort ? (
+								<ClearEffortItem
+									compact
+									onSelect={() => {
+										markModelPick();
+										(unavailableEffort?.onClear ?? source.onClearEffort)?.();
+									}}
+								/>
+							) : null}
+						</>
+					)}
 					{/* Claude Code's Ultracode works at any level, so it is a switch under them, not one of them. */}
 					{source.ultracode !== undefined ? (
 						<>
@@ -829,7 +853,7 @@ export function AgentModelPicker({
 							{shownModel}
 						</span>
 						{shownEffort ? <span className={cn("composer-effort shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
-						<span className="shrink-0 text-caption font-medium text-caution">{t("agentSwitch.pendingModel")}</span>
+						<span className="shrink-0 text-caption font-medium text-caution-text">{t("agentSwitch.pendingModel")}</span>
 					</>
 				) : (
 					<>
@@ -981,7 +1005,7 @@ export function AgentModelPicker({
 													{hasSameAgentPendingDiff && shownHarness === runningTurnInfo?.harness && model.id === runningTurnInfo.modelId ? (
 														<span className="ml-2 shrink-0 text-caption text-muted-foreground">{t("agentSwitch.activeModel")}</span>
 													) : hasSameAgentPendingDiff && active ? (
-														<span className="ml-2 shrink-0 text-caption text-caution">{t("agentSwitch.pendingModel")}</span>
+														<span className="ml-2 shrink-0 text-caption text-caution-text">{t("agentSwitch.pendingModel")}</span>
 													) : model.hint ? (
 														<span className="ml-2 shrink-0 text-caption text-passive">{model.hint === "default" ? t("agentSwitch.defaultModel") : model.hint}</span>
 													) : null}

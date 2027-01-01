@@ -12,7 +12,7 @@ import { refreshDictationStatus, useDictationInstall } from "../../lib/dictation
 import { useDictationHold } from "./useDictationHold";
 import { clipCodeUnits } from "../../lib/clip-code-units";
 import { hasCodeSelection } from "../diffs/SelectionStableContent";
-import { asideReplyBoxHasFocus, isDialogOrMenuOpen } from "../../lib/dom-selectors";
+import { asideReplyBoxHasFocus, COMPOSER_SELECTOR, isDialogOrMenuOpen } from "../../lib/dom-selectors";
 import { artifactFindEngaged } from "../../lib/artifact-find-focus";
 import { useChatDraftTranslation } from "../../lib/chat-draft-messages";
 import { useLatestCallback } from "../../hooks/useStable";
@@ -1409,7 +1409,7 @@ export const ChatComposer = memo(function ChatComposer({
 		const onFlush = () => flushPendingDraftPersist();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			flushPendingDraftPersist();
-			const windowRisks = flushAndGetWindowChatDraftRisks();
+			const windowRisks = flushAndGetWindowChatDraftRisks({ unload: true });
 			if (windowRisks.length === 0) return;
 			aoBridge.app?.setChatDraftRisk?.(windowRisks, chatDraftDialogCopy(windowRisks));
 			event.preventDefault();
@@ -1771,6 +1771,7 @@ export const ChatComposer = memo(function ChatComposer({
 					pullRequests: t("mention.section.pullRequests"),
 					artifacts: t("artifacts.title"),
 					people: t("composerMenu.people"),
+					orchestrators: t("mention.section.orchestrators"),
 					sessionCount: (count) => t("composerMenu.sessionCount", { count }),
 					artifactCount: (count) => t("composerMenu.artifactCount", { count }),
 				},
@@ -2064,7 +2065,7 @@ export const ChatComposer = memo(function ChatComposer({
 			: "chat.draft.retryMessage"
 		: queuedEditRecovery
 			? "chat.draft.retryEdit"
-			: showsSteer && !sendsDirectly ? "Steer message" : queuesDraft && !showsSteer ? "Queue message" : "Send message");
+			: showsSteer && !sendsDirectly ? t("chat.composer.steerMessage") : t(queuesDraft && !showsSteer ? "chat.composer.queueMessage" : "chat.composer.sendMessage"));
 	const canStopTurn = Boolean(
 		willQueue && onInterrupt && !controlsDisabled && !hasDraft && !savingQueuedEdit,
 	);
@@ -2089,26 +2090,26 @@ export const ChatComposer = memo(function ChatComposer({
 		!savingQueuedEdit;
 	const modEnterHint = isMacPlatform() ? "⌘Enter" : "Ctrl+Enter";
 	const sendKeyHint = enterSends ? "Enter" : "Cmd/Ctrl+Enter";
-	const newlineHint = enterSends ? "Shift+Enter for newline" : "Enter for newline";
-	const primaryActionHint = menuOpen
+	const newlineHint = t("chat.sendHint.newline", { keys: enterSends ? "Shift+Enter" : "Enter" });
+	const primaryAction = menuOpen
 		? "insert"
 		: savingQueuedEdit
-			? "save edit"
+			? "saveEdit"
 			: showsSteer
 				? "steer"
 				: willQueue && !quietWork && !swarmSends
 					? "queue"
 					: "send";
 	const alternateHint = !sendsDirectly && !menuOpen && !savingQueuedEdit && !swarmSends && canSteerDraft && enterSends
-		? `; ${modEnterHint} to ${defaultSteers ? "queue" : "steer"}`
+		? `; ${t(defaultSteers ? "chat.sendHint.queue" : "chat.sendHint.steer", { keys: modEnterHint })}`
 		: "";
 	const sendHint = sendsDirectly && showsSteer
-		? `${sendKeyHint} to send; ${newlineHint}`
+		? `${t("chat.sendHint.send", { keys: sendKeyHint })}; ${newlineHint}`
 		: showsSteer && !menuOpen && enterSends && modifierHeld
-		? "Steer into running turn"
+		? t("chat.sendHint.steerNow")
 		: !showsSteer && !swarmSends && !menuOpen && enterSends && modifierHeld && defaultSteers
-			? "Queue for next turn"
-			: `${sendKeyHint} to ${primaryActionHint}${alternateHint}; ${newlineHint}`;
+			? t("chat.sendHint.queueNext")
+			: `${t(`chat.sendHint.${primaryAction}`, { keys: sendKeyHint })}${alternateHint}; ${newlineHint}`;
 	const runningPlaceholder = queuePlaceholder ?? (
 		canSteerDraft
 			? defaultSteers
@@ -2192,7 +2193,7 @@ export const ChatComposer = memo(function ChatComposer({
 		hasQueuedDock &&
 		!hadQueuedDockRef.current &&
 		typeof document !== "undefined" &&
-		document.activeElement?.getAttribute("aria-label") === "Message the agent" &&
+		Boolean(document.activeElement?.matches(COMPOSER_SELECTOR)) &&
 		Boolean(formRef.current?.contains(document.activeElement));
 	useLayoutEffect(() => {
 		hadQueuedDockRef.current = hasQueuedDock;
@@ -3412,7 +3413,7 @@ export const ChatComposer = memo(function ChatComposer({
 		historyBrowse.current = null;
 		restoreFocusAfterSubmission.current =
 			typeof document !== "undefined" &&
-			document.activeElement?.getAttribute("aria-label") === "Message the agent";
+			Boolean(document.activeElement?.matches(COMPOSER_SELECTOR));
 		setSubmitting(true);
 		sendAwaitsDictation.current = Boolean(dictationCompletion);
 		const deliver = () => {
@@ -4873,7 +4874,7 @@ export const ChatComposer = memo(function ChatComposer({
 						{contextChip}
 						{(staged && !stripConcealed) || pendingAttachments.length > 0 || artifactPreviews.length > 0 ? (
 							<MediaGalleryProvider>
-								<ul className="contents" aria-label="Attached files">
+								<ul className="contents" aria-label={t("chat.attachment.list")}>
 								{stripAttachments.map(({ file, path, imagePath, preview, mediaUrl }) => {
 									const bytes = "bytes" in file ? file.bytes : undefined;
 									const removeLabel = `Remove ${file.name}`;
@@ -4955,7 +4956,7 @@ export const ChatComposer = memo(function ChatComposer({
 							</MediaGalleryProvider>
 						) : null}
 						{!swarmOn && pendingCanvasComments.length > 0 ? (
-							<ul className="contents" aria-label="Canvas comments">
+							<ul className="contents" aria-label={t("chat.composer.canvasComments")}>
 								{pendingCanvasComments.map((comment) => {
 									const tile = canvasCommentTile(comment, canvasFrames);
 									return (
@@ -5004,7 +5005,8 @@ export const ChatComposer = memo(function ChatComposer({
 					readOnly={typingLocked}
 					enterSends={enterSends}
 					concealed={preparingSend || (sendConcealed && !optimisticSend)}
-					label="Message the agent"
+					messageBox
+					label={t("chat.composer.name")}
 					savedMentions={readSavedMentions}
 					oneLine={swarmOn}
 					placeholder={
@@ -5069,7 +5071,7 @@ export const ChatComposer = memo(function ChatComposer({
 				{swarmOn ? null : questionWarning}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
 					<SwarmModeContext.Provider value={swarmMode}>
-					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
+					<div role="group" aria-label={t("chat.composer.tools")} className="flex min-w-0 grow basis-20 items-end gap-1">
 						{canAttach ? (
 							<>
 								<input
@@ -5122,8 +5124,8 @@ export const ChatComposer = memo(function ChatComposer({
 									ref={addMenuTrigger}
 									showCaret={false}
 									disabled={canAttach && Boolean(disabled || (submitting && !takesNextFiles))}
-									aria-label="Add"
-									title={canAttach ? "Add files or change mode" : "Add"}
+									aria-label={t("chat.composer.add")}
+									title={t(canAttach ? "chat.composer.addOrMode" : "chat.composer.add")}
 									className={cn("size-7 shrink-0 justify-center rounded-full bg-transparent p-0 text-muted-foreground hover:text-foreground data-[state=open]:text-foreground", GHOST_PILL_CLASS)}
 								>
 									<Plus aria-hidden="true" className="size-icon-sm" />
@@ -5203,7 +5205,7 @@ export const ChatComposer = memo(function ChatComposer({
 								disabled={Boolean(disabled) || queuedEditRecovery || attachBlocked}
 								onClick={() => filePicker.current?.click()}
 								data-telemetry-id="composer.attach"
-								aria-label="Attach a file"
+								aria-label={t("chat.composer.attachFile")}
 								className="shrink-0"
 							>
 								<Plus aria-hidden="true" className="size-icon-sm" />
@@ -5214,7 +5216,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</div>
 					</SwarmModeContext.Provider>
 
-					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
+					<div role="group" aria-label={t("chat.composer.sendControls")} className="ml-auto flex h-7 shrink-0 items-center gap-2">
 						{/* Where the approval picker stands when Swarm is off. */}
 						{swarmOn ? (
 							<ModePill
@@ -5320,7 +5322,7 @@ export const ChatComposer = memo(function ChatComposer({
 										loading={canStopTurn ? stopping && !quietWork : canContinueTurn ? continuing : sendActionLoading}
 										disabled={!canStopTurn && !canContinueTurn && !sendActionEnabled}
 										onClick={canStopTurn ? onInterrupt : canContinueTurn ? continueTurn : undefined}
-										aria-label={canStopTurn ? (stopping ? "Stopping turn" : "Stop turn") : canContinueTurn ? "Continue turn" : sendActionLabel}
+										aria-label={canStopTurn ? t(stopping ? "chat.composer.stoppingTurn" : "inspector.stopTurnOpen") : canContinueTurn ? t("chat.composer.continueTurn") : sendActionLabel}
 										data-telemetry-id={canStopTurn ? "composer.stop" : "composer.send"}
 									>
 										{canStopTurn ? (
@@ -5335,7 +5337,7 @@ export const ChatComposer = memo(function ChatComposer({
 									</Button>
 								</span>
 							</TooltipTrigger>
-							<TooltipContent side="bottom">{canStopTurn ? (stopping ? "Stopping…" : "Stop turn") : canContinueTurn ? "Continue from where it stopped" : swarmSends ? offlineReason ?? swarm?.sendTitle : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
+							<TooltipContent side="bottom">{canStopTurn ? t(stopping ? "inspector.stoppingTurn" : "inspector.stopTurnOpen") : canContinueTurn ? t("chat.composer.continueHint") : swarmSends ? offlineReason ?? swarm?.sendTitle : sendBlockedReason ?? (durableDelivery ? sendActionLabel : sendHint)}</TooltipContent>
 						</Tooltip>
 					</div>
 				</div>
