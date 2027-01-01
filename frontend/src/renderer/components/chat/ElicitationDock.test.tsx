@@ -746,12 +746,23 @@ describe("ElicitationDock", () => {
 		expect(onResolve).not.toHaveBeenCalled();
 	});
 
+	const claudeQuestionsWithOtherLanguage = {
+		...claudeQuestions,
+		properties: {
+			...claudeQuestions.properties,
+			question_1_custom: {
+				...claudeQuestions.properties.question_1_custom,
+				_meta: { _askUserQuestionCustomAnswer: { questionId: "question_1", isCustomAnswer: true } },
+			},
+		},
+	};
+
 	it("persists predefined selection, Other text, and multi-question step across session switches and clears on resolution", async () => {
 		localStorage.clear();
 		const user = userEvent.setup();
 		const sessionA = { sessionId: "session-a", incarnation: "inc-a" };
 		const sessionB = { sessionId: "session-b", incarnation: "inc-b" };
-		const reqA = { ...activity({ inputMode: "form", schema: claudeQuestions }), id: "act-a", requestId: "req-a" };
+		const reqA = { ...activity({ inputMode: "form", schema: claudeQuestionsWithOtherLanguage }), id: "act-a", requestId: "req-a" };
 		const reqB = { ...activity({ inputMode: "form", schema: claudeQuestions }), id: "act-b", requestId: "req-b" };
 
 		const firstMount = render(
@@ -850,9 +861,9 @@ describe("ElicitationDock", () => {
 		const user = userEvent.setup();
 		const scope = { sessionId: "session-concurrent", incarnation: "inc-concurrent" };
 		const schemaWithDefault = {
-			...claudeQuestions,
+			...claudeQuestionsWithOtherLanguage,
 			properties: {
-				...claudeQuestions.properties,
+				...claudeQuestionsWithOtherLanguage.properties,
 				question_0: {
 					...claudeQuestions.properties.question_0,
 					default: "Native",
@@ -987,7 +998,7 @@ describe("ElicitationDock", () => {
 		localStorage.clear();
 		const user = userEvent.setup();
 		const scope = { sessionId: "session-failed-later-save", incarnation: "inc-failed-later-save" };
-		const req = { ...activity({ inputMode: "form", schema: claudeQuestions }), id: "act-failed-later-save", requestId: "req-failed-later-save" };
+		const req = { ...activity({ inputMode: "form", schema: claudeQuestionsWithOtherLanguage }), id: "act-failed-later-save", requestId: "req-failed-later-save" };
 
 		const first = render(<ElicitationDock activity={req} harness="claude-code" draftScope={scope} onResolve={vi.fn()} />);
 		await user.click(screen.getByRole("radio", { name: "Bridge" }));
