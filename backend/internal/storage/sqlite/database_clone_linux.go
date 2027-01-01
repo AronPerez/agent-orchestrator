@@ -10,12 +10,7 @@ import (
 
 const platformCloneSupported = true
 
-// platformCloneFileSystem says whether the file at path is on btrfs, the only file
-// system an update clones on. XFS can clone too, but too slowly in the worst case, a file
-// in one piece per 4 KiB page: 1 GiB took 17 s there and 2 s on btrfs (GitHub runner,
-// kernel 7.0). Nothing can stop a clone, so a start could take longer than with the copy.
-// Others are not tested. This copy is the only backup, so a clone that is silently wrong
-// would cost the database.
+// btrfs only: on fast SSDs XFS's worst case is calculated to clone slower than copy, with no progress.
 func platformCloneFileSystem(path string) bool {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(path, &stat); err != nil {
