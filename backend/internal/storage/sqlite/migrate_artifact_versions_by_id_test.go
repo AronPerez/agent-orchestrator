@@ -1504,6 +1504,18 @@ func (f *olderCopiesFixture) update(t *testing.T, build string) string {
 	return path
 }
 
+func (f *olderCopiesFixture) markReady(t *testing.T) {
+	t.Helper()
+	receipt, err := readUpdateCopyReceipt(f.copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt.CaptureReady = true
+	if err := writeUpdateCopyReceipt(f.copyDir, receipt); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (f *olderCopiesFixture) healthy(t *testing.T, build string, after time.Duration) (int64, error) {
 	t.Helper()
 	if err := f.db.Close(); err != nil {
@@ -1588,22 +1600,49 @@ func TestOlderUpdateCopiesStayRecordedUntilTheWindowEnds(t *testing.T) {
 	t.Run("superseded copy of an update that never got ready", func(t *testing.T) {
 		f := newOlderCopiesFixture(t)
 		f.update(t, "one")
-		receipt, err := readUpdateCopyReceipt(f.copyDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		receipt.CaptureReady = true
-		if err := writeUpdateCopyReceipt(f.copyDir, receipt); err != nil {
-			t.Fatal(err)
-		}
+		f.markReady(t)
 		f.update(t, "two-dirty")
-		if receipt = requireRecordedCopies(t, f.copyDir, 2); receipt.Superseded.Name == "" || receipt.OlderCopies != nil {
+		if receipt := requireRecordedCopies(t, f.copyDir, 2); receipt.Superseded.Name == "" || receipt.OlderCopies != nil {
 			t.Fatalf("a ready copy belongs in superseded: %+v", receipt)
 		}
 		requireHealthy(t, f, "clean", 0)
 		requireHealthy(t, f, "clean", updateCopyWindow)
 		requireExpired(t, f)
 	})
+
+	for name, listedInUse := range map[string]bool{"superseded copy in use": false, "superseded and listed copies in use": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newOlderCopiesFixture(t)
+			listed := f.update(t, "unfinished")
+			superseded := f.update(t, "one")
+			f.markReady(t)
+			f.update(t, "two")
+			inUse := []string{superseded}
+			if listedInUse {
+				inUse = append(inUse, listed)
+			}
+			for _, path := range inUse {
+				if err := os.WriteFile(path+"-wal", nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireHealthy(t, f, "two", 0)
+			if receipt := requireRecordedCopies(t, f.copyDir, 3); !receipt.CaptureReady || receipt.Superseded.Name != filepath.Base(superseded) {
+				t.Fatalf("fixture needs a ready record with a superseded copy: %+v", receipt)
+			}
+			if _, err := f.healthy(t, "two", updateCopyWindow); err == nil {
+				t.Error("no error for a copy that could not be removed")
+			}
+			requireRecordedCopies(t, f.copyDir, 1+len(inUse))
+			for _, path := range inUse {
+				if err := os.Remove(path + "-wal"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requireHealthy(t, f, "two", updateCopyWindow+time.Minute)
+			requireExpired(t, f)
+		})
+	}
 
 	t.Run("replaced file", func(t *testing.T) {
 		f := newOlderCopiesFixture(t)

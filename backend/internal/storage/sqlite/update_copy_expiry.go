@@ -384,7 +384,7 @@ func removeSupersededUpdateCopy(dir string, current updateCopyReceipt, older upd
 // removeOlderUpdateCopies returns the bytes freed and the copies an error left in place.
 func removeOlderUpdateCopies(dir string, receipt updateCopyReceipt) (freed int64, left []updateCopyReference, failed error) {
 	older := slices.Clone(receipt.OlderCopies)
-	if !receipt.CaptureReady && receipt.Superseded.Name != "" {
+	if receipt.Superseded.Name != "" {
 		older = append(older, receipt.Superseded)
 	}
 	for _, ref := range older {
