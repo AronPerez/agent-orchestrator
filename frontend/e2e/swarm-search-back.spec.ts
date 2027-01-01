@@ -143,6 +143,21 @@ test("renderer: closing that Search on Home gives the message box the caret, by 
 	await expect(search).toHaveCount(0);
 });
 
+test("renderer: closing a reopened Search over a terminal tab gives the terminal the caret @P0", async ({ page }) => {
+	await openFromSearch(page, `/#/projects/${projectId}/sessions/${terminalId}`);
+	const back = page.getByRole("main").getByRole("button", { name: "Search", exact: true });
+	const search = page.getByRole("dialog");
+
+	await back.click();
+	await expect(search.getByRole("combobox")).toBeFocused();
+	await expect(page.locator("main .xterm-helper-textarea")).toBeAttached();
+	// The new terminal's own tries to take the caret must be over, or they hide a Search that gives it to nobody.
+	await page.waitForTimeout(600);
+	await page.keyboard.press("Escape");
+	await expect(search).toHaveCount(0);
+	await expect(page.locator("main .xterm-helper-textarea")).toBeFocused();
+});
+
 for (const [way, goBack] of [
 	["its back link", (page: Page) => page.getByRole("main").getByRole("button", { name: "Home", exact: true }).click()],
 	["Escape", (page: Page) => page.keyboard.press("Escape")],

@@ -2895,6 +2895,36 @@ describe("CommandPalette swarms", () => {
 		box.remove();
 	});
 
+	it("gives the visible terminal the caret when a reopened Search closes, skipping parked terminals and a hidden composer", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		const hiddenChat = document.body.appendChild(document.createElement("div"));
+		hiddenChat.hidden = true;
+		hiddenChat.inert = true;
+		const hiddenBox = hiddenChat.appendChild(document.createElement("div"));
+		hiddenBox.setAttribute("aria-label", "Message the agent");
+		hiddenBox.tabIndex = 0;
+
+		const parked = document.body.appendChild(document.createElement("div"));
+		parked.inert = true;
+		parked.style.visibility = "hidden";
+		const parkedInput = parked.appendChild(document.createElement("textarea"));
+		parkedInput.className = "xterm-helper-textarea";
+
+		const activeTerminal = document.body.appendChild(document.createElement("textarea"));
+		activeTerminal.className = "xterm-helper-textarea";
+
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		pressEscape();
+
+		await waitFor(() => expect(activeTerminal).toHaveFocus());
+		hiddenChat.remove();
+		parked.remove();
+		activeTerminal.remove();
+	});
+
 	it("lets a dialog opened over a reopened Search keep focus", async () => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		useSwarmListStore.setState({ paletteQuery: "holiday" });

@@ -347,6 +347,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	steps.done(stepLockWait)
 	openLogFile(cfg.DataDir)
 	defer func() { _ = dataDirLock.Release() }()
+	status := newStartupStatus(cfg.RunFilePath, log)
+	status.clearLeftover(dataDirLock)
 
 	// Only the exclusive daemon can reclaim profiles left by an interrupted helper.
 	if dataDirLock != nil {
@@ -358,10 +360,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// Open the durable store and bring up the CDC substrate: DB triggers capture
 	// changes into change_log, the poller tails it, and the broadcaster fans
 	// events out to live transports.
-	build := daemonmeta.BuildIdentity()
-	if cfg.AllowNewerSchema || strings.HasSuffix(build, "-dirty") {
-		build = ""
-	}
+	build := updateCopyBuild(daemonmeta.BuildIdentity(), cfg.AllowNewerSchema)
 	var updateCopy *sqlite.UpdateCopyStartup
 	if dataDirLock != nil {
 		updateCopy, err = sqlite.BeginUpdateCopyStartup(cfg.DataDir, build, dataDirLock.PreviousHandoff())
@@ -385,7 +384,6 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			}
 		}
 	}()
-	status := newStartupStatus(cfg.RunFilePath, log)
 	store, err := openStoreReporting(cfg, log, dataDirLock, hostUpdate, status.reportCopy)
 	status.clear()
 	if err != nil {

@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "input=$(cat); case \"$input\" in *'gh pr create'*|*'gh pr edit'*) printf '%s' \"$input\" | node \"$CLAUDE_PROJECT_DIR/scripts/pr-description-hook.mjs\" 2>/dev/null ;; esac; exit 0",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
