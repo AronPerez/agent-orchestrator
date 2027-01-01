@@ -2,7 +2,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { BLOCKS_FROM, findUnfilledHeadings, isScreen, showsScreens } from "./rules.mjs";
+import { BLOCKS_FROM, findProblems, isScreen, showsScreens } from "./rules.mjs";
 
 const [eventPath, changedFilesPath] = process.argv.slice(2);
 const pr = JSON.parse(readFileSync(eventPath, "utf8")).pull_request;
@@ -16,9 +16,7 @@ function report(message, fails) {
 	if (fails) process.exitCode = 1;
 }
 
-for (const heading of findUnfilledHeadings(description)) {
-	report(`Add "${heading}" to the description and write something under it.`, canFail);
-}
+for (const problem of findProblems(description)) report(problem, canFail);
 
 // A branch sync carries screens that their own pull requests already showed.
 const isSync = pr.title.startsWith("chore: sync");

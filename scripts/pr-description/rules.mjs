@@ -3,27 +3,61 @@
 import { readFileSync } from "node:fs";
 
 const template = readFileSync(new URL("../../.github/pull_request_template.md", import.meta.url), "utf8");
-const headings = template.split("\n").filter((line) => line.startsWith("## "));
 
 // Midnight in Chicago. Pull requests opened before this only get warnings. Move the date here.
 export const BLOCKS_FROM = new Date("2027-01-03T00:00:00-06:00");
+
+// What the character limits leave out, removed in this order.
+const NOT_COUNTED = {
+	diagrams: /^```mermaid.*?^```/gms,
+	pictures: /!\[.*?\]\(.*?\)/g,
+	attachedVideos: /^https:\/\/github\.com\/user-attachments\/\S+/gm,
+	closingLine: /^.*Generated with \[Claude Code\].*$/gm,
+	linkAddresses: /(?<=\])\(.*?\)/g,
+	htmlTags: /<[^>]+>/g,
+	marks: /[*`[\]]/g,
+};
 
 function withoutComments(text) {
 	return text.replace(/<!--.*?-->/gs, "");
 }
 
-// The template headings that are missing from the description, or have nothing under them.
-export function findUnfilledHeadings(description) {
-	const lines = withoutComments(description)
-		.split("\n")
-		.map((line) => line.trim());
+function countCharacters(text) {
+	for (const pattern of Object.values(NOT_COUNTED)) text = text.replace(pattern, "");
+	return text.trim().replace(/\s+/g, " ").length;
+}
 
-	return headings.filter((heading) => {
-		if (!lines.includes(heading)) return true;
-		const below = lines.slice(lines.indexOf(heading) + 1);
-		const firstText = below.find((line) => line !== "");
-		return firstText === undefined || firstText.startsWith("## ");
-	});
+// { "## Ticket": "the text under it", ... }
+function readSections(text) {
+	const sections = {};
+	let heading;
+	for (const line of text.split("\n")) {
+		if (line.startsWith("## ")) {
+			heading = line.trim();
+			sections[heading] = "";
+		} else if (heading) {
+			sections[heading] += `${line}\n`;
+		}
+	}
+	return sections;
+}
+
+// One sentence for each template heading that is missing, empty or over its limit.
+export function findProblems(description) {
+	const written = readSections(withoutComments(description));
+	const problems = [];
+
+	for (const [heading, instructions] of Object.entries(readSections(template))) {
+		const text = written[heading] ?? "";
+		const limit = Number(instructions.match(/max-chars: (\d+)/)?.[1] ?? Infinity);
+		const length = countCharacters(text);
+
+		if (text.trim() === "") problems.push(`Add "${heading}" and write something under it.`);
+		if (length > limit) {
+			problems.push(`"${heading}" has ${length} characters, max ${limit}. Move the rest into a mermaid diagram, which is not counted.`);
+		}
+	}
+	return problems;
 }
 
 export function isScreen(file) {
