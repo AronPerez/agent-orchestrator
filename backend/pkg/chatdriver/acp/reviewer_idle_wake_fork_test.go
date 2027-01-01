@@ -414,7 +414,11 @@ func TestReviewerWakeSurvivesCancelledSend(t *testing.T) {
 
 // However much arrives at once, one reviewer starts and every message reaches it.
 func TestMessagesAndAReviewWakeOneReviewer(t *testing.T) {
-	for name, reviewed := range map[string]bool{"two messages": false, "two messages and a review": true} {
+	for name, tc := range map[string]struct{ reviewed, messageFirst bool }{
+		"two messages":              {},
+		"two messages and a review": {reviewed: true},
+		"a review after a message":  {reviewed: true, messageFirst: true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newStoppedReviewer(t)
@@ -429,9 +433,15 @@ func TestMessagesAndAReviewWakeOneReviewer(t *testing.T) {
 					}
 				})
 			}
-			start(func() error { return r.write("one") })
+			if tc.messageFirst {
+				if err := r.write("one"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				start(func() error { return r.write("one") })
+			}
 			start(func() error { return r.write("two") })
-			if reviewed {
+			if tc.reviewed {
 				start(func() error {
 					_, err := r.eng.TriggerWithOptions(t.Context(), r.session, review.TriggerOptions{Harness: harness, Rerun: true})
 					return err
@@ -445,8 +455,8 @@ func TestMessagesAndAReviewWakeOneReviewer(t *testing.T) {
 			if !slices.Equal(got, []string{"one", "two"}) {
 				t.Fatalf("the reviewer's chat holds the messages %v", got)
 			}
-			if active := slices.ContainsFunc(r.runs(), func(run domain.ReviewRun) bool { return run.Status.IsActive() }); active != reviewed {
-				t.Fatalf("a review is under way: %v, want %v", active, reviewed)
+			if active := slices.ContainsFunc(r.runs(), func(run domain.ReviewRun) bool { return run.Status.IsActive() }); active != tc.reviewed {
+				t.Fatalf("a review is under way: %v, want %v", active, tc.reviewed)
 			}
 		})
 	}

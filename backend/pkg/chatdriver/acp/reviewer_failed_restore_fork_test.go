@@ -94,6 +94,10 @@ type chatReviewer struct {
 
 func (r chatReviewer) ReviewChatHarness() domain.AgentHarness { return r.harness }
 
+func (r chatReviewer) ReviewMessage(_ context.Context, inv ports.ReviewInvocation) (string, error) {
+	return inv.Prompt, nil
+}
+
 // projectWorker reads the worker with the project and folder a review needs; the
 // harness starts it without them.
 type projectWorker struct{ chat *reviewedChat }
