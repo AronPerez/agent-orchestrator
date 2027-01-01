@@ -969,6 +969,10 @@ describe("FleetOverview", () => {
 			failing("working", "Add refund metrics", {}),
 			session("lead", "Release manager", "working"),
 			failing("led", "Fix the build", { status: "ci_failed", parentSessionId: "lead" }),
+			failing("red-lead", "Payments lead", { status: "ci_failed" }),
+			failing("red-led", "Round the totals", { parentSessionId: "red-lead" }),
+			failing("sole-lead", "Search lead", { status: "ci_failed" }),
+			session("sole-led", "Sort the results", "working", { parentSessionId: "sole-lead" }),
 		])]} onOpen={vi.fn()} />);
 
 		const card = (name: RegExp) => screen.getByRole("treeitem", { name });
@@ -980,6 +984,14 @@ describe("FleetOverview", () => {
 		expect(within(card(/^Add refund metrics/)).getByText("Checks failing")).toHaveClass("text-destructive");
 		// Folded, a manager whose own status says nothing of it speaks for its worker.
 		expect(within(fold(card(/^Release manager/))).getByText("Checks failing")).toBeInTheDocument();
+		// One whose status says it of itself still speaks for a worker with failing checks, and only then.
+		expect(card(/^Payments lead/)).not.toHaveTextContent("Checks failing");
+		const folded = fold(card(/^Payments lead/));
+		expect(within(folded).getByText("Checks failing")).toBeInTheDocument();
+		expect(folded).toHaveAccessibleName(/CI failed.*, PRs: 2, Checks failing$/);
+		const alone = fold(card(/^Search lead/));
+		expect(alone).not.toHaveTextContent("Checks failing");
+		expect(alone).not.toHaveAccessibleName(/Checks failing/);
 	});
 
 	it("keeps a saved host with nothing cached in its saved place among the machines", () => {

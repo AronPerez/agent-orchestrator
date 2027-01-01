@@ -547,6 +547,12 @@ function namesFailingChecks(session: WorkspaceSession): boolean {
 	return hasStatus(session, { status: "ci_failed", displayStatus: "CI failing" }) || session.displayStatus === "Fixing CI failures";
 }
 
+/** Its own pull requests, without failing checks that its status already names. */
+function unsaidScmRollup(session: WorkspaceSession): ScmRollup {
+	const own = ownScmRollup(session);
+	return { ...own, checksFailing: own.checksFailing && !namesFailingChecks(session) };
+}
+
 const GROUP_ICON: Record<FleetState, { icon: typeof Circle; className: string }> = {
 	action: { icon: CircleAlert, className: "text-status-needs-you" },
 	merge: { icon: GitPullRequest, className: "text-status-ready" },
@@ -1164,10 +1170,13 @@ export function FleetOverview({
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): ScmRollup => {
 			const under = emptyScmRollup();
 			for (const child of node.children) addScmRollup(under, visitSession(child));
+			const drawn = unsaidScmRollup(node.session);
+			addScmRollup(drawn, under);
+			values.set(node.key, drawn);
+			if (leadIns.has(node.key)) return under;
 			const rollup = ownScmRollup(node.session);
 			addScmRollup(rollup, under);
-			values.set(node.key, rollup);
-			return leadIns.has(node.key) ? under : rollup;
+			return rollup;
 		};
 		for (const project of visibleProjects) {
 			for (const machine of project.machines) {
@@ -1306,11 +1315,10 @@ export function FleetOverview({
 	 * (an empty project) still says so.
 	 */
 	const showsCounts = (row: FleetOverviewRow) => !hasChildren(row) || collapsed.has(row.key);
-	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. Failing checks its status names are not said again. */
+	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. */
 	const scmRollupFor = (row: FleetOverviewRow): ScmRollup => {
-		const rollup = showsCounts(row) ? scmRollups.get(row.key) : row.kind === "session" ? ownScmRollup(row.node.session) : undefined;
-		if (!rollup) return emptyScmRollup();
-		return row.kind === "session" && namesFailingChecks(row.node.session) ? { ...rollup, checksFailing: false } : rollup;
+		if (showsCounts(row)) return scmRollups.get(row.key) ?? emptyScmRollup();
+		return row.kind === "session" ? unsaidScmRollup(row.node.session) : emptyScmRollup();
 	};
 	const scmRollupText = (row: FleetOverviewRow) => {
 		const rollup = scmRollupFor(row);
@@ -1519,7 +1527,7 @@ export function FleetOverview({
 				otherMachineWarning(row),
 				parentUnavailableText(row),
 			].filter(Boolean).join(" · "),
-			alert: ownScmRollup(node.session).checksFailing && !namesFailingChecks(node.session) ? t("pr.card.checksFailing") : undefined,
+			alert: unsaidScmRollup(node.session).checksFailing ? t("pr.card.checksFailing") : undefined,
 		};
 	};
 	const teamSections = teams.map(({ key, placeKey, lead, members }, index): FleetTeamSection => {
