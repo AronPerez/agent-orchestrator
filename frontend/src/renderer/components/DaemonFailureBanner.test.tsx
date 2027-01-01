@@ -109,6 +109,20 @@ describe("DaemonFailureBanner", () => {
 		expect(screen.getByText("restoring session mer-3")).toBeInTheDocument();
 	});
 
+	it("says a slow start is waiting on the database backup", () => {
+		const status = { state: "starting" as const, message: "AO daemon is still starting. Session recovery can take a while." };
+		const { rerender } = render(
+			<DaemonFailureBanner status={{ ...status, startupPhase: "database_backup", startupPercent: 40 }} />,
+		);
+
+		expect(screen.getByRole("status")).toHaveTextContent("AO is backing up its database before updating: 40% done.");
+		expect(screen.getByRole("status")).not.toHaveTextContent("Session recovery");
+
+		rerender(<DaemonFailureBanner status={status} />);
+
+		expect(screen.getByRole("status")).toHaveTextContent("Session recovery can take a while.");
+	});
+
 	it("updates an already-mounted failure when the language changes", async () => {
 		render(<DaemonFailureBanner status={{ state: "error", code: "not_ready" }} />);
 		expect(screen.getByRole("button", { name: "Restart daemon" })).toBeInTheDocument();

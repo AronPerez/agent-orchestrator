@@ -385,7 +385,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			}
 		}
 	}()
-	store, err := openStore(cfg, log, dataDirLock, hostUpdate)
+	status := newStartupStatus(cfg.RunFilePath, log)
+	store, err := openStoreReporting(cfg, log, dataDirLock, hostUpdate, status.reportCopy)
+	status.clear()
 	if err != nil {
 		return err
 	}

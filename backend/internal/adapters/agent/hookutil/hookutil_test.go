@@ -176,6 +176,30 @@ func TestForeignGitignoreFallsBackToTheRepositoryExclude(t *testing.T) {
 	}
 }
 
+func TestAtomicWriteFileNoSyncReplacesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "status.json")
+	for _, want := range []string{"first", "second"} {
+		if err := AtomicWriteFileNoSync(path, []byte(want), 0o640); err != nil {
+			t.Fatalf("write %s: %v", want, err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("content = %q, err = %v, want %q", got, err, want)
+		}
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", info.Mode().Perm())
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("directory holds %v, err = %v, want only the file", entries, err)
+	}
+}
+
 func TestBugTriageSkillInstallsCleanlyAndUninstalls(t *testing.T) {
 	workspace := t.TempDir()
 	if out, err := exec.Command("git", "-C", workspace, "init", "-q").CombinedOutput(); err != nil {
