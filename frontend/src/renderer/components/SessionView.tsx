@@ -2659,6 +2659,15 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 			}),
 		[browserViewId, sessionId, uiSessionId, setInspectorOpenForSession],
 	);
+	// A cleared preview that was the last tab leaves nothing to show full window.
+	useEffect(
+		() =>
+			window.ao?.browser.onTabsState(({ viewId, tabs, change }) => {
+				if (viewId !== browserViewId || change?.kind !== "preview-cleared" || tabs.length) return;
+				setBrowserPopOutState({ sessionId, phase: "docked" });
+			}),
+		[browserViewId, sessionId],
+	);
 	const browserUrl = browserView.navState.url.trim();
 	const hasBrowserContent = Boolean((!previewUnavailable && previewUrl) || browserUrl);
 

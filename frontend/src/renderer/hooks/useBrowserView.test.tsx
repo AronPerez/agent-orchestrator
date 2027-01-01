@@ -1,3 +1,4 @@
+import { useUiStore } from "../stores/ui-store";
 import type { SessionBrowserRuntimeState } from "../../main/browser-view-host";
 import {
 	resetClosedTabsForTest,
@@ -2512,6 +2513,50 @@ describe("useBrowserView", () => {
 			}),
 		);
 		expect(bridge.navigate).toHaveBeenCalledTimes(2);
+	});
+
+	it("opens Summary when the cleared preview's tab was selected, and keeps a closed panel closed", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-removal";
+		const store = useUiStore.getState();
+		store.setInspectorView(sessionId, "browser:t1");
+		store.setInspectorOpen(sessionId, false);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		const change = { kind: "preview-cleared" as const, tabId: tab.id, tab };
+		const tabs = [{ ...tab, id: "t2", title: "My page" }];
+		const panel = () => useUiStore.getState().inspectorSessions[sessionId];
+		act(() => bridge.emitTabs({ viewId: "42:elsewhere", activeTabId: "t2", tabs, change }));
+		expect(panel()?.view).toBe("browser:t1");
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "t2", tabs, change }));
+		expect(panel()).toMatchObject({ isOpen: false, view: "summary", openTabs: ["summary", "browser"] });
+		expect(result.current.closedTabs).toHaveLength(0);
+	});
+
+	it("leaves another selected tab alone when the preview behind it is cleared", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-behind";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t2");
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: false, title: "Preview", url: "http://localhost:5173/" };
+		const tabs = [{ ...tab, id: "t2", active: true, title: "My page" }];
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "t2", tabs, change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]?.view).toBe("browser:t2");
+	});
+
+	it("still drops the cleared tab from a session the person has just left", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-left";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		const { result, rerender } = renderHook((id: string) => useBrowserView({ sessionId: id, active: true, poppedOut: false }), { initialProps: sessionId });
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		rerender("preview-next");
+		await waitFor(() => expect(result.current.viewId).toBe("42:preview-next"));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]).toMatchObject({ view: "summary", openTabs: ["summary"] });
 	});
 
 	it("clears the view when the preview is reset (ao preview clear) and does not navigate", async () => {

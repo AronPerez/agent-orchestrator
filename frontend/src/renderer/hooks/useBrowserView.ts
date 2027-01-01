@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useUiStore } from "../stores/ui-store";
+import { isBrowserInspectorView, useUiStore } from "../stores/ui-store";
 import type {
 	SessionBrowserRuntimeState,
 	BrowserAgentActivityState,
@@ -236,6 +236,21 @@ export function resetNativeViewCacheForTest(): void {
 function refreshCachedNativeView(viewId: string, update: Partial<Omit<CachedNativeView, "viewId">>): void {
 	for (const [sessionId, cached] of nativeViewBySession) {
 		if (cached.viewId === viewId) nativeViewBySession.set(sessionId, { ...cached, ...update });
+	}
+}
+
+/** A cleared preview took its tab along: the panel drops it too, and opens Summary if it was selected. */
+function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsState): void {
+	if (change?.kind !== "preview-cleared") return;
+	const store = useUiStore.getState();
+	const before = store.inspectorSessions[sessionId];
+	const cleared = `browser:${change.tabId}` as const;
+	if (before?.view === cleared || (before?.view === "browser" && change.tab?.active)) store.setInspectorView(sessionId, "summary");
+	store.closeInspectorTab(sessionId, cleared);
+	if (!tabs.length) store.closeInspectorTab(sessionId, "browser");
+	// The tabs left are found through any Browser entry, and this was the last one.
+	else if (before?.openTabs?.includes(cleared) && !useUiStore.getState().inspectorSessions[sessionId]?.openTabs?.some(isBrowserInspectorView)) {
+		store.reorderInspectorTabs(sessionId, ["browser"]);
 	}
 }
 
@@ -999,10 +1014,14 @@ export function useBrowserView({
 		return window.ao?.browser.onTabsState((state) => {
 			if (state.viewId !== viewIdRef.current) {
 				refreshCachedNativeView(state.viewId, { tabsState: state });
+				for (const [cachedId, cached] of nativeViewBySession) {
+					if (cached.viewId === state.viewId) dropClearedPreviewTab(cachedId, state);
+				}
 				return;
 			}
 			tabsStateRef.current = state;
 			setTabsState(state);
+			dropClearedPreviewTab(sessionId, state);
 			const change = state.change;
 			if (change?.kind === "popup") {
 				showTabNotice("Opened new tab");
@@ -1015,7 +1034,7 @@ export function useBrowserView({
 				...current.filter((tab) => tab.id !== id),
 			].slice(0, MAX_CLOSED_TABS));
 		});
-	}, [showTabNotice, updateClosedTabs]);
+	}, [sessionId, showTabNotice, updateClosedTabs]);
 
 	// Re-project the persisted display order onto every incoming tabsState push:
 	// browser:tabsState fires on every nav/title-update/loading-state change for
