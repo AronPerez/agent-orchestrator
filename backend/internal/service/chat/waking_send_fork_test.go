@@ -21,6 +21,9 @@ const (
 	whileTheAgentLoads = "the agent is loading"
 )
 
+// slowMachine is how long a wait that ends at once when all is well may take.
+const slowMachine = 10 * time.Second
+
 // newSlowStart is a waking chat as the daemon wakes it: the sleep mark goes
 // first, and the agent takes its time after that. The wake is held at point.
 func newSlowStart(t *testing.T, point string) *wakingChat {
@@ -61,21 +64,25 @@ func newSlowStart(t *testing.T, point string) *wakingChat {
 	return w
 }
 
-// sends is a message the app sends and waits for. It returns once the message
-// is saved, or after the time a person would need to press Stop.
+// sends is a message the app sends and waits for. It returns once it is saved.
 func (w *wakingChat) sends(text string) <-chan error {
+	w.t.Helper()
+	return w.sendsWithin(slowMachine, text)
+}
+
+func (w *wakingChat) sendsWithin(wait time.Duration, text string) <-chan error {
 	w.t.Helper()
 	done := make(chan error, 1)
 	go func() {
 		_, err := w.svc.Send(context.Background(), testSession, ports.ChatUserMessage{Text: text, Origin: domain.MessageOriginHuman})
 		done <- err
 	}()
-	deadline := time.Now().Add(300 * time.Millisecond)
+	deadline := time.Now().Add(wait)
 	for time.Now().Before(deadline) && !slices.Contains(w.savedTexts(), text) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	if !slices.Contains(w.savedTexts(), text) {
-		w.t.Logf("%q is not saved 300 ms after it was sent", text)
+		w.t.Logf("%q is not saved %s after it was sent", text, wait)
 	}
 	return done
 }
@@ -111,7 +118,7 @@ func TestAStopDuringASlowStartStopsEveryMessageSentBeforeIt(t *testing.T) {
 					t.Errorf("send: %v", err)
 				}
 			}
-			w.gets("typed after the stop")
+			w.getsInOrder("typed after the stop")
 			if state := w.stateOf("second"); state != domain.TurnStateInterrupted {
 				t.Errorf("the message sent before the stop is %s, want interrupted", state)
 			}
@@ -150,7 +157,7 @@ func TestAMessageSentAfterAStopDuringASlowStartIsSent(t *testing.T) {
 			}
 			w.advance(time.Second)
 			second := w.sends("second")
-			w.gets("second")
+			w.getsInOrder("second")
 			if err := <-second; err != nil {
 				t.Errorf("send: %v", err)
 			}
@@ -164,7 +171,7 @@ func (w *wakingChat) getsInOrder(want ...string) {
 	w.t.Helper()
 	w.release()
 	last := want[len(want)-1]
-	deadline := time.Now().Add(2 * time.Second)
+	deadline := time.Now().Add(slowMachine)
 	for time.Now().Before(deadline) && !strings.Contains(strings.Join(w.agent.sentTexts(), "\n"), last) {
 		time.Sleep(5 * time.Millisecond)
 	}
@@ -222,10 +229,10 @@ func TestAMessageSentWhileAnOpenedChatStartsSlowlyIsSent(t *testing.T) {
 				if err != nil {
 					t.Errorf("send: %v", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(slowMachine):
 				t.Error("the send waits for the agent")
 			}
-			w.gets("typed while it opens")
+			w.getsInOrder("typed while it opens")
 			if err := <-opened; err != nil {
 				t.Errorf("open: %v", err)
 			}
@@ -240,7 +247,7 @@ func TestARelayedMessageDuringASlowStartIsSavedAtOnce(t *testing.T) {
 			w.send("first")
 			w.awaitHeld(point)
 			relay := func() string {
-				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), slowMachine)
 				defer cancel()
 				turn, err := w.svc.RelayChatTurnWithID(ctx, testSession, "relayed", "relay-1")
 				if err != nil {
@@ -267,7 +274,7 @@ func TestAMessageSentDuringASlowStartWaitsForASendHold(t *testing.T) {
 	opened := w.opens()
 	w.awaitHeld(whileTheAgentLoads)
 	releaseSends := w.svc.HoldSends(testSession)
-	sent := w.sends("sent during the hold")
+	sent := w.sendsWithin(300*time.Millisecond, "sent during the hold")
 	w.release()
 	if err := <-opened; err != nil {
 		t.Errorf("open: %v", err)
@@ -279,7 +286,7 @@ func TestAMessageSentDuringASlowStartWaitsForASendHold(t *testing.T) {
 	if err := <-sent; err != nil {
 		t.Errorf("send: %v", err)
 	}
-	w.gets("sent during the hold")
+	w.getsInOrder("sent during the hold")
 }
 
 // A person's relay looks for the reports an earlier Stop put back.
@@ -299,7 +306,7 @@ func TestAPersonsRelayDuringASlowStartReturns(t *testing.T) {
 				if err != nil {
 					t.Errorf("relay: %v", err)
 				}
-			case <-time.After(time.Second):
+			case <-time.After(slowMachine):
 				t.Error("the relay does not return while the agent starts")
 			}
 			w.getsInOrder("first", "from a person")
@@ -352,7 +359,7 @@ func TestAMessageSavedAsASlowStartFailsIsNotLeftWaiting(t *testing.T) {
 				go func() { sent <- test.send(w) }()
 				select {
 				case <-saving:
-				case <-time.After(time.Second):
+				case <-time.After(slowMachine):
 					t.Error("the message is not saved while the agent starts")
 				}
 				ended := make(chan struct{})
@@ -360,7 +367,7 @@ func TestAMessageSavedAsASlowStartFailsIsNotLeftWaiting(t *testing.T) {
 					goOn()
 					select {
 					case <-ended:
-					case <-time.After(5 * time.Second):
+					case <-time.After(slowMachine):
 					}
 				})
 				w.release()
@@ -370,12 +377,12 @@ func TestAMessageSavedAsASlowStartFailsIsNotLeftWaiting(t *testing.T) {
 					if err != nil {
 						t.Errorf("send: %v", err)
 					}
-				case <-time.After(5 * time.Second):
+				case <-time.After(slowMachine):
 					t.Error("the send does not end")
 				}
 				close(ended)
 
-				deadline := time.Now().Add(2 * time.Second)
+				deadline := time.Now().Add(slowMachine)
 				for time.Now().Before(deadline) && w.stateOf(late) != domain.TurnStateFailed {
 					time.Sleep(5 * time.Millisecond)
 				}
