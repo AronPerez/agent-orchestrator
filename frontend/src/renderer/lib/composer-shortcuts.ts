@@ -1,4 +1,4 @@
-import { queryAllShown, queryShown } from "./dom-selectors";
+import { COMPOSER_SELECTOR, queryAllShown, queryShown } from "./dom-selectors";
 
 /**
  * ⌘⇧M and `/model`: opens the chat composer's model menu, on a session's chat and
@@ -18,7 +18,7 @@ export function openComposerModelPicker(scope: ParentNode = document): boolean {
 	const selection = window.getSelection();
 	const anchor = selection?.anchorNode;
 	const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement;
-	if (anchorElement?.closest('[aria-label="Message the agent"]')) selection!.removeAllRanges();
+	if (anchorElement?.closest(COMPOSER_SELECTOR)) selection!.removeAllRanges();
 	picker.focus();
 	picker.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 	return true;

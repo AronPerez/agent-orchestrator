@@ -2064,6 +2064,8 @@ export const ComposerEditor = memo(forwardRef<
 		/** While dictating, the words arrive on their own: no caret or suggestion, and a placeholder says what is happening. */
 		dictating?: boolean;
 		dictationStage?: DictationStage;
+		/** The chat's message box, which the app gives the caret back to (COMPOSER_SELECTOR). */
+		messageBox?: boolean;
 		label: string;
 		placeholder: string;
 		promptSuggestion?: ComposerPromptSuggestion;
@@ -2098,6 +2100,7 @@ export const ComposerEditor = memo(forwardRef<
 		concealed,
 		dictating,
 		dictationStage = "listening",
+		messageBox,
 		label,
 		placeholder,
 		promptSuggestion,
@@ -2191,6 +2194,7 @@ export const ComposerEditor = memo(forwardRef<
 					placeholder={placeholderNode}
 					contentEditable={
 						<ContentEditable
+							data-message-box={messageBox || undefined}
 							aria-label={label}
 							// Like aria-placeholder, the hint describes only an empty field.
 							aria-description={empty ? placeholder : undefined}

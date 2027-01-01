@@ -34,7 +34,7 @@ describe("useRestoreFocusOnClose", () => {
 	it("falls back to the chat composer when the opener is gone", () => {
 		const trigger = document.createElement("button");
 		const composer = document.createElement("textarea");
-		composer.setAttribute("aria-label", "Message the agent");
+		composer.dataset.messageBox = "true";
 		document.body.append(trigger, composer);
 		trigger.focus();
 		const { rerender } = render(<Harness open={false} />);
