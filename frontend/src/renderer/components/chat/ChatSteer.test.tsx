@@ -1839,7 +1839,7 @@ describe("ChatWorkspace steering", () => {
 			await waitFor(() => expect(screen.queryByTestId("queued-message-queued-1")).not.toBeInTheDocument());
 			expect(screen.getByTestId("queued-message-queued-2")).toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: "Send this queued message now" })).not.toBeInTheDocument();
-			await userEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+			await userEvent.click(screen.getByText("Cancel edit", { selector: "button" }));
 			await waitFor(() => expect(screen.getByTestId("queued-message-queued-1")).toBeInTheDocument());
 			expect(await within(screen.getByTestId("queued-message-queued-1")).findByRole("button", { name: "Send this queued message now" })).toBeInTheDocument();
 		} finally {
