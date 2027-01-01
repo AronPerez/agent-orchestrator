@@ -31,6 +31,11 @@ export function hiddenProjectKey(project: HideableProject): string {
 	return sessionUiKey(project.id, project.hostId);
 }
 
+export function withoutHiddenProjects<T extends HideableProject>(projects: readonly T[], hiddenProjectKeys: readonly string[]): T[] {
+	const hidden = new Set(hiddenProjectKeys);
+	return projects.filter((project) => !hidden.has(hiddenProjectKey(project)));
+}
+
 /**
  * Puts a reordered list back into the full saved order: each listed id takes
  * the next slot a listed id held, so ids that are not listed (hidden projects,

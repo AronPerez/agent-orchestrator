@@ -1489,8 +1489,8 @@ export const Sidebar = memo(function Sidebar({
 				{isCollapsed && collapsible === "rail" ? (
 					<SidebarMenu className="scrollbar-none mb-3 max-h-[40vh] min-h-0 gap-0.5 overflow-y-auto" data-sidebar-orchestrators-rail="">
 						<ProjectOrchestratorsRail
-							workspaces={workspaces}
-							remoteWorkspaces={remoteWorkspaces}
+							workspaces={projectWorkspaces}
+							remoteWorkspaces={listedRemoteWorkspaces}
 							renderOrchestrator={({ orchestrator, active, working, open }) => (
 								<SidebarMenuItem key={orchestrator.id}>
 									{/* 18px: the face is wider than tall, so it draws as wide as the 16px icons. */}
