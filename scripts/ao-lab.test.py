@@ -198,6 +198,57 @@ for _ in range(600):
             self.call("end", root, ok=False)
         self.assert_running(daemon, host)
 
+    def assert_end_refuses_wrong_record(self, record, message):
+        """Runs end() on a made-up list of programs. Signals go to a recorder, so no process can get one."""
+        # macOS has no PIDs this high. This test's own process is the only real entry.
+        service, host, app, child = 100060, 100061, 100050, 100051
+        programs = {pid: {"pid": pid, "unique": unique, "parent": parent, "parent_pid": parent_pid,
+                          "generation": unique, "original_parent_generation": 0}
+                    for pid, unique, parent, parent_pid in (
+                        (app, 50, 1, 1), (child, 900, 50, app),
+                        (service, 600, 1, 1), (host, 601, 600, service))}
+        programs[os.getpid()] = {**self.process(os.getpid()), "parent": 50, "parent_pid": app}
+        root = self.parent / "lab-synthetic"
+        manifest = {"directory": [1, 2], "sandbox": {}, "owner": "fixture", "tracked": [],
+                    "process": programs[service], **record}
+        markers = self.lab["launch_markers"](root, manifest)
+        recorded = []
+
+        class OutsideTheLab(Exception):
+            pass
+
+        def recorder(identity, _):
+            recorded.append(identity["pid"])
+            if identity["pid"] not in (service, host):
+                raise OutsideTheLab
+
+        refusal = None
+        with mock.patch.dict(
+            self.lab, signal_process=recorder, processes=lambda: (dict(programs), set()),
+            process=lambda pid, **_: programs.get(pid), host_records=lambda _: (), save=lambda *_: None,
+            launch_environment=lambda pid: markers if pid == service else set(), root_in_use=lambda *_: False,
+            lab_lock=lambda *_: nullcontext((None, manifest, None)), private_dir=lambda _: [1, 2],
+            sandbox_ids=lambda _: {},
+        ), redirect_stdout(io.StringIO()):
+            try:
+                self.lab["end"](root.parent, root)
+            except OutsideTheLab:
+                pass
+            except self.lab["Refused"] as error:
+                refusal = str(error)
+        self.assertEqual(recorded, [], "end would have signalled a program outside the lab")
+        self.assertIn(message, str(refusal))
+        self.assertNotIn("ending", manifest)
+
+    def test_end_refuses_a_record_that_tracks_launchd(self):
+        self.assert_end_refuses_wrong_record(
+            {"tracked": [{"pid": 1, "unique": 1, "parent": 600}]}, "older than the lab's service")
+
+    def test_end_refuses_a_record_whose_service_is_launchd(self):
+        # No program has this PID any more, so the service itself cannot show that the record is wrong.
+        self.assert_end_refuses_wrong_record(
+            {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it")
+
     def test_end_only_verified_lab_with_detached_host(self):
         first, daemon, host = self.start_lab()
         second, other_daemon, other_host = self.start_lab()
