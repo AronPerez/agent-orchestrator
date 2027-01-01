@@ -85,7 +85,7 @@ import { WorkerLabelContext } from "./WorkerLabelContext";
 import { useCopyToClipboard, useSessionMenuEntries } from "./SessionContextMenuItems";
 import type { MenuEntry } from "./menu-model";
 import { useSplitPanesEnabled } from "../lib/split-panes";
-import { isDialogOrMenuOpen } from "../lib/dom-selectors";
+import { isDialogOrMenuOpen, queryFocusable } from "../lib/dom-selectors";
 import { COMPOSER_SELECTOR } from "../hooks/useRestoreFocusOnClose";
 import { LOCAL_HOST } from "../lib/hosts";
 import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
@@ -202,26 +202,6 @@ function isRowNavigationKey(event: { key: string; ctrlKey: boolean }): boolean {
  * idle subscriptions. The heavy palette (useShell, queries, command memos,
  * Radix Dialog) only mounts while open or finishing its close transition.
  */
-function isFocusableTarget(element: HTMLElement): boolean {
-	for (let node: Element | null = element; node; node = node.parentElement) {
-		if (node instanceof HTMLElement) {
-			if (node.hidden || node.inert || node.style.display === "none" || node.style.visibility === "hidden") return false;
-		}
-	}
-	return true;
-}
-
-function queryFocusable(selector: string): HTMLElement | null {
-	for (const element of document.querySelectorAll<HTMLElement>(selector)) {
-		if (isFocusableTarget(element)) return element;
-	}
-	return null;
-}
-
-function focusReopenedTarget(): void {
-	(queryFocusable(COMPOSER_SELECTOR) ?? queryFocusable(".xterm-helper-textarea"))?.focus();
-}
-
 export const CommandPalette = memo(function CommandPalette() {
 	const isOpen = useUiStore((s) => s.isCommandPaletteOpen);
 	const setOpen = useUiStore((s) => s.setCommandPaletteOpen);
@@ -1069,7 +1049,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
 			// A back link reopens Search and is gone with its page: the message
 			// box or visible terminal, which stood aside for Search, gets the caret.
-			else if (reopened) focusReopenedTarget();
+			else if (reopened) (queryFocusable(COMPOSER_SELECTOR) ?? queryFocusable(".xterm-helper-textarea"))?.focus();
 		}, 160);
 		focusReturnTimers.add(timer);
 	}, [focusReturnTimers, resetTransient, setOpen]);
