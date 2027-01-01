@@ -23,8 +23,12 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
-// The scripted agent refuses every call that names refusedModel.
-const refusedModel = "model-refused"
+// The scripted agent refuses every call that names refusedModel, and asks for a
+// sign-in on every call that names signInModel.
+const (
+	refusedModel = "model-refused"
+	signInModel  = "model-signed-out"
+)
 
 // TestScriptedAgent is an agent process that writes the lines a test appends to
 // its outbox, and records the lines it is sent in its inbox. It leaves the end of
@@ -65,6 +69,10 @@ func TestScriptedAgent(t *testing.T) {
 		}
 		if strings.Contains(lines.Text(), refusedModel) {
 			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no such model"}}`+"\n", request.ID)
+			continue
+		}
+		if strings.Contains(lines.Text(), signInModel) {
+			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"Authentication required"}}`+"\n", request.ID)
 			continue
 		}
 		result := `{}`
