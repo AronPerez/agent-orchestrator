@@ -33,7 +33,7 @@ The [examples](examples.md) show different ways to do this.
 Use counts when they explain review effort. Verify additions plus deletions
 with `git diff --numstat <base>...HEAD` or the final PR file list.
 
-Choose your own form. A table, image or measurement can replace paragraphs.
+Keep the template's four headings, which CI checks. Within them choose your own form. A table, image or measurement can replace paragraphs.
 Anticipate the follow-up. What still works? What bounds disk growth?
 Will older clients break? Keep blockers, rollout order and irreversible costs up front.
 

@@ -29,6 +29,12 @@ const toneClass: Record<PRDisplayTone, string> = {
 	error: "text-error",
 };
 
+/** The same tones for words: the review amber has a darker shade for them in light mode. */
+const wordClass: Record<PRDisplayTone, string> = { ...toneClass, review: "text-status-in-review-text" };
+
+/** A mark inside such words keeps the amber itself. */
+const markClass = (tone: PRDisplayTone) => tone === "review" && toneClass.review;
+
 export type CountNounLabel = (count: number, noun: PRNoun) => string;
 
 const defaultCountNounLabel: CountNounLabel = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
@@ -346,8 +352,8 @@ export function PRCardStatusSummary({
 				<div className="mt-2 border-t border-border pt-2">
 					<div className="flex min-w-0 items-center justify-between gap-3">
 						<div className="min-w-0">
-							<div className={cn("flex items-center gap-2 text-xs font-medium leading-4", toneClass[presentation.readiness.tone])}>
-								<span aria-hidden="true" className="size-dot-sm shrink-0 rounded-full bg-current" />
+							<div className={cn("flex items-center gap-2 text-xs font-medium leading-4", wordClass[presentation.readiness.tone])}>
+								<span aria-hidden="true" className={cn("size-dot-sm shrink-0 rounded-full bg-current", markClass(presentation.readiness.tone))} />
 								{presentation.readiness.label}
 							</div>
 							<div className="mt-0.5 min-w-0 break-words pl-4 text-xs leading-4 text-muted-foreground">{presentation.readiness.detail}</div>
@@ -375,7 +381,7 @@ export function PRCardStatusSummary({
 							<div
 								className={cn(
 									"text-xs font-semibold leading-4",
-									toneClass[presentation.primary.tone],
+									wordClass[presentation.primary.tone],
 								)}
 							>
 								<PRCardStatusLink externalLink={externalLink} status={presentation.primary} />
@@ -389,11 +395,12 @@ export function PRCardStatusSummary({
 								<div className="mt-1 flex min-w-0 flex-wrap gap-x-1.5 gap-y-1 font-mono text-xs">
 									{presentation.primary.links.slice(0, 3).map((link, index) => (
 										<SummaryLink
-											className={toneClass[presentation.primary.tone]}
+											className={wordClass[presentation.primary.tone]}
 											externalLink={externalLink}
 											interactive
 											key={`${presentation.primary.key}-${index}-${link.label}`}
 											link={link}
+											markClassName={markClass(presentation.primary.tone) || undefined}
 										/>
 									))}
 								</div>
@@ -405,13 +412,14 @@ export function PRCardStatusSummary({
 							<div className="flex min-w-0 flex-wrap gap-x-3 gap-y-1 font-mono text-xs">
 								{supporting.map((status) => (
 									<span
-										className={cn("inline-flex items-center gap-1", toneClass[status.tone])}
+										className={cn("inline-flex items-center gap-1", wordClass[status.tone])}
 										key={status.key}
 									>
 										<span
 											aria-hidden="true"
 											className={cn(
 												"size-1 rounded-full bg-current",
+												markClass(status.tone),
 												status.breathe && "animate-status-pulse",
 											)}
 										/>
@@ -472,8 +480,8 @@ function StatusRow({
 			: undefined;
 	return (
 		<div className="min-w-0">
-			<div className={cn("flex min-w-0 items-center gap-2 text-xs font-medium leading-4", plain ? "text-foreground" : toneClass[status.tone])}>
-				{dot && !tally ? <span aria-hidden="true" className={cn("size-dot-sm shrink-0 rounded-full bg-current", status.breathe && "animate-status-pulse")} /> : null}
+			<div className={cn("flex min-w-0 items-center gap-2 text-xs font-medium leading-4", plain ? "text-foreground" : wordClass[status.tone])}>
+				{dot && !tally ? <span aria-hidden="true" className={cn("size-dot-sm shrink-0 rounded-full bg-current", !plain && markClass(status.tone), status.breathe && "animate-status-pulse")} /> : null}
 				{details ? (
 					<>
 						<button
@@ -488,7 +496,7 @@ function StatusRow({
 						>
 							{line ?? <span className="min-w-0 truncate">{status.label}</span>}
 							{signalCounts}
-							<ChevronIcon aria-hidden="true" className={cn("size-icon-xs shrink-0", plain && !signalCounts && "ml-auto", plain && "text-muted-foreground")} direction={open ? "up" : "down"} />
+							<ChevronIcon aria-hidden="true" className={cn("size-icon-xs shrink-0", plain && !signalCounts && "ml-auto", plain ? "text-muted-foreground" : markClass(status.tone))} direction={open ? "up" : "down"} />
 						</button>
 						{status.href ? (
 							<ExternalLink
@@ -496,7 +504,7 @@ function StatusRow({
 								className="-ml-1 inline-flex shrink-0 items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
 								href={status.href}
 							>
-								<ArrowUpRightIcon className="size-icon-xs shrink-0" />
+								<ArrowUpRightIcon className={cn("size-icon-xs shrink-0", !plain && markClass(status.tone))} />
 							</ExternalLink>
 						) : null}
 					</>
@@ -547,7 +555,7 @@ const rowChildClass = "pl-1.5";
 
 /** A state that is in the way takes its colour on the words too; one that is fine stays plain. */
 const attentionClass: Partial<Record<PRDisplayTone, string>> = {
-	review: "text-status-in-review",
+	review: wordClass.review,
 	warning: "text-warning",
 	error: "text-error",
 };
@@ -590,8 +598,8 @@ function ReadinessSignals({ signals }: { signals: PRCardSignal[] }) {
 			{signals.map((signal) => {
 				const Icon = signalIcon[signal.key];
 				return (
-					<span className={cn("inline-flex items-center gap-1 tabular-nums", toneClass[signal.tone])} data-signal={signal.key} key={signal.key} title={signal.label}>
-						<Icon className="size-icon-xs shrink-0" />
+					<span className={cn("inline-flex items-center gap-1 tabular-nums", wordClass[signal.tone])} data-signal={signal.key} key={signal.key} title={signal.label}>
+						<Icon className={cn("size-icon-xs shrink-0", markClass(signal.tone))} />
 						<span aria-hidden="true">{signal.of === undefined ? signal.count : `${signal.count}/${signal.of}`}</span>
 						<span className="sr-only">{signal.label}</span>
 					</span>
@@ -669,7 +677,7 @@ function ReadinessFacts({
 			{/* Without a fact that explains it, the verdict itself says where the merge stands. */}
 			{!explained || facts.length === 0 ? (
 				<div className="mb-1 min-w-0 text-xs leading-5">
-					<p className={cn("m-0 font-medium", toneClass[readiness.tone])}>{readiness.label}</p>
+					<p className={cn("m-0 font-medium", wordClass[readiness.tone])}>{readiness.label}</p>
 					{readiness.detail ? <p className="m-0 text-muted-foreground">{readiness.detail}</p> : null}
 				</div>
 			) : null}
@@ -806,7 +814,7 @@ function PRCardStatusLink({
 			href={status.href}
 		>
 			{status.label}
-			<ArrowUpRightIcon className="size-icon-xs shrink-0" />
+			<ArrowUpRightIcon className={cn("size-icon-xs shrink-0", markClass(status.tone))} />
 		</ExternalLink>
 	);
 }
@@ -861,7 +869,7 @@ export function PRSummaryParts({
 					>
 						<div className="min-w-0 truncate">
 							<span className="text-passive">{part.label}</span>{" "}
-							<span className={cn("font-medium", toneClass[part.tone])}>{part.status}</span>
+							<span className={cn("font-medium", wordClass[part.tone])}>{part.status}</span>
 							{part.summary ? <span className="text-passive"> · {part.summary}</span> : null}
 						</div>
 						{links.length > 0 || overflowLabel ? (
@@ -894,11 +902,13 @@ function SummaryLink({
 	externalLink: ExternalLink,
 	interactive,
 	link,
+	markClassName,
 }: {
 	className?: string;
 	externalLink: ExternalLinkComponent;
 	interactive: boolean;
 	link: PRSummaryLink;
+	markClassName?: string;
 }) {
 	if (interactive && link.href) {
 		return (
@@ -912,7 +922,7 @@ function SummaryLink({
 				title={link.title}
 			>
 				<span className="truncate">{link.label}</span>
-				<ArrowUpRightIcon className="size-icon-glyph shrink-0" />
+				<ArrowUpRightIcon className={cn("size-icon-glyph shrink-0", markClassName)} />
 			</ExternalLink>
 		);
 	}

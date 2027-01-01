@@ -25,6 +25,7 @@ Fall back to this skill (the full Electron app) **only** when the change needs:
 Ask only when the request does not make the desired data source clear.
 
 - Use **isolated mode** by default for implementation and destructive testing. The default launch gives each checkout `~/.ao/dev/run-<checkout>/` (data, run file, Electron profile) and a free port from 3500-3599. The foreground fallback uses the shared port `3002`, `~/.ao/dev/running.json`, `~/.ao/dev/data`, and `~/.ao/dev/electron`.
+- Put anything else you need for the task, such as comparison checkouts, test homes and `scripts/ao-lab.sh` registries, under `${AO_SCRATCH_ROOT:-/tmp}`. The owner sets `AO_SCRATCH_ROOT` to keep scratch work off the system drive (see `scripts/README.md`).
 - Use **real-data mode** only when the user explicitly asks to see this machine's actual AO projects or sessions. Start the checkout's dev daemon on the isolated dev port/run file while pointing `AO_DATA_DIR` at the real AO data directory. This is a separate daemon process using real data; do not describe it as the installed app's daemon.
 - Never set `AO_ALLOW_NEWER_SCHEMA` against real data. It is the escape hatch for switching branches on the shared isolated `~/.ao/dev/data`; in real-data mode it would let an older checkout open a database the installed app has already migrated past it, instead of refusing.
 - Never try to attach an unpackaged Electron app directly to a packaged daemon from another checkout. The supervisor intentionally rejects daemon identity mismatches.

@@ -271,7 +271,7 @@ func openMigratedDatabaseCopyAt(t *testing.T, dataDir string, version int64, dsn
 }
 
 func migrate(db *sql.DB) error {
-	return migrateWithUpdateCopy(db, "", nil, nil)
+	return migrateWithUpdateCopyContext(context.Background(), db, "", nil, nil)
 }
 
 // upTo migrates the db to a specific goose version, sharing migrate()'s goose

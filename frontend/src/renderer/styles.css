@@ -347,6 +347,7 @@ html[data-window-translucent="true"]::view-transition-old(root) {
 	--color-status-needs-you: var(--bridge-status-needs-you);
 	--color-status-validating: var(--bridge-status-validating);
 	--color-status-in-review: var(--bridge-status-in-review);
+	--color-status-in-review-text: var(--color-status-in-review-text);
 	--color-status-ready: var(--bridge-status-ready);
 	--color-status-merged: var(--bridge-status-merged);
 	--color-status-idle: var(--bridge-status-idle);
@@ -9235,6 +9236,7 @@ html:not([data-window-translucent="true"]) .onboarding-preview-stage {
 	--color-status-needs-you: var(--schematic-text);
 	--color-status-validating: var(--schematic-text);
 	--color-status-in-review: var(--schematic-text);
+	--color-status-in-review-text: var(--schematic-text);
 	--color-status-ready: var(--schematic-text);
 	--color-status-merged: var(--schematic-text);
 	--color-status-idle: var(--schematic-text-passive);
