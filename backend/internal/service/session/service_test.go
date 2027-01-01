@@ -5505,6 +5505,51 @@ func TestGetBackfillsEmptyArtifactDirOnRead(t *testing.T) {
 	}
 }
 
+type artifactTrackerFunc func() ([]domain.SessionArtifactFile, error)
+
+func (f artifactTrackerFunc) Track(context.Context, domain.SessionRecord, []domain.SessionArtifactRecord) ([]domain.SessionArtifactFile, error) {
+	return f()
+}
+
+func (f artifactTrackerFunc) Scan(context.Context, domain.SessionRecord) error {
+	return nil
+}
+
+// A session whose artifact directory cannot be read has no files to list, and
+// says so: the same empty list must not read as "no files".
+func TestSessionReadsSayWhenArtifactFilesCouldNotBeRead(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker}
+	var files []domain.SessionArtifactFile
+	var readErr error
+	svc := &Service{store: st, dataDir: t.TempDir(), artifactTracker: artifactTrackerFunc(func() ([]domain.SessionArtifactFile, error) { return files, readErr })}
+
+	for _, step := range []struct {
+		name  string
+		files []domain.SessionArtifactFile
+		err   error
+	}{
+		{name: "no files"},
+		{name: "unreadable", err: os.ErrPermission},
+		{name: "readable again", files: []domain.SessionArtifactFile{{Path: "report.html", Name: "report.html"}}},
+	} {
+		files, readErr = step.files, step.err
+		got, err := svc.Get(context.Background(), "mer-1")
+		if err != nil {
+			t.Fatalf("%s: Get: %v", step.name, err)
+		}
+		listed, err := svc.List(context.Background(), ListFilter{})
+		if err != nil || len(listed) != 1 {
+			t.Fatalf("%s: List = %d sessions, %v", step.name, len(listed), err)
+		}
+		for read, sess := range map[string]domain.Session{"Get": got, "List": listed[0]} {
+			if sess.ArtifactFilesUnreadable != (step.err != nil) || len(sess.ArtifactFiles) != len(step.files) {
+				t.Errorf("%s: %s = unreadable %v with %d files, want %v with %d", step.name, read, sess.ArtifactFilesUnreadable, len(sess.ArtifactFiles), step.err != nil, len(step.files))
+			}
+		}
+	}
+}
+
 // TestGetBackfillsArtifactDirAndReconcilesEvenForTerminatedSessions is the
 // review regression for a gap in the read-triggered backfill above: the
 // artifact-output poller (observe/artifacts.Observer) explicitly skips

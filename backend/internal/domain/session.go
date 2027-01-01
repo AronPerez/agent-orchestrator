@@ -997,6 +997,9 @@ type Session struct {
 	// name outranks it. It never replaces the session's id or stored name.
 	TerminalTitle string                `json:"terminalTitle,omitempty"`
 	ArtifactFiles []SessionArtifactFile `json:"-"`
+	// ArtifactFilesUnreadable is set when this read could not list the artifact
+	// directory: ArtifactFiles is then empty without saying there are no files.
+	ArtifactFilesUnreadable bool `json:"-"`
 	// RuntimeUnreachable is the last runtime reachability observation.
 	RuntimeUnreachable bool         `json:"runtimeUnreachable,omitempty"`
 	ActiveAgentSwitch  *AgentSwitch `json:"-"`

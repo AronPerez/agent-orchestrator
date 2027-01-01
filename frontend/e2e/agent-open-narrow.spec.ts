@@ -103,14 +103,16 @@ async function openChat(page: Page, width: number, session = sessionId, path = `
 const setPreview = (page: Page, url: string, session = sessionId) => page.evaluate(({ id, url }) => window.__aoFakeAgent!.setPreview(id, url), { id: session, url });
 const openPreview = (page: Page) => setPreview(page, "http://localhost:5173/");
 
-/** The deliverables the agent has registered: the session's next reading lists them. */
-const setFiles = (page: Page, names: string[]) => page.evaluate(({ id, names, updatedAt }) => {
+/** The deliverables the agent has registered: the session's next reading lists them, or cannot. */
+const setFiles = (page: Page, names: string[] | "unreadable") => page.evaluate(({ id, names, updatedAt }) => {
 	const agent = window.__aoFakeAgent!;
 	const read = agent.snapshot;
 	agent.snapshot = () => {
-		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
+		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[]; artifactFilesPending?: boolean }[] }[];
 		for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
-			if (session.id === id) session.artifactFiles = names.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
+			if (session.id !== id) continue;
+			session.artifactFilesPending = names === "unreadable";
+			session.artifactFiles = names === "unreadable" ? undefined : names.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
 		}
 		return workspaces;
 	};
@@ -212,6 +214,45 @@ test("@P1 the dot stays for a file still waiting when the agent clears its previ
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
 	await expect(panel.getByText("Upload times").first()).toBeVisible();
+	await expect(dot).toHaveCount(0);
+});
+
+test("@P1 the dot stays for a waiting file while the file list cannot be read, and goes once a good list has no file", async ({ page }) => {
+	await openChat(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
+	await expect(dot).toBeVisible();
+
+	await setFiles(page, "unreadable");
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+
+	await addFile(page);
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
+	await expect(dot).toBeVisible();
+
+	await setFiles(page, "unreadable");
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+	await setFiles(page, []);
+	await expect(dot).toHaveCount(0);
+});
+
+test("@P1 the dot goes when the person opens the panel while the file list cannot be read", async ({ page }) => {
+	await openChat(page, 390);
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await expect(dot).toBeVisible();
+	await setFiles(page, "unreadable");
+	await expect(page.getByTestId("panel-inspector").getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(dot).toHaveCount(0);
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+	await expect(page.getByText(reply)).toBeInViewport();
 	await expect(dot).toHaveCount(0);
 });
 
