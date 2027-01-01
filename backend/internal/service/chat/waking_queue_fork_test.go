@@ -30,6 +30,9 @@ type wakingChat struct {
 	saved func()
 	// changing, when set, runs just before a press changes the queue.
 	changing func()
+	// resuming, when set, runs while the agent loads.
+	resuming func()
+	nativeID string
 }
 
 type savedMessages struct {
@@ -82,7 +85,7 @@ func newWakingChat(t *testing.T) *wakingChat {
 		t.Fatalf("hibernate = %v, %v", asleep, err)
 	}
 	h.advance(time.Second)
-	w := &wakingChat{harness: h, t: t, agent: newFakeConversation(), holds: map[string]*wakeHold{
+	w := &wakingChat{harness: h, t: t, agent: newFakeConversation(), nativeID: old.ProviderConversationID(), holds: map[string]*wakeHold{
 		beforeTheAgentStarts: newWakeHold(), beforeTheQueueIsSent: newWakeHold(),
 	}}
 	w.agent.turnSeq = 1
@@ -90,6 +93,9 @@ func newWakingChat(t *testing.T) *wakingChat {
 	w.svc = chatsvc.New(chatsvc.Options{
 		Store: savedMessages{h.st, w}, Reader: fullSnapshotReader(h.st), Sessions: h.st,
 		Drivers: fakeRegistry{driver: fakeDriver{resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) {
+			if w.resuming != nil {
+				w.resuming()
+			}
 			return w.agent, nil
 		}}},
 		Activity: h.activity, Log: slog.New(slog.DiscardHandler), Now: h.now,
