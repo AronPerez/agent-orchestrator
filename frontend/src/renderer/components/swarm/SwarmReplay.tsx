@@ -8,15 +8,17 @@ import { SessionActivityGlyph } from "../SessionMarkerGlyph";
 import { Button } from "../ui/button";
 import { patchSwarmView, swarmUpdates, useSwarmView } from "./swarm-feed";
 import { SwarmFeedError, SwarmRoute, useSwarmEntryWords } from "./SwarmEntryParts";
-import { SwarmGraph } from "./SwarmGraph";
+import { SwarmFleet, swarmMember } from "./SwarmFleet";
 import type { Swarm } from "./swarm-record";
 import type { SwarmFeedState } from "./useSwarmFeed";
 
 /** How long one step stays while playing. */
 export const REPLAY_STEP_MS = 1_550;
 
-/** In a phone-width window everything to touch is at least 44px, the graph's list included. */
+/** In a phone-width window everything to touch is at least 44px, the drawing's cards and buttons included. */
 const TOUCH = "max-md:[&_button]:min-h-11 max-md:[&_button]:min-w-11 max-md:[&_input]:h-11";
+
+const NOBODY: ReadonlySet<string> = new Set();
 
 /** One line above the steps, or in their place while there are none. */
 function ReplayNotice({ busy, blank, children }: { busy?: boolean; blank?: boolean; children: ReactNode }) {
@@ -28,30 +30,37 @@ function ReplayNotice({ busy, blank, children }: { busy?: boolean; blank?: boole
 	);
 }
 
-/** The swarm's lines one at a time, over who has talked to whom. */
-export function SwarmReplay({ swarm, feed, viewKey, wide, gone, orchestratorAgent, onPick, onOpen }: {
+/** The swarm's team, and its lines one at a time. */
+export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest }: {
 	swarm: Swarm;
 	feed: SwarmFeedState;
 	viewKey: string;
-	wide: boolean;
-	/** Deleted sessions, which have no box. */
+	/** Deleted sessions, which have no card. */
 	gone: readonly string[];
-	orchestratorAgent?: string;
-	onPick: (sessionId: string) => void;
-	onOpen: (sessionId: string) => void;
+	/** Who needs the person now. */
+	waiting: ReadonlySet<string>;
+	/** Puts a picked worker back and follows the newest. */
+	onShowLatest: () => void;
 }) {
 	const { t } = useTranslation();
 	const words = useSwarmEntryWords(swarm);
-	const { at } = useSwarmView(viewKey);
+	const view = useSwarmView(viewKey);
+	const { at } = view;
+	// A worker deleted since it was picked has no card to put back.
+	const picked = view.picked && !gone.includes(view.picked) ? view.picked : undefined;
 	const [playing, setPlaying] = useState(false);
 	const updates = swarmUpdates(swarm, feed.entries);
 	const held = at === undefined ? -1 : updates.findIndex((update) => update.id === at);
 	const last = updates.length - 1;
-	const position = held < 0 ? last : held;
+	const standing = held < 0 ? last : held;
+	const latest = picked ? updates.findLastIndex((update) => [update.from, update.to].some((party) => swarmMember(swarm, party?.sessionId) === picked)) : undefined;
+	/** A picked worker shows its own latest message, and none where it has none. */
+	const silent = latest === -1;
+	const position = latest === undefined || silent ? standing : latest;
 	const step = updates[position];
 
 	// The newest is followed, not held, so that a new line moves a replay standing at the end.
-	const seek = (index: number) => patchSwarmView(viewKey, { at: index >= last ? undefined : updates[index]!.id });
+	const seek = (index: number) => patchSwarmView(viewKey, { at: index >= last ? undefined : updates[index]!.id, picked: undefined });
 	// Named, so that a re-read, an older page or another redraw does not start the step over.
 	const next = position + 1 >= last ? undefined : updates[position + 1]!.id;
 	const atEnd = position >= last;
@@ -90,9 +99,12 @@ export function SwarmReplay({ swarm, feed, viewKey, wide, gone, orchestratorAgen
 	}
 	const time = words.time(step);
 	const kind = words.kind(step);
-	const live = at === undefined || held < 0;
+	// Its message may be on an older page still on its way.
+	const nothingSaid = feed.hasEarlier && !feed.earlierStopped ? "swarm.replay.loading" : swarm.state === "open" ? "swarm.replay.empty" : "swarm.replay.none";
+	const newest = at === undefined || held < 0;
+	const live = newest && !picked;
 	return (
-		<div className={cn("flex min-w-0 flex-col gap-2", TOUCH)}>
+		<div className={cn("flex min-w-0 flex-1 flex-col gap-2", TOUCH)}>
 			{feed.earlierStopped ? (
 				<ReplayNotice>
 					{t("swarm.replay.stopped")}
@@ -112,7 +124,7 @@ export function SwarmReplay({ swarm, feed, viewKey, wide, gone, orchestratorAgen
 					variant="ghost"
 					aria-label={t(playing ? "swarm.replay.pause" : "swarm.replay.play")}
 					onClick={() => {
-						if (!playing && position === last) seek(0);
+						if (!playing) seek(position === last ? 0 : position);
 						setPlaying(!playing);
 					}}
 				>
@@ -132,21 +144,49 @@ export function SwarmReplay({ swarm, feed, viewKey, wide, gone, orchestratorAgen
 					{t(swarm.state === "open" ? "swarm.replay.live" : "swarm.replay.latest")}
 				</Button>
 			</div>
-			<SwarmGraph swarm={swarm} updates={updates} position={position} wide={wide} gone={gone} orchestratorAgent={orchestratorAgent} onPick={onPick} onOpen={onOpen} />
+			<SwarmFleet
+				swarm={swarm}
+				step={silent ? undefined : step}
+				gone={gone}
+				waiting={newest ? waiting : NOBODY}
+				picked={picked}
+				onPick={(sessionId) => {
+					setPlaying(false);
+					patchSwarmView(viewKey, { picked: sessionId === picked ? undefined : sessionId });
+				}}
+			/>
 			<div className="flex flex-col gap-1.5 border-t border-border pt-2" aria-live={playing ? "off" : "polite"}>
 				<div className="flex items-center justify-between gap-1">
 					<Button size="icon-sm" type="button" variant="quiet" disabled={position === 0} aria-label={t("swarm.replay.previous")} onClick={() => move(position - 1)}>
 						<ChevronLeft aria-hidden="true" className="size-icon-sm" />
 					</Button>
-					<span className="min-w-0 text-center text-xs text-muted-foreground tabular-nums">
-						{[`${position + 1} / ${updates.length}`, kind, time].filter(Boolean).join(" · ")}
-					</span>
+					{picked ? (
+						<span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+							<span className="min-w-0 truncate">{words.name({ sessionId: picked })}</span>
+							<Button size="sm" type="button" variant="quiet" onClick={onShowLatest}>
+								{t("swarm.fleet.showLatest")}
+							</Button>
+						</span>
+					) : (
+						<span className="min-w-0 text-center text-xs text-muted-foreground tabular-nums">
+							{[`${position + 1} / ${updates.length}`, kind, time].filter(Boolean).join(" · ")}
+						</span>
+					)}
 					<Button size="icon-sm" type="button" variant="quiet" disabled={position === last} aria-label={t("swarm.replay.next")} onClick={() => move(position + 1)}>
 						<ChevronRight aria-hidden="true" className="size-icon-sm" />
 					</Button>
 				</div>
-				<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
-				<p className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</p>
+				{/* The same height for every step, so that the buttons above stay under the pointer. */}
+				<div key={silent ? picked : step.id} className="board-scrollbar flex h-28 flex-col gap-1.5 overflow-y-auto">
+					{silent ? (
+						<p className="text-sm text-muted-foreground">{t(nothingSaid)}</p>
+					) : (
+						<>
+							<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
+							<p className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</p>
+						</>
+					)}
+				</div>
 			</div>
 		</div>
 	);
