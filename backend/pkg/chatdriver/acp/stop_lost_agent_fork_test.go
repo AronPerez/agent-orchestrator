@@ -171,7 +171,7 @@ func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(transfer.QueuedMessages) != 2 || !strings.Contains(transfer.QueuedMessages[0].Text, "Your last turn was stopped") || transfer.QueuedMessages[1].Text != "message second" {
+			if len(transfer.QueuedMessages) != 2 || transfer.QueuedMessages[0].Text != "Your last turn was stopped to move this session while it waited for the user's answer to a question or an approval. That request is closed. Ask again if you still need the answer." || !transfer.QueuedMessages[0].Sendable() || transfer.QueuedMessages[1].Text != "message second" || !transfer.QueuedMessages[1].Sendable() {
 				t.Fatalf("moved queue = %+v", transfer.QueuedMessages)
 			}
 			s.requireCarriedReport(waiting, false)
