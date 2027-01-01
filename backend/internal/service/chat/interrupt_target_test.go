@@ -670,7 +670,7 @@ func TestFailedExitKeepsAutomaticMessageAfterCompletion(t *testing.T) {
 	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
 		return turnStateByText(t, s)["running"] == domain.TurnStateRunning
 	})
-	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "report", ClientMessageID: "report", Origin: domain.MessageOriginAutomation}); err != nil {
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "first report", ClientMessageID: "report", Origin: domain.MessageOriginAutomation}); err != nil {
 		t.Fatal(err)
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -689,8 +689,14 @@ func TestFailedExitKeepsAutomaticMessageAfterCompletion(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
-	if err != nil || turnStateByText(t, snapshot)["report"] != domain.TurnStateQueued {
+	if err != nil || turnStateByText(t, snapshot)["first report"] != domain.TurnStateQueued {
 		t.Fatalf("automatic message after failed exit = %+v, %v", snapshot.Turns, err)
+	}
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "next report", ClientMessageID: "next-report", Origin: domain.MessageOriginAutomation}); err != nil {
+		t.Fatalf("next report: %v", err)
+	}
+	if sent := base.sentTexts(); len(sent) != 2 || !strings.Contains(sent[1], "first report") || !strings.Contains(sent[1], "next report") {
+		t.Fatalf("sent after next report = %v, want both reports once", sent)
 	}
 }
 
