@@ -278,9 +278,9 @@ test("@P1 Canvas opens at once on a phone-width screen when the person presses D
 	await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);
 });
 
-/** Refreshes the page; the service still has the preview and the files given here. */
-async function refresh(page: Page, { preview = "", files = [] }: { preview?: string; files?: string[] } = {}, session = sessionId) {
-	await page.addInitScript(({ id, preview, files, updatedAt }) => {
+/** Refreshes the page; the service still has the preview and the files given here, and may have ended the session. */
+async function refresh(page: Page, { preview = "", files = [], ended = false }: { preview?: string; files?: string[]; ended?: boolean } = {}, session = sessionId) {
+	await page.addInitScript(({ id, preview, files, ended, updatedAt }) => {
 		const agent = window.__aoFakeAgent!;
 		const read = agent.snapshot;
 		agent.snapshot = () => {
@@ -291,7 +291,8 @@ async function refresh(page: Page, { preview = "", files = [] }: { preview?: str
 			return workspaces;
 		};
 		if (preview) agent.setPreview(id, preview);
-	}, { id: session, preview, files, updatedAt: at });
+		if (ended) agent.setStatus(id, "terminated", "exited");
+	}, { id: session, preview, files, ended, updatedAt: at });
 	await page.reload();
 	await expect(page.getByText(reply)).toBeInViewport();
 }
@@ -337,6 +338,19 @@ for (const { name, tab, open, kept, session, path, button = "Open inspector pane
 		const tabs = page.getByTestId("panel-inspector").locator(".session-inspector__tablist");
 		await expect(tabs.getByRole("tab", { name: first })).toHaveAttribute("aria-selected", "true");
 		await expect(tabs.getByRole("tab")).toHaveCount(1);
+	});
+}
+
+for (const { name, open, kept } of [refreshed[0], refreshed[2]]) {
+	test(`@P1 the dot goes after a page refresh when the session was archived while ${name} waited`, async ({ page }) => {
+		const service = await openChat(page, 390);
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		await refresh(page, { ...kept, ended: true });
+		await expect(page.getByRole("button", { name: "Open inspector panel" })).toBeVisible();
+		await expect(dot).toHaveCount(0);
 	});
 }
 
