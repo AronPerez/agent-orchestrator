@@ -109,6 +109,37 @@ const narrow = [{ width: 390, zoom: 1 }, { width: 700, zoom: 1 }, { width: 640, 
 /** The width macOS keeps for the window buttons, whatever the zoom. */
 const WINDOW_BUTTONS = 84;
 
+test("side panel tab closing keeps keyboard focus and tabs remain draggable @T0", async ({ page }) => {
+	await openSession(page, "chat", 1400);
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await page.getByTestId("inspector-add-tab").click();
+	await page.getByTestId("inspector-launcher-item-files").click();
+	const message = page.getByRole("combobox", { name: "Message the agent" });
+	await message.click();
+	await page.getByRole("button", { name: "Close Files" }).click();
+	await page.keyboard.type("x");
+	await expect(message).toBeFocused();
+	await expect(message).toContainText("x");
+	await page.getByTestId("inspector-add-tab").click();
+	await page.getByTestId("inspector-launcher-item-files").click();
+	await page.getByTestId("inspector-add-tab").click();
+	await page.getByTestId("inspector-launcher-item-reviews").click();
+	const files = page.getByRole("tab", { name: "Files" });
+	const summary = page.getByRole("tab", { name: "Summary" });
+	const source = (await files.boundingBox())!;
+	const target = (await summary.boundingBox())!;
+	await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+	await page.mouse.down();
+	await page.mouse.move(target.x + 2, target.y + target.height / 2, { steps: 10 });
+	await page.mouse.up();
+	await expect.poll(() => page.locator('[data-tab-dock-strip="sidebar"] [role="tab"]').allTextContents()).toEqual(["Files", "Summary", "Reviews"]);
+	await page.getByRole("button", { name: "Close Reviews" }).focus();
+	await page.keyboard.press("Enter");
+	await expect(summary).toBeFocused();
+	await page.keyboard.press("ArrowLeft");
+	await expect(files).toBeFocused();
+});
+
 /** No visible part of a tab lies in the window's drag area, and the title bar around the tabs still does. */
 async function expectTabsTakePresses(page: Page, strip: Locator, zoom: number) {
 	const view = (await strip.boundingBox())!;

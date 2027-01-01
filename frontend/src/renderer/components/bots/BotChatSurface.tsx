@@ -202,12 +202,13 @@ export function BotChatSurface({ bot, hostId, headerBadge, headerAction, cover, 
 	// As on a session's page: what an agent opened in a narrow window waits in the closed panel.
 	const agentViewWaiting = useUiStore((state) => Boolean(state.inspectorSessions[chatKey]?.agentViewsWaiting));
 	const splitRef = useRef<HTMLDivElement | null>(null);
+	const inspectorToggleRef = useRef<HTMLButtonElement | null>(null);
 	const [settledClosed, setSettledClosed] = useState(!panelOpen);
 	useLayoutEffect(() => {
 		if (panelOpen) setSettledClosed(false);
 	}, [panelOpen]);
 	const mainViewVisible = useMainViewVisible();
-	const inspector = useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChange, setupActive: setupActive || starting, settledClosed, splitRef });
+	const inspector = useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChange, setupActive: setupActive || starting, settledClosed, splitRef, inspectorToggleRef });
 	useBotChatShortcuts({ home, covered: covered || Boolean(cover), hostId, panelOpen, onPanelOpenChange, setupActive, panelToggleHidden, splitRef, toggleFiles: inspector.enabled ? inspector.toggleFiles : undefined });
 
 	return (
@@ -310,6 +311,7 @@ export function BotChatSurface({ bot, hostId, headerBadge, headerAction, cover, 
 					<Tooltip>
 						<TooltipTrigger asChild>
 							<Button
+								ref={inspectorToggleRef}
 								variant="quiet"
 								size="icon-sm"
 								aria-label={t("orchestratorView.details")}
