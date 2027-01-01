@@ -1320,9 +1320,40 @@ describe("AutomationsView", () => {
 			expect(within(details).getByText("The last run could not be closed. If this stays, restart this computer, then run it again.")).toBeInTheDocument();
 			const runNow = within(details).getByRole("button", { name: "Run Closing triage now" });
 			expect(runNow).toBeDisabled();
-			await user.hover(runNow.closest<HTMLElement>("[data-slot=tooltip-trigger]")!);
+			const wrapper = runNow.closest<HTMLElement>("[data-slot=tooltip-trigger]")!;
+			await user.hover(wrapper);
 			await act(async () => { vi.advanceTimersByTime(1000); });
-			expect(screen.getByRole("tooltip")).toHaveTextContent(/^The last run could not be closed\.$/);
+			// The line says it already, so no tooltip covers it.
+			expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+			expect(wrapper).toHaveAccessibleDescription("The last run could not be closed. If this stays, restart this computer, then run it again.");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("swaps Run now's open tooltip for the line under the buttons and keeps the focus there", async () => {
+		const now = new Date("2026-12-24T09:30:00Z");
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.setSystemTime(now);
+		try {
+			const activeRun = { id: "run", status: "running", scheduledFor: "2026-12-24T09:00:00Z", closingSince: new Date(now.getTime() - 10_000).toISOString() };
+			mocks.automations = [{ id: "closing", projectId: "demo", displayName: "Closing triage", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true, activeRun }];
+			const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+			renderView();
+			await openDetails(user, "Closing triage");
+			const details = screen.getByRole("complementary", { name: "Closing triage" });
+			within(details).getByRole("button", { name: "Close" }).focus();
+			await user.tab();
+			const wrapper = within(details).getByRole("button", { name: "Run Closing triage now" }).closest<HTMLElement>("[data-slot=tooltip-trigger]")!;
+			expect(wrapper).toHaveFocus();
+			expect(screen.getByRole("tooltip")).toHaveTextContent("Already running");
+			expect(wrapper).toHaveAccessibleDescription("Already running");
+
+			await act(async () => { vi.advanceTimersByTime(21_000); });
+			expect(within(details).getByText(/^The last run could not be closed\./)).toBeInTheDocument();
+			expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+			expect(wrapper).toHaveFocus();
+			expect(wrapper).toHaveAccessibleDescription("The last run could not be closed. If this stays, restart this computer, then run it again.");
 		} finally {
 			vi.useRealTimers();
 		}
