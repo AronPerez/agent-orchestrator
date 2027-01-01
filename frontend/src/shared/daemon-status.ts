@@ -38,6 +38,6 @@ export type DaemonStatus = {
 	ipv6Loopback?: boolean;
 	// What a slow start is waiting on, read from the daemon's starting.json.
 	// startupPercent is absent when the daemon does not know the total.
-	startupPhase?: "database_backup";
+	startupPhase?: "database_backup" | "lock_wait";
 	startupPercent?: number;
 };
