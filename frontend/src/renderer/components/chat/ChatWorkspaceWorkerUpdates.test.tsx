@@ -2752,3 +2752,188 @@ describe.each(TYPED_NAMES)("the new task title %s", (title) => {
 		expectAsTyped(screen.getByTestId("background-turn"));
 	});
 });
+
+describe("a report that Stop took out of the queue", () => {
+	type Chat = Partial<ComponentProps<typeof ChatWorkspace>> & { items: ConversationItem[]; turns: ConversationTurn[]; batchedDeliveries?: ConversationSnapshot["batchedDeliveries"]; hasMoreBefore?: boolean };
+	const entry = (state: string, body: string) => `[${state}] [Reporter](ao://sessions/proj/proj-2)\n${body}`;
+	const batch = (...entries: string[]) => `Reports since your previous turn:\n\n${entries.join("\n\n")}`;
+	const said = (turnId: string, minute: number, text: string, origin: "human" | "automation" = "human"): ConversationMessage => ({ ...automation(turnId, minute, text), id: `${turnId}-${minute}`, origin });
+	const carrying = (text: string, ...entries: string[]) => `${text}\n\n<ao-worker-reports>\n${batch(...entries)}\n</ao-worker-reports>`;
+	// Started and ended by the minute; no start is a message that never left the queue.
+	const turn = (id: string, state: ConversationTurn["state"], started?: number, completed?: number): ConversationTurn => ({
+		id, state, requestedAt: at(started ?? 2), ...(started ? { startedAt: at(started), providerTurnId: `provider-${id}` } : {}), ...(completed ? { completedAt: at(completed) } : {}),
+	});
+
+	const chat = (role: "orchestrator" | "worker", { items, turns, batchedDeliveries, hasMoreBefore, ...props }: Chat) => (
+		<QueryClientProvider client={new QueryClient()}>
+			<TooltipProvider>
+				<ChatWorkspace
+					snapshot={{ ...chatFixtureEmpty, latestSequence: items.at(-1)!.sequence, items, turns, batchedDeliveries, hasMoreBefore: hasMoreBefore ?? false }}
+					sessionRole={role}
+					{...props}
+				/>
+			</TooltipProvider>
+		</QueryClientProvider>
+	);
+	/** How often the chat draws a report, with every line that could hold it open. */
+	const timesDrawn = (body: string) => {
+		for (let depth = 0; depth < 4; depth += 1) {
+			for (const id of ["worker-reports", "background-updates", "background-worker", "background-turn"]) {
+				for (const line of screen.queryAllByTestId(id)) {
+					const button = within(line).getAllByRole("button")[0]!;
+					if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+				}
+			}
+		}
+		return screen.queryAllByTestId("worker-update").filter((row) => row.textContent?.includes(body)).length;
+	};
+
+	const BUILD = "Cannot build";
+	const MERGE = "Ready to merge";
+	const stoppedTurns = [turn("t0", "interrupted", 1, 3), turn("t1", "interrupted", undefined, 3)];
+	const shapes = (state: string): Record<string, { chat: Chat; drawn: Record<string, number>; roles?: readonly ("orchestrator" | "worker")[] }> => {
+		const build = entry(state, BUILD);
+		const cut = [said("t0", 1, "Start."), said("t1", 2, batch(build), "automation")];
+		const goOn = said("t2", 4, "Go on.");
+		const again = said("t3", 5, batch(build), "automation");
+		return {
+			"with no new message yet": { chat: { items: cut, turns: stoppedTurns }, drawn: { [BUILD]: 1 } },
+			"waiting in the queue again": {
+				chat: { items: [...cut, goOn, again], turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")] }, drawn: { [BUILD]: 1 },
+			},
+			"delivered as its own message": {
+				chat: { items: [...cut, goOn, again, reply("t2", 6, "Going on."), reply("t3", 8, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)] },
+				drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message": {
+				chat: { items: [...cut, said("t2", 4, carrying("Go on.", build)), reply("t2", 6, "Going on.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6)] }, drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message that still waits": {
+				chat: {
+					items: [...cut, said("t2", 4, "Go on."), said("t3", 5, carrying("And the docs.", build))],
+					turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message that is stopped too": {
+				chat: {
+					items: [...cut, said("t2", 4, "Go on."), said("t3", 5, carrying("And the docs.", build))],
+					turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6)],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"sent along with a typed message": {
+				chat: {
+					items: [...cut, goOn, again, said("t4", 6, "And the docs."), reply("t2", 7, "Going on."), reply("t4", 9, "Docs are fine.")],
+					turns: [...stoppedTurns, turn("t2", "completed", 4, 7), turn("t4", "completed", 8, 9)],
+					batchedDeliveries: [{ turnId: "t3", deliveredWithTurnId: "t4" }],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"with another report": {
+				chat: { items: [...cut, said("t2", 4, batch(build, entry("done", MERGE)), "automation"), reply("t2", 6, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6)] },
+				drawn: { [BUILD]: 1, [MERGE]: 1 },
+			},
+			"without one that stays behind": {
+				chat: {
+					items: [cut[0]!, said("t1", 2, batch(build, entry("done", MERGE)), "automation"), goOn, again, reply("t3", 8, "Noted.")],
+					turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)],
+				},
+				drawn: { [BUILD]: 1, [MERGE]: 1 },
+			},
+			"stopped a second time": {
+				chat: { items: [...cut, goOn, again], turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6)] }, drawn: { [BUILD]: 1 },
+			},
+			"stopped twice and then delivered": {
+				chat: {
+					items: [...cut, goOn, again, said("t4", 7, "Again."), said("t5", 8, batch(build), "automation"), reply("t5", 10, "Noted.")],
+					turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6), turn("t4", "completed", 7, 8), turn("t5", "completed", 9, 10)],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			// The service keeps the turn and no longer sends its messages.
+			"in a turn that was undone": {
+				chat: { items: [...cut, goOn], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), { ...turn("t3", "completed", 7, 8), rolledBack: true }] },
+				drawn: { [BUILD]: 1 },
+			},
+			"in a turn this chat leaves out": {
+				chat: {
+					items: [...cut, goOn, again, reply("t3", 8, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)], wakeTurnIds: new Set(["t3"]),
+				},
+				drawn: { [BUILD]: 1 },
+			},
+		};
+	};
+	const everyShape = (["orchestrator", "worker"] as const).flatMap((role) => ["done", "needs_input", "checkpoint"].flatMap((state) =>
+		Object.entries(shapes(state)).map(([name, shape]) => [role, state, name, shape] as const)));
+
+	it.each(everyShape)("is drawn once: %s chat, %s, %s", (role, _state, _name, shape) => {
+		render(chat(role, shape.chat));
+		for (const [body, times] of Object.entries(shape.drawn)) expect(timesDrawn(body)).toBe(times);
+	});
+
+	it.each((["orchestrator", "worker"] as const).flatMap((role) => [
+		[role, "deleted from the queue", turn("t3", "cancelled", undefined, 6)],
+		[role, "undone", { ...turn("t3", "completed", 7, 8), rolledBack: true }],
+	] as const))("keeps its old line in a %s chat when the new message was %s", (role, _how, ended) => {
+		const { items } = shapes("done")["waiting in the queue again"]!.chat;
+		render(chat(role, { items, turns: [...stoppedTurns, turn("t2", "completed", 4, 6), ended] }));
+		const [old] = screen.getAllByTestId("worker-reports");
+		expect(old!.compareDocumentPosition(screen.getByText("Go on.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(timesDrawn(BUILD)).toBeGreaterThanOrEqual(1);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("keeps its line when the same report had arrived before the stop: %s chat", (role) => {
+		const before = [said("t8", 1, batch(entry("done", BUILD)), "automation"), { ...reply("t8", 1, "Noted."), sequence: 11 }];
+		const cut = [said("t0", 2, "Start."), said("t1", 3, batch(entry("done", BUILD)), "automation")];
+		render(chat(role, { items: [...before, ...cut], turns: [turn("t8", "completed", 1, 1), turn("t0", "interrupted", 2, 4), turn("t1", "interrupted", undefined, 4)] }));
+		expect(timesDrawn(BUILD)).toBe(2);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("is drawn once at every step from the stop to a reload: %s chat", (role) => {
+		const steps = ["with no new message yet", "waiting in the queue again", "delivered as its own message"].map((name) => shapes("done")[name]!.chat);
+		const view = render(chat(role, steps[0]!));
+		for (const step of steps) {
+			view.rerender(chat(role, step));
+			expect(timesDrawn(BUILD)).toBe(1);
+		}
+		view.unmount();
+		render(chat(role, steps.at(-1)!));
+		expect(timesDrawn(BUILD)).toBe(1);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("stays drawn when the page with its old line is loaded: %s chat", (role) => {
+		for (const name of ["delivered as its own message", "with another report"]) {
+			const { items, turns } = shapes("needs_input")[name]!.chat;
+			const view = render(chat(role, { items: items.slice(2), turns: turns.slice(2), hasMoreBefore: true }));
+			expect(timesDrawn(BUILD)).toBe(1);
+			view.rerender(chat(role, { items, turns }));
+			expect(timesDrawn(BUILD)).toBe(1);
+			view.unmount();
+		}
+	});
+
+	it("no longer cuts the turn it arrived in once it is drawn further down", () => {
+		const worked = [said("t0", 1, "Start."), { ...command("t0", 1, "ls"), id: "first" }, said("t1", 2, batch(entry("done", BUILD)), "automation"), { ...command("t0", 2, "git log"), id: "second", sequence: 22 }];
+		const view = render(chat("orchestrator", { items: worked, turns: stoppedTurns }));
+		expect(screen.getAllByRole("button", { name: /^Worked for/ })).toHaveLength(2);
+
+		const delivered = [said("t2", 4, "Go on."), said("t3", 5, batch(entry("done", BUILD)), "automation")];
+		view.rerender(chat("orchestrator", { items: [...worked, ...delivered], turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")] }));
+		expect(screen.getAllByRole("button", { name: /^Worked for/ })).toHaveLength(1);
+	});
+
+	it("leaves a report that came with a typed message and had no line of its own as it was", () => {
+		const items = [said("t2", 4, carrying("Go on.", entry("done", BUILD))), reply("t2", 6, "Going on.")];
+		render(chat("orchestrator", { items, turns: [turn("t2", "completed", 4, 6)] }));
+		expect(timesDrawn(BUILD)).toBe(0);
+	});
+
+	it.each([["done", 0], ["needs_input", 1]] as const)("shows an Orchestrator V2 chat only what needs the user: %s", (state, times) => {
+		for (const name of ["inside a typed message", "with no new message yet"]) {
+			const view = render(chat("orchestrator", { ...shapes(state)[name]!.chat, orchestratorV2: true, wakeTurnIds: new Set() }));
+			expect(timesDrawn(BUILD)).toBe(times);
+			view.unmount();
+		}
+	});
+});
