@@ -735,6 +735,34 @@ describe("SessionQuickDetailsPanel", () => {
 		expect(screen.getAllByTestId("quick-details-bot-routine")).toHaveLength(5);
 	});
 
+	it("counts the orchestrator's reminders and watches in one row with the next reminder, and opens their section", () => {
+		const onOpenFollowUps = vi.fn();
+		const at = (hour: number) => new Date(new Date().setHours(hour, 0, 0, 0)).toISOString();
+		const followUp = { target: "worker" as const, instruction: "x", status: "open" as const, createdAt: at(1) };
+		renderWithProviders(
+			<SessionQuickDetailsPanel
+				needsYou={[]}
+				botFollowUps={[
+					{ ...followUp, id: "late", kind: "timer", dueAt: at(23) },
+					{ ...followUp, id: "next", kind: "timer", dueAt: at(22), own: true },
+					{ ...followUp, id: "watch", kind: "event_watch", dueAt: at(21) },
+					{ ...followUp, id: "gone", kind: "timer", status: "fired", dueAt: at(20) },
+				]}
+				heading={{ icon: <span />, label: "Juno" }}
+				onOpenFollowUps={onOpenFollowUps}
+				onOpenInspectorView={vi.fn()}
+				orchestrator
+				session={makeSession({ kind: "orchestrator", prs: [], artifactFiles: [] })}
+				subagentsAvailable={false}
+			/>,
+		);
+
+		const row = screen.getByTestId("quick-details-link-follow-ups");
+		expect(row).toHaveTextContent(/Reminders & watches.*3.*Next reminder: Today 10:00.PM/);
+		fireEvent.click(row);
+		expect(onOpenFollowUps).toHaveBeenCalledOnce();
+	});
+
 	it("jumps to the target inspector tab or opens clicked artifact preview without dismissing quick details state", () => {
 		const session = makeSession();
 		const onOpenInspectorView = vi.fn();

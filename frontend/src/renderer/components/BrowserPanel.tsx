@@ -911,13 +911,14 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 		});
 		const offCancel = window.ao?.browser.onAnnotationCancel((payload) => {
 			if (payload.viewId !== viewId) return;
-			cancelPicking();
+			if (payload.reason === "failed") failPicking(appI18n.t("browser.unableStartAnnotation"));
+			else cancelPicking();
 		});
 		return () => {
 			offSubmit?.();
 			offCancel?.();
 		};
-	}, [cancelPicking, enqueue, viewId]);
+	}, [cancelPicking, enqueue, failPicking, viewId]);
 
 	const navigateFromAddressBar = (url: string) => {
 		historyRequestGenerationRef.current += 1;
@@ -1070,7 +1071,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 	);
 
 	const annotationStatusLabel =
-		status === "picking"
+		status === "picking" || (status === "idle" && annotationMode)
 			? t("browser.pickElement")
 			: status === "queued"
 				? queuedCount > 1
@@ -1536,7 +1537,7 @@ export const BrowserPanelView = memo(function BrowserPanelView({
 								: t("browser.annotate"))
 					}
 				>
-					<span className="inline-flex">
+					<span className="inline-flex" onFocus={(event) => { if (!event.target.matches(":focus-visible")) event.preventDefault(); }}>
 							<Button
 								aria-label={
 									canRetryAnnotation

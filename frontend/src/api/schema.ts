@@ -3579,14 +3579,32 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own (V2) */
+        /** List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own unless asked for (V2) */
         get: operations["listProjectFollowUps"];
+        put?: never;
+        /** Set a reminder, or a pull request or worker watch, for the user (V2) */
+        post: operations["createProjectFollowUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/follow-ups/{followUpId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Change the text, time or awaited event of one of a project's open follow-ups for the user (V2) */
+        patch: operations["editProjectFollowUp"];
         trace?: never;
     };
     "/api/v1/projects/{id}/follow-ups/{followUpId}/cancel": {
@@ -5934,6 +5952,23 @@ export interface paths {
         put?: never;
         /** Rewrite the durable queue order for undispatched turns */
         post: operations["reorderQueuedSessionConversationTurns"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/sessions/{sessionId}/conversation/quick-replies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Offer one-click replies under the message of the turn an orchestrator is running, without waiting for the user */
+        post: operations["suggestSessionConversationReplies"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8554,6 +8589,23 @@ export interface paths {
         patch: operations["updateLocalOnly"];
         trace?: never;
     };
+    "/api/v1/settings/more-artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Switch the More Artifacts preview, which edits slides in the artifact viewer */
+        patch: operations["updateMoreArtifacts"];
+        trace?: never;
+    };
     "/api/v1/settings/notifications-revamp": {
         parameters: {
             query?: never;
@@ -9782,6 +9834,7 @@ export interface components {
             allowCustom: boolean;
             binaryVersion?: string;
             configuredProviders?: string[];
+            customEndpoint?: boolean;
             /** @enum {string} */
             customModelEntry: "none" | "direct" | "configured";
             /** Format: date-time */
@@ -12424,6 +12477,16 @@ export interface components {
             prompt: string;
             turnId: string;
         };
+        ConversationQuickRepliesResponse: {
+            replies: components["schemas"]["ConversationQuickReply"][];
+            /** Format: int64 */
+            sequence: number;
+        };
+        ConversationQuickReply: {
+            label: string;
+            recommended?: boolean;
+            text: string;
+        };
         ConversationRateLimitsPayload: {
             planLabel?: string;
             /** Format: int64 */
@@ -12534,6 +12597,7 @@ export interface components {
             neverSent?: boolean;
             plan?: components["schemas"]["ConversationPlanResponse"];
             providerTurnId?: string;
+            quickReplies?: components["schemas"]["ConversationQuickRepliesResponse"];
             reasoningEffort?: string;
             requestedAt: string;
             resetContext?: boolean;
@@ -12724,6 +12788,24 @@ export interface components {
             /** @description The session already watched this pull request; its text and expiry were replaced. */
             replaced?: boolean;
             watch?: components["schemas"]["PRWatchResponse"];
+        };
+        CreateProjectFollowUpRequest: {
+            /**
+             * Format: date-time
+             * @description Reminder only: when it is due, at most 30 days from now.
+             */
+            dueAt?: null | string;
+            /**
+             * @description What the watch waits for: done, blocked or silent of a worker, any other of a pull request.
+             * @enum {string}
+             */
+            event?: "done" | "blocked" | "silent" | "addressed" | "review_requested" | "new_commits" | "ci_finished" | "closed" | "needs_user";
+            /** @description What to remind the user of, or what to do when the watch fires. */
+            instruction: string;
+            /** @description The GitHub pull request to watch, as owner/repo#12 or its link. */
+            pr?: string;
+            /** @description The worker session to watch. */
+            workerId?: string;
         };
         CreateReportRequest: {
             /** @description Id of an open follow-up about this worker; the report closes it, or confirms a watch's condition. */
@@ -13447,6 +13529,25 @@ export interface components {
         DomainDigestConfig: {
             enabled?: boolean;
         };
+        DomainObjectiveReview: {
+            /** Format: date-time */
+            at: string;
+            from?: string;
+            /** Format: date-time */
+            sentAt?: string;
+            sentFrom?: string;
+            told?: boolean;
+        };
+        DomainObjectiveSetup: {
+            objective: string;
+            prWatch?: boolean;
+            routines?: components["schemas"]["OrchestratorRoutine"][];
+            routinesEnded?: boolean;
+            rules?: string;
+            template?: string;
+            /** Format: date-time */
+            watchesEndedAt?: string;
+        };
         DomainRetentionConfig: {
             reportsDays?: number;
         };
@@ -13533,6 +13634,19 @@ export interface components {
             /** @enum {string} */
             state?: "queued" | "running" | "completed" | "recovered" | "interrupted" | "failed";
             turnId?: string;
+        };
+        EditProjectFollowUpRequest: {
+            /**
+             * Format: date-time
+             * @description Reminder only: its new time, at most 30 days from now.
+             */
+            dueAt?: null | string;
+            /**
+             * @description Watch only: what it waits for. Only what happens after the change counts.
+             * @enum {null|string}
+             */
+            event?: "done" | "blocked" | "silent" | "addressed" | "review_requested" | "new_commits" | "ci_finished" | "closed" | "needs_user" | null;
+            instruction?: null | string;
         };
         EditQueuedConversationMessageRequest: {
             attachments?: components["schemas"]["ConversationImageContentRequest"][];
@@ -14580,10 +14694,13 @@ export interface components {
             firstFocus?: string;
             name?: string;
             objective?: string;
+            objectiveReview?: components["schemas"]["DomainObjectiveReview"];
             objectiveRules?: string;
+            objectiveRulesFor?: string;
             objectiveTemplate?: string;
             prWatch?: boolean;
             prWatchLimit?: number;
+            previousSetup?: components["schemas"]["DomainObjectiveSetup"];
             setUp?: boolean;
             stoppedWork?: components["schemas"]["DomainStoppedOrchestratorWork"];
             v2Marked?: boolean;
@@ -14595,9 +14712,14 @@ export interface components {
             nameSet: boolean;
             objective?: string;
             objectiveRules?: string;
+            objectiveRulesStale?: boolean;
             objectiveTemplate?: string;
             orchestratorId?: string;
             prWatch?: boolean;
+            /**
+             * @deprecated
+             * @description Deprecated and never set. Any number of PRs can be watched.
+             */
             prWatchLimit?: number;
             setUp: boolean;
         };
@@ -16595,6 +16717,10 @@ export interface components {
             objectiveRules?: null | string;
             objectiveTemplate?: null | string;
             prWatch?: null | boolean;
+            /**
+             * @deprecated
+             * @description Deprecated and ignored. Any number of PRs can be watched.
+             */
             prWatchLimit?: null | number;
             setUp?: null | boolean;
         };
@@ -16746,6 +16872,8 @@ export interface components {
             localOnly: boolean;
             /** @description AO_LOCAL_ONLY turned Local only on, so the saved choice cannot turn it off. */
             localOnlyForced: boolean;
+            /** @description Preview: slides are edited in the artifact viewer, and new sessions are told how to write them (Settings, General, in Developer mode). */
+            moreArtifacts: boolean;
             /** @description Developer mode: the app's Notifications revamp preview is on. The app keeps it in step with its own switch. While it is off the daemon records no notification when a session finishes replying to the user. */
             notificationsRevamp: boolean;
             /**
@@ -17295,6 +17423,9 @@ export interface components {
             /** @description Review verdict: approved or changes_requested. */
             verdict: string;
         };
+        SuggestConversationRepliesRequest: {
+            replies: components["schemas"]["ConversationQuickReply"][];
+        };
         SuggestObjectiveRequest: {
             objective: string;
             prWatch?: boolean;
@@ -17742,6 +17873,9 @@ export interface components {
             path: string;
             /** @description Opaque memory root identifier from workspace/resolve. */
             rootId?: string;
+        };
+        UpdateMoreArtifactsRequest: {
+            enabled: null | boolean;
         };
         UpdateNotificationsRevampRequest: {
             enabled: null | boolean;
@@ -30961,6 +31095,13 @@ export interface operations {
                     "application/json": components["schemas"]["ListSessionsResponse"];
                 };
             };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Internal Server Error */
             500: {
                 headers: {
@@ -31236,6 +31377,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ListProjectsAPIResponse"];
                 };
+            };
+            /** @description Not Modified */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Internal Server Error */
             500: {
@@ -31581,7 +31729,10 @@ export interface operations {
     };
     listProjectFollowUps: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include the open follow-ups the orchestrator set for itself. Each says so in requestedBy. */
+                own?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Project identifier (registry key). */
@@ -31611,6 +31762,152 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    createProjectFollowUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectFollowUpRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FollowUpResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    editProjectFollowUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+                /** @description Follow-up identifier. */
+                followUpId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditProjectFollowUpRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FollowUpResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -40979,6 +41276,76 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["ReorderQueuedConversationTurnsRequest"];
+            };
+        };
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    suggestSessionConversationReplies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Session identifier, e.g. project-1. */
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestConversationRepliesRequest"];
             };
         };
         responses: {
@@ -51831,6 +52198,57 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    updateMoreArtifacts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMoreArtifactsRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsResponse"];
+                };
             };
             /** @description Bad Request */
             400: {

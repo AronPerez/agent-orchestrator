@@ -3,6 +3,7 @@
 package acp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -122,6 +123,58 @@ func TestReviewAnswerNamesTheSettingRefusedInItsChat(t *testing.T) {
 				t.Errorf("a review on another model got %+v, want it started", answer)
 			}
 		})
+	}
+}
+
+// A signed-out agent says so in two ways: its own check before a start, and an answer
+// to a model change in the chat it has. The person hears about the sign-in both times,
+// and the next review runs once that is done.
+func TestReviewAnswerAsksForTheSignIn(t *testing.T) {
+	t.Run("before its start", func(t *testing.T) {
+		p := newModelPasses(t)
+		var signedIn atomic.Bool
+		launch := p.config.Launch
+		p.config.Launch = func(ctx context.Context, cfg LaunchConfig) (Launch, error) {
+			if !signedIn.Load() {
+				return Launch{}, ports.ErrAgentAuthRequired
+			}
+			return launch(ctx, cfg)
+		}
+		p.stop()
+		p.start()
+		p.model = "model-a"
+		wantAnswer(t, "signedOut", p.request("sha1"))
+		signedIn.Store(true)
+		if answer := p.request("sha2"); answer.Status != http.StatusCreated {
+			t.Errorf("a review after the sign-in got %+v, want it started", answer)
+		}
+	})
+	t.Run("when its model changes", func(t *testing.T) {
+		p := newModelPasses(t)
+		p.model = "model-a"
+		p.review("sha1", 1)
+		p.model = signInModel
+		wantAnswer(t, "signedOut", p.request("sha2"))
+		p.model = "model-b"
+		if answer := p.request("sha3"); answer.Status != http.StatusCreated {
+			t.Errorf("a review on another model got %+v, want it started", answer)
+		}
+	})
+}
+
+// The sign-in is a label for the service: what the agent said stays as it was.
+func TestSignInOnASettingKeepsTheAgentsText(t *testing.T) {
+	driver, agent := rejectsModelOption(t)
+	agent.configErr = acpsdk.NewAuthRequired(nil)
+	_, err := driver.Start(t.Context(), ports.ChatStartConfig{SessionID: "worker-1", WorkspacePath: t.TempDir(), Model: "gpt-5.6-terra"})
+	if !errors.Is(err, ports.ErrChatAuthRequired) {
+		t.Fatalf("the start failed with %v, want it to ask for a sign-in", err)
+	}
+	if !strings.HasPrefix(err.Error(), `configure ACP session: set ACP session option "model": `) {
+		t.Errorf("the start failed with %v, want the agent's own text", err)
+	}
+	if _, _, refused := ports.RefusedChatSetting(err); refused {
+		t.Errorf("the start failed with %v, want no refused setting", err)
 	}
 }
 
