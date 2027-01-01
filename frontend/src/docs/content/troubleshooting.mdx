@@ -50,8 +50,6 @@ ao doctor --json
 
 		On Windows, copies are removed and reused only when the data directory is on a local NTFS drive. On a network drive, a FAT or exFAT drive, or a ReFS drive (which includes Dev Drive), Orchestrator keeps every copy, so delete the ones you no longer need by hand. The daemon log names each copy it kept and says why.
 
-		If Orchestrator runs as root on Linux and is killed during an update, it cannot go back to the older version by itself. It keeps both the database and the copy, so you can go back by hand with the steps below.
-
 		To go back while the copy for your update is available, quit Orchestrator and run `ao stop`. In the same data directory, move `ao.db` and any `ao.db-wal` and `ao.db-shm` files to another folder. Copy the backup for that update to `ao.db`, then install the older version. Keep the files you moved because they hold sessions and messages created after the update. An artifact version whose content was removed after the update is still listed but does not open.
 	</Accordion>
 	<Accordion title="Artifacts are missing after an archive was interrupted">
