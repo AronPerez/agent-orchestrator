@@ -48,7 +48,7 @@ export function DecisionSyncFooter({ now }: { now: number }) {
 				<Fragment key={`${part.kind}-${index}`}>
 					{index > 0 ? " · " : null}
 					{/* Only real trouble gets color; freshness stays muted. */}
-					<span className={part.kind === "problem" ? "text-status-in-review" : undefined}>{text(part)}</span>
+					<span className={part.kind === "problem" ? "text-status-in-review-text" : undefined}>{text(part)}</span>
 					{part.kind === "local-only" ? (
 						<>
 							{" · "}

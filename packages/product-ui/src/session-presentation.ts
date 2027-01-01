@@ -310,7 +310,7 @@ const attentionZoneBases: Record<AttentionZone, AttentionZoneBase> = {
 		glow: "color-mix(in srgb, var(--color-status-in-review) 5%, transparent)",
 		dot: "var(--color-status-in-review)",
 		dotGlow: false,
-		titleClassName: "text-status-in-review",
+		titleClassName: "text-status-in-review-text",
 		dotClassName: "bg-status-in-review",
 	},
 	merge: {
@@ -416,7 +416,7 @@ const kanbanColumnBases: Record<KanbanColumn, KanbanColumnBase> = {
 		glow: "color-mix(in srgb, var(--color-status-in-review) 5%, transparent)",
 		dot: "var(--color-status-in-review)",
 		dotGlow: false,
-		titleClassName: "text-status-in-review",
+		titleClassName: "text-status-in-review-text",
 		dotClassName: "bg-status-in-review",
 	},
 	ready: {
@@ -521,7 +521,7 @@ const sessionTimelinePillBases: Record<
 	},
 	commented: {
 		labelKey: "timeline.commented",
-		tone: "var(--color-status-in-review)",
+		tone: "var(--color-status-in-review-text)",
 		breathe: false,
 	},
 };
