@@ -44,6 +44,9 @@ export function createFeedService() {
 		/** Set to answer the next reads with that failure. */
 		failure: undefined as undefined | { status: number; code: string },
 		reads: [] as (string | undefined)[],
+		/** The pages, by their cursor, that get no answer until theirs in `waiting` is called. */
+		silent: undefined as undefined | ((cursor?: string) => boolean),
+		waiting: [] as { cursor?: string; signal?: AbortSignal; answer: () => void }[],
 		write(...entries: SwarmFeedEntry[]) {
 			service.entries = [...entries, ...service.entries.filter((held) => !entries.some((entry) => entry.id === held.id))].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 		},
@@ -53,9 +56,18 @@ export function createFeedService() {
 			service.gaps = { deletedSessions: [], reportsMayBeMissing: false };
 			service.failure = undefined;
 			service.reads = [];
+			service.silent = undefined;
+			service.waiting = [];
 		},
-		get({ cursor }: { cursor?: string }) {
+		get({ cursor }: { cursor?: string }, signal?: AbortSignal) {
 			service.reads.push(cursor);
+			if (!service.silent?.(cursor)) return service.page(cursor);
+			return new Promise<ReturnType<typeof service.page>>((resolve, reject) => {
+				service.waiting.push({ cursor, signal, answer: () => resolve(service.page(cursor)) });
+				signal?.addEventListener("abort", () => reject(signal.reason));
+			});
+		},
+		page(cursor?: string): { error?: { code: string }; data?: { entries: SwarmFeedEntry[]; nextCursor?: string; gaps: typeof service.gaps }; response: { status: number } } {
 			if (service.failure) return { error: { code: service.failure.code }, response: { status: service.failure.status } };
 			const start = cursor ? service.entries.findIndex((entry) => entry.id === cursor) + 1 : 0;
 			const entries = service.entries.slice(start, start + service.pageSize);
