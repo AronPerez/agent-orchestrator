@@ -41,7 +41,6 @@ export type SwarmTab = "workers" | "updates" | "fleet";
 /** How a person left one swarm's views. Held for this window, not stored. */
 export type SwarmViewState = {
 	tab: SwarmTab;
-	wideTab: Exclude<SwarmTab, "workers">;
 	/** The worker Updates shows, or every one. */
 	filter?: string;
 	/** The entry Fleet stands on; absent follows the newest. */
@@ -52,7 +51,7 @@ export type SwarmViewState = {
 	picked?: string;
 };
 
-const START: SwarmViewState = { tab: "workers", wideTab: "updates" };
+const START: SwarmViewState = { tab: "workers" };
 
 const useStore = create<{ views: Record<string, SwarmViewState> }>(() => ({ views: {} }));
 
