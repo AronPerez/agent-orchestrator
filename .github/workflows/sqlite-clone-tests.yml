@@ -41,7 +41,7 @@ jobs:
           make_disk() {
             local fs=$1 disk=$RUNNER_TEMP/$1
             shift
-            truncate -s 4G "$disk.img"
+            truncate -s 16G "$disk.img" # sparse
             "mkfs.$fs" "$@" "$disk.img"
             mkdir "$disk"
             sudo mount -o loop "$disk.img" "$disk"
@@ -55,9 +55,30 @@ jobs:
           make_disk xfs -q -m reflink=1
           findmnt -t btrfs,xfs -o TARGET,FSTYPE,SIZE,OPTIONS
 
+      # The build stamp lets the host update tests recognise their own build; without
+      # it they skip.
+      - name: Build the tests
+        run: go test -c -o "$RUNNER_TEMP/sqlite.test" -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=clone-ci" .
+
+      - name: Test the clone on both disks
+        run: |
+          status=0
+          for fs in btrfs xfs; do
+            log=$RUNNER_TEMP/$fs.log
+            TMPDIR=$RUNNER_TEMP/$fs AO_TEST_DEMAND_CLONE=1 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m \
+              -test.run '^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)' 2>&1 | tee "$log" || status=1
+            passed=$(grep -c '^--- PASS' "$log" || true)
+            failed=$(grep -c '^--- FAIL' "$log" || true)
+            skipped=$(grep -c '^ *--- SKIP' "$log" || true)
+            echo "RESULT $fs: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
+            if ((passed + failed == 0 || skipped > 0)); then status=1; fi
+          done
+          exit "$status"
+
       # Measured once for the pull request; goes before it is merged. cp makes the same
       # one call to the kernel as the service.
       - name: Time a clone of 1 GiB in many pieces
+        if: ${{ !cancelled() }}
         run: |
           for fs in btrfs xfs; do
             file=$RUNNER_TEMP/$fs/big
@@ -83,23 +104,3 @@ jobs:
             time cp --reflink=always "$file" "$file.clone"
             rm "$file" "$file.shared" "$file.clone"
           done
-
-      # The build stamp lets the host update tests recognise their own build; without
-      # it they skip.
-      - name: Build the tests
-        run: go test -c -o "$RUNNER_TEMP/sqlite.test" -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=clone-ci" .
-
-      - name: Test the clone on both disks
-        run: |
-          status=0
-          for fs in btrfs xfs; do
-            log=$RUNNER_TEMP/$fs.log
-            TMPDIR=$RUNNER_TEMP/$fs AO_TEST_DEMAND_CLONE=1 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m \
-              -test.run '^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)' 2>&1 | tee "$log" || status=1
-            passed=$(grep -c '^--- PASS' "$log" || true)
-            failed=$(grep -c '^--- FAIL' "$log" || true)
-            skipped=$(grep -c '^ *--- SKIP' "$log" || true)
-            echo "RESULT $fs: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
-            if ((passed + failed == 0 || skipped > 0)); then status=1; fi
-          done
-          exit "$status"
