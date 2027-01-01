@@ -393,7 +393,7 @@ describe("session presentation", () => {
 	it("uses a muted accent treatment for In Review instead of idle gray", () => {
 		expect(getAttentionZoneView("review_pending")).toMatchObject({
 			dot: "var(--color-status-in-review)",
-			titleClassName: "text-status-in-review",
+			titleClassName: "text-status-in-review-text",
 			dotClassName: "bg-status-in-review",
 		});
 	});

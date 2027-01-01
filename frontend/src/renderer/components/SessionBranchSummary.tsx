@@ -367,7 +367,7 @@ function GitStatusRow({
 				<span className="flex min-w-0 flex-1 items-baseline gap-1.5 text-sm">
 					<span className="truncate">{label}</span>
 					{note ? (
-						<span className={noteTone === "warn" ? "shrink-0 text-xs text-status-in-review" : "shrink-0 text-xs text-passive"}>{note}</span>
+						<span className={noteTone === "warn" ? "shrink-0 text-xs text-status-in-review-text" : "shrink-0 text-xs text-passive"}>{note}</span>
 					) : null}
 				</span>
 				<ChangeCounts additions={additions} deletions={deletions} className="gap-1.5 text-xs" />

@@ -260,3 +260,109 @@ func TestStartupStatusRemovesOnlyAnExitedProcessesFile(t *testing.T) {
 	s.clearLeftover(lock)
 	requireNoStartupStatus(t, path, "once the next daemon held the killed one's data dir")
 }
+
+func TestStartupStatusLockWaitStaysFreshUntilItEnds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, path := testStartupStatus(t)
+		s.now = time.Now
+		s.reportLockWait()
+		for waited := range 400 {
+			synctest.Wait() // a heartbeat due at this very second writes first
+			got := readStartupStatus(t, path)
+			updatedAt, err := time.Parse(time.RFC3339, got["updatedAt"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, percent := got["percent"]; got["phase"] != "lock_wait" || percent || time.Since(updatedAt) > 15*time.Second {
+				t.Fatalf("status after %ds of waiting = %v", waited, got)
+			}
+			time.Sleep(time.Second)
+		}
+		s.clear()
+		time.Sleep(time.Minute)
+		requireNoStartupStatus(t, path, "a minute after the wait ended")
+	})
+}
+
+// On the fake clock the waiter's heartbeat and the holder's first report wake at
+// the same instant, so every round is a real race between the two.
+func TestStartupStatusLockWaitNeverReplacesABackup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		waiter, path := testStartupStatus(t)
+		holder := newStartupStatus(filepath.Join(filepath.Dir(path), "running.json"), nil)
+		holder.pid = waiter.pid + 1
+		t.Cleanup(holder.clear)
+		requireBackup := func(when string) {
+			t.Helper()
+			if got := readStartupStatus(t, path); got["phase"] != "database_backup" || got["percent"] != float64(40) || got["pid"] != float64(holder.pid) {
+				t.Fatalf("status %s = %v, want the holder's backup at 40 percent", when, got)
+			}
+		}
+		for range 2000 {
+			waiter.reportLockWait()
+			time.Sleep(startupHeartbeat)
+			holder.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 40, Total: 100})
+			synctest.Wait()
+			requireBackup("when the backup starts during the wait")
+			if err := waiter.createLockWait([]byte("{}")); err != nil {
+				t.Fatal(err)
+			}
+			requireBackup("when it appears while the waiter creates its file")
+			time.Sleep(3 * startupHeartbeat)
+			requireBackup("after three more heartbeats of both")
+
+			holder.clear()
+			time.Sleep(startupHeartbeat)
+			synctest.Wait()
+			if got := readStartupStatus(t, path); got["phase"] != "lock_wait" || got["pid"] != float64(waiter.pid) {
+				t.Fatalf("status one heartbeat after the backup = %v, want the waiter's", got)
+			}
+
+			holder.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 40, Total: 100})
+			waiter.clear()
+			requireBackup("after the waiter gave up")
+			holder.clear()
+			requireNoStartupStatus(t, path, "after both ended")
+		}
+	})
+}
+
+// The app reads the file while the waiter writes it. Linux does not promise that a
+// read sees one whole write, so the time may be a mix of two and is not checked.
+func TestStartupStatusLockWaitStaysReadableWhileWritten(t *testing.T) {
+	s, path := testStartupStatus(t)
+	times := [2]time.Time{time.Date(2026, 12, 31, 12, 59, 59, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}
+	writes := 0
+	s.now = func() time.Time { writes++; return times[writes%2] }
+	s.reportLockWait()
+
+	stop, done := make(chan struct{}), make(chan int)
+	go func() {
+		reads := 0
+		defer func() { done <- reads }()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			data, err := os.ReadFile(path)
+			var got startupStatusFile
+			if err == nil {
+				err = json.Unmarshal(data, &got)
+			}
+			if err != nil || got.Phase != "lock_wait" || got.PID != s.pid {
+				t.Errorf("read %q (%v), want a complete status", data, err)
+				return
+			}
+			reads++
+		}
+	}()
+	for range 20000 {
+		s.beat()
+	}
+	close(stop)
+	if reads := <-done; reads == 0 {
+		t.Fatal("the reader never read")
+	}
+}

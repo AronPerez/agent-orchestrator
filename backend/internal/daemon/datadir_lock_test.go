@@ -106,3 +106,18 @@ func TestLockDataDirWaitsForInstallerCleanup(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = lock.Release() })
 }
+
+func TestLockDataDirReportsOnlyAWait(t *testing.T) {
+	dir := t.TempDir()
+	reports := 0
+	lock, err := lockDataDirReporting(t.Context(), dir, 0, slog.New(slog.DiscardHandler), func() { reports++ })
+	if err != nil || reports != 0 {
+		t.Fatalf("free data dir: err = %v, reports = %d, want none", err, reports)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
+
+	_, err = lockDataDirReporting(t.Context(), dir, 200*time.Millisecond, slog.New(slog.DiscardHandler), func() { reports++ })
+	if !errors.Is(err, datadirlock.ErrLocked) || reports != 1 {
+		t.Fatalf("held data dir: err = %v, reports = %d, want ErrLocked and 1", err, reports)
+	}
+}

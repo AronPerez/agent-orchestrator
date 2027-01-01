@@ -112,6 +112,7 @@ export function deriveThemeTokens(p: ThemePalette, mode: Mode, bubble: UserBubbl
 		"--color-status-needs-you": p.orange,
 		"--color-status-validating": validating,
 		"--color-status-in-review": inReview,
+		"--color-status-in-review-text": inReview,
 		"--color-status-ready": p.green,
 		"--color-status-merged": merged,
 		"--color-project-accent-violet": p.purple,

@@ -528,8 +528,8 @@ describe("SwarmPanel", () => {
 		const row = screen.getByRole("button", { name: /Keyboard review/ });
 		expect(row).toHaveTextContent("Needs you");
 		// The words are amber: a question to the person never takes the red.
-		expect(screen.getByRole("status")).toHaveClass("text-status-in-review");
-		expect(within(row).getByText("Needs you")).toHaveClass("text-status-in-review");
+		expect(screen.getByRole("status")).toHaveClass("text-status-in-review-text");
+		expect(within(row).getByText("Needs you")).toHaveClass("text-status-in-review-text");
 	});
 
 	it("shows the orchestrator's permission prompt of this goal, to be answered in its chat", async () => {

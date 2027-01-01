@@ -104,7 +104,7 @@ export function SwarmEntry({ swarm, hostId, sessionId }: ChatProps) {
 			onClick={() => viewChatSwarm(swarm, sessionId, hostId, answered && !needsYou)}
 		>
 			{needsYou ? (
-				<span className="flex items-center gap-1.5 text-status-in-review">
+				<span className="flex items-center gap-1.5 text-status-in-review-text">
 					<SessionMarkerIcon aria-hidden="true" marker="input" />
 					{t("swarm.needsYou")}
 				</span>

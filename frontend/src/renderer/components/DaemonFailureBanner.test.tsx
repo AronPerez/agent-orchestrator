@@ -1,8 +1,10 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aoBridge } from "../lib/bridge";
 import { captureRendererEvent } from "../lib/telemetry";
 import { appI18n } from "../i18n";
+import { daemonFailureMessage } from "../lib/daemon-failure";
+import { slowDaemonStartupStatus, withStartupProgress } from "../../shared/daemon-startup-status";
 import { DaemonFailureBanner } from "./DaemonFailureBanner";
 
 vi.mock("../lib/telemetry", () => ({ captureRendererEvent: vi.fn() }));
@@ -123,6 +125,25 @@ describe("DaemonFailureBanner", () => {
 		expect(screen.getByRole("status")).toHaveTextContent("Session recovery can take a while.");
 	});
 
+	it.each([
+		["en", {}, "AO daemon is still starting. Session recovery can take a while."],
+		["en", { startupPhase: "database_backup", startupPercent: 0 }, "AO is backing up its database before updating: 0% done."],
+		["en", { startupPhase: "lock_wait" }, "AO is waiting for another AO process to finish. This can take a few minutes."],
+		["de", {}, "Der AO-Daemon startet noch. Das Wiederherstellen der Sitzungen kann eine Weile dauern."],
+		["de", { startupPhase: "database_backup", startupPercent: 40 }, "AO sichert vor dem Update seine Datenbank: 40 % fertig."],
+		["de", { startupPhase: "database_backup" }, "AO sichert vor dem Update seine Datenbank. Bei einer großen Datenbank kann das einige Minuten dauern."],
+		["de", { startupPhase: "lock_wait" }, "AO wartet, bis ein anderer AO-Prozess beendet ist. Das kann einige Minuten dauern."],
+	] as const)("says in %s what a slow start %o waits on", async (locale, progress, text) => {
+		await appI18n.changeLanguage(locale);
+		render(
+			<DaemonFailureBanner
+				status={{ state: "starting", message: "AO daemon is still starting. Session recovery can take a while.", ...progress }}
+			/>,
+		);
+
+		expect(within(screen.getByRole("status")).getByText(text)).toBeInTheDocument();
+	});
+
 	it("updates an already-mounted failure when the language changes", async () => {
 		render(<DaemonFailureBanner status={{ state: "error", code: "not_ready" }} />);
 		expect(screen.getByRole("button", { name: "Restart daemon" })).toBeInTheDocument();
@@ -176,6 +197,22 @@ describe("DaemonFailureBanner", () => {
 		expect(button).toHaveFocus();
 		fireEvent.click(button);
 		expect(restart).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("daemonFailureMessage", () => {
+	const slow = slowDaemonStartupStatus({ output: "", executablePath: "/ao", workingDirectory: "/", handshakePath: null });
+
+	it("says how far the backup is", () => {
+		expect(daemonFailureMessage(withStartupProgress(slow, { phase: "database_backup", percent: 40 }))).toBe(
+			"AO is backing up its database before updating: 40% done.",
+		);
+	});
+
+	it("says it can take a few minutes when the total is unknown", () => {
+		expect(daemonFailureMessage(withStartupProgress(slow, { phase: "database_backup", percent: null }))).toBe(
+			"AO is backing up its database before updating. A large database can take a few minutes.",
+		);
 	});
 });
 

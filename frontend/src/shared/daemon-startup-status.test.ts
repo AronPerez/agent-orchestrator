@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+	isSlowDaemonStartupStatus,
 	parseStartupProgress,
 	refreshSlowDaemonStartupDetails,
 	slowDaemonStartupStatus,
 	STARTUP_PROGRESS_FRESH_MS,
-	startupProgressMessage,
 	withStartupProgress,
 } from "./daemon-startup-status";
 
@@ -46,6 +46,12 @@ describe("parseStartupProgress", () => {
 
 	it("reads a fresh backup file", () => {
 		expect(parseStartupProgress(file(), now)).toEqual({ phase: "database_backup", percent: 40 });
+	});
+
+	it("reads a fresh lock wait file", () => {
+		const waiting = file({ phase: "lock_wait", percent: undefined });
+		expect(parseStartupProgress(waiting, now)).toEqual({ phase: "lock_wait", percent: null });
+		expect(parseStartupProgress(waiting, now + 15_001)).toBeNull();
 	});
 
 	it("reports no percent when it is absent or out of range", () => {
@@ -93,6 +99,15 @@ describe("withStartupProgress", () => {
 		});
 	});
 
+	it("stays a slow start through every phase", () => {
+		const waiting = withStartupProgress(slow, { phase: "lock_wait", percent: null });
+		expect(waiting).toStrictEqual({ ...slow, startupPhase: "lock_wait" });
+		const backingUp = withStartupProgress(waiting, progress);
+		for (const status of [slow, waiting, backingUp, withStartupProgress(backingUp, null)]) {
+			expect(isSlowDaemonStartupStatus(status)).toBe(true);
+		}
+	});
+
 	it("keeps every status value a primitive", () => {
 		// sameDaemonStatus compares statuses shallowly.
 		for (const value of Object.values(withStartupProgress(slow, progress))) expect(typeof value).not.toBe("object");
@@ -104,19 +119,5 @@ describe("withStartupProgress", () => {
 		expect(withStartupProgress(slow, null)).toBe(slow);
 		const starting = { state: "starting" as const };
 		expect(withStartupProgress(starting, progress)).toBe(starting);
-	});
-});
-
-describe("startupProgressMessage", () => {
-	it("says how far the backup is", () => {
-		expect(startupProgressMessage({ phase: "database_backup", percent: 40 })).toBe(
-			"AO is backing up its database before updating: 40% done.",
-		);
-	});
-
-	it("says it can take a few minutes when the total is unknown", () => {
-		expect(startupProgressMessage({ phase: "database_backup", percent: null })).toBe(
-			"AO is backing up its database before updating. A large database can take a few minutes.",
-		);
 	});
 });
