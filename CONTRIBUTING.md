@@ -81,13 +81,13 @@ Every PR into `develop` runs the **PR description** check. It fails when:
 
 Edit the description and the check runs again by itself. Do not re-run the old
 job: it still has the old text. PRs opened before the start time in
-`scripts/check-pr-description.mjs` get warnings only. Bots are exempt, and a
+`scripts/pr-description/rules.mjs` get warnings only. Bots are exempt, and a
 `chore: sync ...` PR needs the headings but no picture.
 
-In Claude Code, a hook in `.claude/settings.json` gives the same answer for the
-headings when an agent runs `gh pr create` or `gh pr edit`: a warning before the
-start time, a refusal after it. If the hook fails or cannot read the command,
-the command runs. Other agents and the GitHub website rely on the check.
+From that start time, Claude Code and Codex also refuse a `gh pr create` whose
+`--body-file` lacks a heading, before the PR is public. Codex skips the hook
+until you trust it, once per Codex account: run `codex` in your main checkout,
+open `/hooks` and trust it. Everything else relies on the check.
 
 ### Native CI coverage
 

@@ -20,6 +20,7 @@ concurrency:
 jobs:
   description:
     name: PR description
+    if: github.event.pull_request.user.type != 'Bot'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -35,4 +36,4 @@ jobs:
       - name: Check the description
         run: |
           git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"
-          node scripts/check-pr-description.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed-files.txt"
+          node scripts/pr-description/check.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed-files.txt"
