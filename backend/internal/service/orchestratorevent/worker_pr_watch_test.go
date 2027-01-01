@@ -342,7 +342,7 @@ func TestACIResultACanceledWatchNeverToldIsNotTakenAsTold(t *testing.T) {
 	r := newPRRig(t)
 	const seen = `{"looked":true,"reportedCI":"one:1:failed"}`
 	old := r.watch(domain.PRWatchCIFinished, domain.FollowUpRequestedByUser, "tell the user about CI")
-	if ok, err := r.store.MatchPRWatch(r.ctx, old.ID, "CI finished and failed.", seen, r.now); err != nil || !ok {
+	if ok, err := r.store.MatchPRWatch(r.ctx, old, "CI finished and failed.", seen, r.now); err != nil || !ok {
 		t.Fatalf("match = %v, %v", ok, err)
 	}
 	if ok, err := r.store.CloseOrchestratorFollowUp(r.ctx, old.ID, domain.FollowUpCanceled, r.now); err != nil || !ok {

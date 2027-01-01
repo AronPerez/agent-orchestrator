@@ -55,8 +55,7 @@ func admitPRWatch(ctx context.Context, q *gen.Queries, f domain.OrchestratorFoll
 	ref, _ := domain.ParsePRWatchRef(f.RelatedRef)
 	for _, other := range open {
 		otherRef, _ := domain.ParsePRWatchRef(other.RelatedRef)
-		if otherRef.Key() == ref.Key() && other.MatchEvent == string(f.MatchEvent) &&
-			(f.MatchEvent != domain.PRWatchNeedsUser || ownPRWatch(domain.FollowUpRequester(other.RequestedBy)) == ownPRWatch(f.RequestedBy)) {
+		if otherRef.Key() == ref.Key() && samePRWatch(other, f) {
 			return domain.ErrDuplicatePRWatch
 		}
 	}
@@ -290,23 +289,24 @@ func (s *Store) ListOpenPRWatches(ctx context.Context) ([]domain.OrchestratorFol
 	return followUpsFromGen(rows), nil
 }
 
-// SetPRWatchSeen stores what a PR watch last saw.
-func (s *Store) SetPRWatchSeen(ctx context.Context, id, seen string) error {
+// SetPRWatchSeen stores what f, a PR watch as it was read, last saw. One changed to another event since keeps its own.
+func (s *Store) SetPRWatchSeen(ctx context.Context, f domain.OrchestratorFollowUp, seen string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := s.qw.SetOrchestratorPRWatchSeen(ctx, gen.SetOrchestratorPRWatchSeenParams{PRSeen: seen, ID: id}); err != nil {
-		return errors.Errorf("save PR watch %s: %w", id, err)
+	if err := s.qw.SetOrchestratorPRWatchSeen(ctx, gen.SetOrchestratorPRWatchSeenParams{PRSeen: seen, ID: f.ID, MatchEvent: string(f.MatchEvent)}); err != nil {
+		return errors.Errorf("save PR watch %s: %w", f.ID, err)
 	}
 	return nil
 }
 
-// MatchPRWatch makes an open PR watch due with what happened and what it saw; the health loop then delivers it like any due follow-up.
-func (s *Store) MatchPRWatch(ctx context.Context, id, outcome, seen string, at time.Time) (bool, error) {
+// MatchPRWatch makes f, an open PR watch as it was read, due with what happened and what it saw; the health loop then
+// delivers it like any due follow-up.
+func (s *Store) MatchPRWatch(ctx context.Context, f domain.OrchestratorFollowUp, outcome, seen string, at time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.MatchOrchestratorPRWatch(ctx, gen.MatchOrchestratorPRWatchParams{DueAt: nullTime(at.UTC()), Outcome: outcome, PRSeen: seen, ID: id})
+	n, err := s.qw.MatchOrchestratorPRWatch(ctx, gen.MatchOrchestratorPRWatchParams{DueAt: nullTime(at.UTC()), Outcome: outcome, PRSeen: seen, ID: f.ID, MatchEvent: string(f.MatchEvent)})
 	if err != nil {
-		return false, errors.Errorf("match PR watch %s: %w", id, err)
+		return false, errors.Errorf("match PR watch %s: %w", f.ID, err)
 	}
 	return n > 0, nil
 }
@@ -358,7 +358,7 @@ func (s *Store) AttachNeedsUserWatch(ctx context.Context, f domain.OrchestratorF
 		}
 	}
 	if len(rows) > 0 {
-		f.PRSeen = rows[len(rows)-1].PRSeen
+		f.PRSeen = withDismissed(rows[len(rows)-1].PRSeen, false)
 	}
 	if plan.ReplaceID == "" {
 		return createFollowUp(ctx, s.qw, f)

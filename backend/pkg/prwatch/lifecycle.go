@@ -49,7 +49,7 @@ func AttachNeedsUser(watches []NeedsUserWatch, own bool, instruction string, lim
 
 // NeedsUserWatchRequired decides whether a worker PR needs another watch.
 func NeedsUserWatchRequired(fixing bool, lastStatus string, lastSeen Seen) bool {
-	return fixing || (lastStatus == "fired" && lastSeen.Needs.Worked && lastSeen.Misses == 0)
+	return !lastSeen.Dismissed && (fixing || (lastStatus == "fired" && lastSeen.Needs.Worked && lastSeen.Misses == 0))
 }
 
 // FoldNeedsUser decides whether an intermediate watch joins worker tracking.

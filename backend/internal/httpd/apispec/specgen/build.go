@@ -910,6 +910,8 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersReportOutputRequest":              "ReportOutputRequest",
 	"ControllersCreateReportResponse":             "CreateReportResponse",
 	"ControllersCreateFollowUpRequest":            "CreateFollowUpRequest",
+	"ControllersCreateProjectFollowUpRequest":     "CreateProjectFollowUpRequest",
+	"ControllersEditProjectFollowUpRequest":       "EditProjectFollowUpRequest",
 	"ControllersFollowUpResponse":                 "FollowUpResponse",
 	"ControllersListFollowUpsResponse":            "ListFollowUpsResponse",
 	"ControllersNeedsYouItemResponse":             "NeedsYouItem",
@@ -2016,9 +2018,21 @@ func followUpOperations() []operation {
 		resps:      append([]respUnit{{http.StatusOK, controllers.FollowUpResponse{}}, {http.StatusConflict, envelope.APIError{}}}, errs...),
 	}, {
 		method: http.MethodGet, path: "/api/v1/projects/{id}/follow-ups", id: "listProjectFollowUps", tag: "projects",
-		summary:    "List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own (V2)",
-		pathParams: []any{controllers.ProjectIDParam{}},
+		summary:    "List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own unless asked for (V2)",
+		pathParams: []any{controllers.ProjectIDParam{}, controllers.ListProjectFollowUpsQuery{}},
 		resps:      append([]respUnit{{http.StatusOK, controllers.ListFollowUpsResponse{}}}, errs...),
+	}, {
+		method: http.MethodPost, path: "/api/v1/projects/{id}/follow-ups", id: "createProjectFollowUp", tag: "projects",
+		summary:    "Set a reminder, or a pull request or worker watch, for the user (V2)",
+		pathParams: []any{controllers.ProjectIDParam{}},
+		reqBody:    controllers.CreateProjectFollowUpRequest{},
+		resps:      append([]respUnit{{http.StatusCreated, controllers.FollowUpResponse{}}, {http.StatusConflict, envelope.APIError{}}}, errs...),
+	}, {
+		method: http.MethodPatch, path: "/api/v1/projects/{id}/follow-ups/{followUpId}", id: "editProjectFollowUp", tag: "projects",
+		summary:    "Change the text, time or awaited event of one of a project's open follow-ups for the user (V2)",
+		pathParams: []any{controllers.ProjectIDParam{}, controllers.FollowUpIDParam{}},
+		reqBody:    controllers.EditProjectFollowUpRequest{},
+		resps:      append([]respUnit{{http.StatusOK, controllers.FollowUpResponse{}}, {http.StatusConflict, envelope.APIError{}}}, errs...),
 	}, {
 		method: http.MethodGet, path: "/api/v1/projects/{id}/needs-you", id: "listProjectNeedsYou", tag: "projects",
 		summary:    "List what waits for the user in an orchestrator's project, without what they already answered in its chat",

@@ -97,6 +97,8 @@ type Outcomes struct {
 	// repos holds, per orchestrator, the repo names it was last told; absent means not told since the daemon started,
 	// or that the message which told it was dropped from the queue.
 	repos map[domain.SessionID]toldRepos
+	// changedFollowUps holds, per project, what the user did to its orchestrator's own follow-ups that no wake told yet.
+	changedFollowUps map[domain.ProjectID][]changedFollowUp
 	// wakeTurns holds when each wake's turn was registered, so TurnReplied leaves that turn's reply to its wake.
 	wakeTurns map[string]time.Time
 	// repliedTurns holds when TurnReplied ended each turn's digest-marked reply, so a wake registering late for that
@@ -172,7 +174,7 @@ func NewOutcomes(d OutcomeDeps) *Outcomes {
 		d.NewKey = func() string { return "wk_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16] }
 	}
 	return &Outcomes{
-		d: d, open: map[domain.SessionID][]*openWake{}, lastUser: map[domain.ProjectID]time.Time{}, repos: map[domain.SessionID]toldRepos{},
+		d: d, open: map[domain.SessionID][]*openWake{}, lastUser: map[domain.ProjectID]time.Time{}, repos: map[domain.SessionID]toldRepos{}, changedFollowUps: map[domain.ProjectID][]changedFollowUp{},
 		wakeTurns: map[string]time.Time{}, repliedTurns: map[string]time.Time{}, wakeSkipped: map[string]time.Time{}, unclaimed: map[string]unclaimedReply{},
 	}
 }
@@ -203,6 +205,10 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 				b.WriteString("\n\n" + note)
 				news++
 			}
+		}
+		if note := o.followUpNote(in.ProjectID, key); note != "" {
+			b.WriteString("\n\n" + note)
+			news++
 		}
 	}
 	for _, e := range in.Events {
@@ -262,7 +268,11 @@ func reportWhy(r domain.ReportRecord, fired []domain.OrchestratorFollowUp) strin
 		if len(fired) > 0 && fired[0].Conditional() {
 			return fmt.Sprintf("%s confirmed what you were waiting for: %s.", name, strings.TrimSuffix(fired[0].Instruction, "."))
 		}
-		return fmt.Sprintf("%s %s. Your watch on %s was waiting for this.", name, stateVerb(r.State), name)
+		whose := "Your"
+		if len(fired) > 0 && fired[0].SetInApp() {
+			whose = "The user's"
+		}
+		return fmt.Sprintf("%s %s. %s watch on %s was waiting for this.", name, stateVerb(r.State), whose, name)
 	case domain.ReportReasonTimerSatisfied:
 		return fmt.Sprintf("%s %s. Your timer on %s was waiting for this, so it closed early.", name, stateVerb(r.State), name)
 	}
@@ -415,6 +425,7 @@ func followUpSummary(f domain.OrchestratorFollowUp) string {
 func (o *Outcomes) WakeDelivered(ctx context.Context, w reportsvc.Wake, target domain.SessionID, turnID string) {
 	o.reposToldByWake(ctx, target, w.Key, turnID)
 	in := w.Input
+	o.followUpsToldByWake(in.ProjectID, w.Key)
 	wake := &openWake{
 		Key: w.Key, ProjectID: in.ProjectID, SessionID: target, TriggerKind: cmp.Or(in.Trigger.Kind, domain.WakeTriggerWorkerReport),
 		TriggerRef: in.Trigger.Ref, Facts: slices.Clone(in.Trigger.Facts), StartedAt: o.d.Now().UTC(), TurnID: turnID,

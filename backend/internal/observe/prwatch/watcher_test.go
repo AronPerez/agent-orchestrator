@@ -47,20 +47,20 @@ func (s *fakeStore) ListOpenPRWatches(context.Context) ([]domain.OrchestratorFol
 	return out, nil
 }
 
-func (s *fakeStore) SetPRWatchSeen(_ context.Context, id, seen string) error {
-	s.find(id).PRSeen = seen
+func (s *fakeStore) SetPRWatchSeen(_ context.Context, w domain.OrchestratorFollowUp, seen string) error {
+	s.find(w.ID).PRSeen = seen
 	return nil
 }
 
-func (s *fakeStore) MatchPRWatch(_ context.Context, id, outcome, seen string, at time.Time) (bool, error) {
-	f := s.find(id)
+func (s *fakeStore) MatchPRWatch(_ context.Context, w domain.OrchestratorFollowUp, outcome, seen string, at time.Time) (bool, error) {
+	f := s.find(w.ID)
 	f.DueAt, f.Outcome, f.PRSeen = at, outcome, seen
 	return true, nil
 }
 
-func (s *fakeStore) CloseOrchestratorFollowUp(_ context.Context, id string, status domain.FollowUpStatus, _ time.Time) (bool, error) {
-	s.find(id).Status = status
-	return true, nil
+func (s *fakeStore) SatisfyPRWatch(_ context.Context, w domain.OrchestratorFollowUp, _ time.Time) error {
+	s.find(w.ID).Status = domain.FollowUpSatisfied
+	return nil
 }
 
 type fakeProvider struct {

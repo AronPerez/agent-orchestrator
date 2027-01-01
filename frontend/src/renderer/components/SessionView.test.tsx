@@ -287,22 +287,7 @@ const { swarmRecords } = vi.hoisted(() => ({ swarmRecords: [] as unknown[] }));
 
 // Which swarm the screen hands its panel; what the panel draws is tested with it.
 vi.mock("./swarm/SwarmPanel", () => ({
-	SwarmPanel: ({ swarm, onToggleMaximized }: { swarm: { goal: string }; onToggleMaximized: (maximized: boolean) => void }) => (
-		<div data-testid="swarm-panel">
-			{swarm.goal}
-			<button type="button" onClick={() => onToggleMaximized(true)}>
-				maximize swarm
-			</button>
-		</div>
-	),
-	SwarmFullView: ({ swarm, onClose }: { swarm: { goal: string }; onClose: () => void }) => (
-		<div data-testid="swarm-full">
-			{swarm.goal}
-			<button type="button" onClick={onClose}>
-				return swarm
-			</button>
-		</div>
-	),
+	SwarmPanel: ({ swarm }: { swarm: { goal: string } }) => <div data-testid="swarm-panel">{swarm.goal}</div>,
 }));
 
 vi.mock("../lib/api-client", () => ({
@@ -7332,8 +7317,9 @@ describe("SessionView", () => {
 		}
 	});
 
-	it("maximizes the swarm over the window until Escape, the button, another tab or the panel closing", async () => {
+	it("opens a session whose panel was left on Swarm beside its chat, and still maximizes Files there", async () => {
 		workerSession("sess-1").mode = "chat";
+		// What the panel keeps for a session whose swarm was maximized.
 		useUiStore.setState({ inspectorSessions: { "sess-1": { isOpen: true, view: "swarm" } } });
 		swarmRecords.push({
 			id: "sw1", projectId: "proj-1", clientMessageId: "ao-task-1", goal: "Tidy the settings page", state: "open",
@@ -7342,27 +7328,17 @@ describe("SessionView", () => {
 		});
 		try {
 			render(<SessionView sessionId="sess-1" />);
-			const maximize = async () => {
-				fireEvent.click(await screen.findByRole("button", { name: "maximize swarm" }));
-				expect(screen.getByRole("dialog", { name: "Swarm" })).toContainElement(screen.getByTestId("swarm-full"));
-			};
-			const closed = (after: string) => waitFor(() => expect(screen.queryByTestId("swarm-full"), after).not.toBeInTheDocument());
+			const overlay = () => document.querySelector(".files-popout-overlay");
+			expect(await screen.findByTestId("swarm-panel")).toBeInTheDocument();
+			expect(overlay()).toBeNull();
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "open files" }).closest("[inert]")).toBeNull();
 
-			await maximize();
-			fireEvent.keyDown(screen.getByRole("dialog", { name: "Swarm" }), { key: "Escape" });
-			await closed("Escape");
-
-			await maximize();
-			fireEvent.click(screen.getByRole("button", { name: "return swarm" }));
-			await closed("the return button");
-
-			await maximize();
-			fireEvent.click(screen.getByRole("tab", { name: "Reviews" }));
-			await closed("another tab");
-
-			await maximize();
-			act(() => useUiStore.getState().setInspectorOpen("sess-1", false));
-			await closed("closing the panel");
+			fireEvent.click(screen.getByRole("button", { name: "open files" }));
+			fireEvent.click(within(screen.getByTestId("panel-inspector")).getByRole("button", { name: "files rail" }));
+			expect(overlay()).toBeInTheDocument();
+			fireEvent.keyDown(overlay()!, { key: "Escape" });
+			await waitFor(() => expect(overlay()).toBeNull());
 		} finally {
 			swarmRecords.length = 0;
 		}

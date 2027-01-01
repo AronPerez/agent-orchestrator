@@ -127,18 +127,10 @@ beforeEach(() => {
 });
 
 describe("SwarmPanel", () => {
-	it("shows the goal without what was appended for the agent, the state and each worker", () => {
-		draw(
-			swarm({
-				goal: "Add a size filter to the wishlist.\n\nRequested workers (you may change them):\n1. Codex: Filter\n\nAttached files:\n- .ao/attachments/spec.md",
-			}),
-		);
-		expect(screen.getByText("Add a size filter to the wishlist.")).toBeInTheDocument();
-		expect(screen.queryByText(/Requested workers/)).not.toBeInTheDocument();
-		// The state line stands above the goal.
-		const goal = screen.getByText("Add a size filter to the wishlist.");
+	it("shows the state and each worker, without the goal", () => {
+		draw(swarm({ goal: "Add a size filter to the wishlist." }));
+		expect(screen.queryByText(/Add a size filter/)).not.toBeInTheDocument();
 		expect(screen.getByRole("status")).toHaveTextContent("In progress");
-		expect(screen.getByRole("status").compareDocumentPosition(goal) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 		const row = screen.getByRole("button", { name: /Keyboard review/ });
 		expect(row).toHaveTextContent("Claude Code");
 		expect(row).toHaveTextContent("Working");

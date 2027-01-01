@@ -10180,6 +10180,14 @@ paths:
         schema:
           description: Project identifier (registry key).
           type: string
+      - description: Include the open follow-ups the orchestrator set for itself.
+          Each says so in requestedBy.
+        in: query
+        name: own
+        schema:
+          description: Include the open follow-ups the orchestrator set for itself.
+            Each says so in requestedBy.
+          type: boolean
       responses:
         "200":
           content:
@@ -10212,7 +10220,129 @@ paths:
                 $ref: '#/components/schemas/APIError'
           description: Not Implemented
       summary: List a project's open orchestrator follow-ups and those that fired
-        into its chat in the last 30 days, without the orchestrator's own (V2)
+        into its chat in the last 30 days, without the orchestrator's own unless asked
+        for (V2)
+      tags:
+      - projects
+    post:
+      operationId: createProjectFollowUp
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProjectFollowUpRequest'
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowUpResponse'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Set a reminder, or a pull request or worker watch, for the user (V2)
+      tags:
+      - projects
+  /api/v1/projects/{id}/follow-ups/{followUpId}:
+    patch:
+      operationId: editProjectFollowUp
+      parameters:
+      - description: Project identifier (registry key).
+        in: path
+        name: id
+        required: true
+        schema:
+          description: Project identifier (registry key).
+          type: string
+      - description: Follow-up identifier.
+        in: path
+        name: followUpId
+        required: true
+        schema:
+          description: Follow-up identifier.
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditProjectFollowUpRequest'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FollowUpResponse'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Bad Request
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Conflict
+        "500":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Internal Server Error
+        "501":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/APIError'
+          description: Not Implemented
+      summary: Change the text, time or awaited event of one of a project's open follow-ups
+        for the user (V2)
       tags:
       - projects
   /api/v1/projects/{id}/follow-ups/{followUpId}/cancel:
@@ -37567,6 +37697,42 @@ components:
       - prUrl
       - prState
       type: object
+    CreateProjectFollowUpRequest:
+      properties:
+        dueAt:
+          description: 'Reminder only: when it is due, at most 30 days from now.'
+          format: date-time
+          type:
+          - "null"
+          - string
+        event:
+          description: 'What the watch waits for: done, blocked or silent of a worker,
+            any other of a pull request.'
+          enum:
+          - done
+          - blocked
+          - silent
+          - addressed
+          - review_requested
+          - new_commits
+          - ci_finished
+          - closed
+          - needs_user
+          type: string
+        instruction:
+          description: What to remind the user of, or what to do when the watch fires.
+          maxLength: 1000
+          type: string
+        pr:
+          description: The GitHub pull request to watch, as owner/repo#12 or its link.
+          maxLength: 300
+          type: string
+        workerId:
+          description: The worker session to watch.
+          type: string
+      required:
+      - instruction
+      type: object
     CreateReportRequest:
       properties:
         followUpId:
@@ -39639,6 +39805,36 @@ components:
       required:
       - sourceBranchId
       - activeBranchId
+      type: object
+    EditProjectFollowUpRequest:
+      properties:
+        dueAt:
+          description: 'Reminder only: its new time, at most 30 days from now.'
+          format: date-time
+          type:
+          - "null"
+          - string
+        event:
+          description: 'Watch only: what it waits for. Only what happens after the
+            change counts.'
+          enum:
+          - done
+          - blocked
+          - silent
+          - addressed
+          - review_requested
+          - new_commits
+          - ci_finished
+          - closed
+          - needs_user
+          type:
+          - "null"
+          - string
+        instruction:
+          maxLength: 1000
+          type:
+          - "null"
+          - string
       type: object
     EditQueuedConversationMessageRequest:
       properties:

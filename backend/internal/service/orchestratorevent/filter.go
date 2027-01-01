@@ -26,7 +26,7 @@ type FilterStore interface {
 	AbsorbRepeatReport(ctx context.Context, kept, repeat domain.ReportRecord, reason string, at time.Time) (bool, error)
 	ListOpenOrchestratorWatches(ctx context.Context, id domain.SessionID) ([]domain.OrchestratorFollowUp, error)
 	ListOpenOrchestratorTimers(ctx context.Context, id domain.SessionID) ([]domain.OrchestratorFollowUp, error)
-	FireReportWatches(ctx context.Context, reportID string, followUpIDs []string, reason string, at time.Time) (bool, error)
+	FireReportWatches(ctx context.Context, reportID string, followUps []domain.OrchestratorFollowUp, reason string, at time.Time) (bool, error)
 	SetReportFilterDecision(ctx context.Context, id string, decision domain.ReportFilterDecision, reason string, availableAt time.Time) (bool, error)
 	RetireFilteredReport(ctx context.Context, id string, decision domain.ReportFilterDecision, reason string, at time.Time) (bool, error)
 	ListDueOrchestratorTimers(ctx context.Context, now time.Time) ([]domain.OrchestratorFollowUp, error)
@@ -238,6 +238,9 @@ func (f *Filter) userDueEvent(fu domain.OrchestratorFollowUp, at time.Time) repo
 	default:
 		why = fmt.Sprintf("Follow-up with you is due: \"%s\".", fu.Instruction)
 		text = fmt.Sprintf("Follow-up %s with the user is due: %s", fu.ID, fu.Instruction)
+		if fu.SetInApp() {
+			text += "\nThe user set it themselves in the app, so remind them now."
+		}
 	}
 	if fu.RelatedRef != "" {
 		text += "\nIt is about " + fu.RelatedRef + "."
@@ -480,13 +483,13 @@ func (f *Filter) fireFollowUps(ctx context.Context, self domain.ReportRecord, no
 	if err != nil {
 		return false, err
 	}
-	var ids []string
+	var fired []domain.OrchestratorFollowUp
 	reason := domain.ReportReasonTimerSatisfied
 	// A report for a manager does not reach the orchestrator, so it fires no watch and satisfies no timer.
 	if self.TargetSessionID == "" {
 		for _, watch := range watches {
 			if watch.Matches(self) {
-				ids = append(ids, watch.ID)
+				fired = append(fired, watch)
 				reason = domain.ReportReasonWatchFired
 			}
 		}
@@ -496,14 +499,14 @@ func (f *Filter) fireFollowUps(ctx context.Context, self domain.ReportRecord, no
 		}
 		for _, timer := range timers {
 			if timer.TimerMatches(self) {
-				ids = append(ids, timer.ID)
+				fired = append(fired, timer)
 			}
 		}
 	}
-	if len(ids) == 0 {
+	if len(fired) == 0 {
 		return false, nil
 	}
-	return f.store.FireReportWatches(ctx, self.ID, ids, reason, now)
+	return f.store.FireReportWatches(ctx, self.ID, fired, reason, now)
 }
 
 // hold keeps a report of a paused project for the unpause wake; watches it matches fire then.
@@ -702,7 +705,11 @@ func prWatchText(p domain.FollowUpDuePayload) string {
 	if ref, ok := domain.ParsePRWatchRef(p.PR); ok {
 		link = "[" + p.PR + "](" + ref.URL() + ")"
 	}
-	return fmt.Sprintf("Your PR watch %s on %s fired: %s Your follow-up for it: %s\n%s", p.FollowUpID, link, p.Outcome, p.Instruction, orchestratorv2.PRWatchNote)
+	text := fmt.Sprintf("Your PR watch %s on %s fired: %s Your follow-up for it: %s", p.FollowUpID, link, p.Outcome, p.Instruction)
+	if p.SetInApp {
+		return text
+	}
+	return text + "\n" + orchestratorv2.PRWatchNote
 }
 
 func routinesText(routines []domain.RoutineDue) string {

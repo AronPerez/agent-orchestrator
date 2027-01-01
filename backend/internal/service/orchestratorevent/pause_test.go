@@ -391,7 +391,7 @@ func TestPRWatchWakesOnceAndIsHeldWhilePaused(t *testing.T) {
 		f.settle(h)
 		f.setPaused(paused)
 		f.tick(h)
-		if ok, err := f.store.MatchPRWatch(f.ctx, watch.ID, "The user's review was requested again.", watch.PRSeen, f.now); err != nil || !ok {
+		if ok, err := f.store.MatchPRWatch(f.ctx, watch, "The user's review was requested again.", watch.PRSeen, f.now); err != nil || !ok {
 			t.Fatalf("match = %v, %v", ok, err)
 		}
 		f.now = f.now.Add(time.Minute)
@@ -644,7 +644,7 @@ func TestAnObjectivesWatchesEndWithItAndComeBack(t *testing.T) {
 	}
 	set("Cut cloud costs", domain.FollowUpOpen)
 	merged := watch("acme/web#4", "closed", domain.FollowUpRequestedByOrchestrator)
-	if ok, err := f.store.MatchPRWatch(f.ctx, merged, "It was merged.", "", f.now); err != nil || !ok {
+	if ok, err := f.store.MatchPRWatch(f.ctx, f.followUp(merged), "It was merged.", "", f.now); err != nil || !ok {
 		t.Fatalf("match = %v, %v", ok, err)
 	}
 	set("", domain.FollowUpCanceled)

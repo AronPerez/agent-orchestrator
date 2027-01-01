@@ -84,6 +84,7 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 	const routines = useBotOps().routines;
 	const needsYou = useBotOps().needsYou ?? NO_NEEDS;
 	const botRoutines = routines?.data;
+	const followUps = useBotOps().followUps?.data;
 	const navigate = useNavigate();
 	// A worker opens on the host the orchestrator runs on, not on this machine.
 	const sessionHost = hostId ?? home?.hostId;
@@ -246,7 +247,7 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 	// A card with only the bot's name says nothing: it shows once there is something to list.
 	const accountRow = Boolean(home && !home.isTerminated
 		&& (home.cloud ? CLOUD_ACCOUNT_SWITCH_HARNESSES.includes(home.provider) : agentAccountProviderFor(home.provider)));
-	const cardHasRows = needsYou.length > 0 || Boolean(subagents?.some(isUnfinished)) || Boolean(botRoutines?.length) || accountRow
+	const cardHasRows = needsYou.length > 0 || Boolean(subagents?.some(isUnfinished)) || Boolean(botRoutines?.length) || Boolean(followUps?.some((f) => f.status === "open")) || accountRow
 		|| Boolean(home && (sessionDeliverables(home).length > 0 || home.artifactFiles?.length));
 	const quickDetailsWanted = enabled && quickDetailsOpen && !setupActive && cardHasRows;
 	const quickDetailsShown = quickDetailsWanted && !panelOpen;
@@ -301,6 +302,8 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 					session={home}
 					needsYou={needsYou}
 					botRoutines={botRoutines}
+					botFollowUps={followUps}
+					onOpenFollowUps={revealFollowUps}
 					onOpenNeedsYou={openNeedsYou}
 					botSubagents={subagents}
 					onOpenSubagent={openSubagent}

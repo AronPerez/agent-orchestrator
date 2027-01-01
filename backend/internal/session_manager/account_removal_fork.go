@@ -17,16 +17,13 @@ var errStoppedAgentMayRun = errors.New("the agent of a stopped session may still
 // an agent leaves its chat's work open, which is closed once it is proven gone.
 func (m *Manager) endAgentForRemoval(ctx context.Context, rec domain.SessionRecord) error {
 	if rec.Activity.State != domain.ActivityExited {
-		_, err := m.ExitAgent(ctx, rec.ID)
-		switch _, hostExited := persistenthost.OnlyHostExited(err); {
-		case hostExited && !m.agentMayStillRun(rec):
-			m.settleLostAgent(ctx, rec.ID)
-			return errors.Join(m.recordAgentExited(ctx, rec), m.cancelRestart(rec.ID))
-		case err == nil && m.needsComputerRestart(rec.ID):
-			m.settleLostAgent(ctx, rec.ID) // Its shared host was killed, which is no error.
-		case !errors.Is(err, ErrAgentExited):
+		if _, err := m.ExitAgent(ctx, rec.ID); err != nil && !errors.Is(err, ErrAgentExited) {
 			return err
 		}
+		if m.agentMayStillRun(rec) {
+			return errors.Errorf("session %s: %w", rec.ID, errStoppedAgentMayRun)
+		}
+		return nil
 	}
 	if !m.agentMayStillRun(rec) {
 		return nil
@@ -35,12 +32,7 @@ func (m *Manager) endAgentForRemoval(ctx context.Context, rec domain.SessionReco
 		return err
 	}
 	defer m.endAgentOperation(rec.ID, agentOperationExit)
-	err := m.stopAgentController(ctx, rec)
-	if m.agentMayStillRun(rec) {
-		return errors.Join(errors.Errorf("session %s: %w", rec.ID, errStoppedAgentMayRun), err)
-	}
-	m.settleLostAgent(ctx, rec.ID)
-	return nil
+	return m.endLostAgent(ctx, rec)
 }
 
 func (m *Manager) agentMayStillRun(rec domain.SessionRecord) bool {
@@ -49,7 +41,7 @@ func (m *Manager) agentMayStillRun(rec domain.SessionRecord) bool {
 	}
 	mayRun, damaged := persistenthost.MayStillRun(m.dataDir, string(rec.ID))
 	if damaged && !mayRun {
-		m.logger.Warn("remove account: a chat's host record is damaged, so its agent cannot be looked for", "sessionID", rec.ID)
+		m.logger.Warn("a chat's host record is damaged, so its agent cannot be looked for", "sessionID", rec.ID)
 	}
 	return mayRun
 }
