@@ -9,7 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import codexLogo from "../../assets/agents/codex.svg";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { toSnapshot } from "./CloudSessionChatSurface";
@@ -2522,6 +2522,9 @@ describe("Orchestrator V2 chat", () => {
 			});
 
 			it.each([["bubbles", true], ["plain", false]])("changes nothing in a turn the answer did not make the user's (%s)", (_name, bubbles) => {
+				// A running turn shows its time so far: both drawings must read the same clock.
+				vi.useFakeTimers({ toFake: ["Date"], now: new Date(at(10)) });
+				onTestFinished(() => { vi.useRealTimers(); });
 				const own = question("t3", 45, "accept");
 				let rendered = 0;
 				const told: ConversationActivity = { kind: "activity", id: "t3-told", turnId: "t3", sequence: 42, revision: 0, activityKind: "system", status: "completed", summary: "CI is green.", createdAt: at(4), detail: { event: "orchestrator_message", orchestratorMessage: { kind: "tell", text: "CI is green." } } };
