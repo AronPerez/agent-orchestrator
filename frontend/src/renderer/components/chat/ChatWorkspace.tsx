@@ -10406,7 +10406,7 @@ function retryableFailedTurns(snapshot: ConversationSnapshot, consumed: Readonly
 			.filter(
 				(turn) =>
 					turn.state === "failed" &&
-					Boolean(turn.providerTurnId) &&
+					Boolean(turn.providerTurnId || turn.neverSent) &&
 					!consumed.has(turn.id) &&
 					(humanPromptTurnIds.has(turn.id) ||
 						Boolean((turn.usageLimit || turn.failureCode === "auth_required") && turn.hasHumanPrompt) ||

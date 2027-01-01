@@ -36948,6 +36948,8 @@ components:
           type: string
         model:
           type: string
+        neverSent:
+          type: boolean
         plan:
           $ref: '#/components/schemas/ConversationPlanResponse'
         providerTurnId:

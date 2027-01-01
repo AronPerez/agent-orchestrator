@@ -12529,6 +12529,7 @@ export interface components {
             hasRetryAttempt?: boolean;
             id: string;
             model?: string;
+            neverSent?: boolean;
             plan?: components["schemas"]["ConversationPlanResponse"];
             providerTurnId?: string;
             reasoningEffort?: string;

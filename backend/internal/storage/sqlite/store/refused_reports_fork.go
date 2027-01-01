@@ -32,7 +32,7 @@ func (s *Store) FailRefusedBatch(ctx context.Context, turnID, errMessage string,
 		}
 		var carried []string
 		for _, id := range giveBack {
-			empty, err := q.TurnGaveReportsBack(ctx, id)
+			empty, err := gaveReportsBack(ctx, q, id)
 			if err != nil {
 				return errors.Errorf("read whether turn %s carries reports: %w", id, err)
 			}
@@ -44,7 +44,7 @@ func (s *Store) FailRefusedBatch(ctx context.Context, turnID, errMessage string,
 			return err
 		}
 		for _, id := range carried {
-			gave, err := q.TurnGaveReportsBack(ctx, id)
+			gave, err := gaveReportsBack(ctx, q, id)
 			if err != nil {
 				return errors.Errorf("read whether turn %s gave its reports back: %w", id, err)
 			}
@@ -165,7 +165,8 @@ func requeueUnsentReports(ctx context.Context, q *gen.Queries, turnIDs []string)
 // connection was lost, and puts back the reports of messages that were taken from
 // the queue without the agent being asked. Nobody refused those, so they are due
 // again. One that settle leaves alone may be on its way in another chat of session,
-// so it keeps its reports. What the chat shows stays. q must be a transaction.
+// so it keeps its reports. What the chat shows stays, and NeverSentMessages lists
+// each closed one from now on. q must be a transaction.
 func settleReturningUntried(ctx context.Context, q *gen.Queries, session domain.SessionID, settle func() error) (returned bool, err error) {
 	untried, err := q.ListUntriedTurns(ctx, session)
 	if err != nil {
@@ -179,6 +180,9 @@ func settleReturningUntried(ctx context.Context, q *gen.Queries, session domain.
 		return false, errors.Errorf("list untried turns left of %s: %w", session, err)
 	}
 	closed := slices.DeleteFunc(untried, func(turnID string) bool { return slices.Contains(left, turnID) })
+	if err := q.ClearSendOfUntriedTurns(ctx, closed); err != nil {
+		return false, errors.Errorf("clear the send of untried turns of %s: %w", session, err)
+	}
 	reports, err := requeueUnsentReports(ctx, q, closed)
 	return len(reports) > 0, err
 }
@@ -202,15 +206,59 @@ func (s *Store) settleUnbound(ctx context.Context, session domain.SessionID, now
 	})
 }
 
-// TurnGaveReportsBack reports that a message failed or was stopped before the agent
-// got it and that none of the worker reports in its text belong to it any more, except
-// ReportsLeftWithTurn.
-func (s *Store) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
-	gave, err := s.qr.TurnGaveReportsBack(ctx, turnID)
+// deliveryStateVersion is the migration that added provider_delivery_state.
+const deliveryStateVersion = 20261118195032454
+
+// NeverSentMessages lists the messages of those turns that failed and provably never
+// went to the agent. A message from before the database recorded attempts can look the
+// same although it was sent, so only one requested after that is proven.
+func (s *Store) NeverSentMessages(ctx context.Context, turnIDs []string) ([]domain.ConversationMessage, error) {
+	rows, err := s.qr.ListNeverSentMessages(ctx, turnIDs)
 	if err != nil {
-		return false, errors.Errorf("read whether turn %s gave its reports back: %w", turnID, err)
+		return nil, errors.Errorf("list messages that were never sent: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	var recording sql.NullTime
+	err = s.readDB.QueryRowContext(ctx, `SELECT tstamp FROM goose_db_version
+WHERE version_id = ? AND is_applied = 1 ORDER BY tstamp DESC LIMIT 1`, deliveryStateVersion).Scan(&recording)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, errors.Errorf("read since when sends are recorded: %w", err)
+	}
+	var messages []domain.ConversationMessage
+	for _, row := range rows {
+		// The migration's time is cut to whole seconds.
+		if recording.Valid && row.RequestedAt.After(recording.Time.Add(time.Second)) {
+			messages = append(messages, domain.ConversationMessage{
+				TurnID: row.TurnID, Text: row.Text,
+				Origin: row.Origin, SenderSessionID: row.SenderSessionID, AuthoredByUser: row.AuthoredByUser != 0,
+			})
+		}
+	}
+	return messages, nil
+}
+
+// TurnsThatGaveReportsBack lists those of the messages that failed or were stopped
+// before the agent got them and that none of the worker reports in their text belong
+// to any more, except ReportsLeftWithTurn.
+func (s *Store) TurnsThatGaveReportsBack(ctx context.Context, turnIDs []string) ([]string, error) {
+	gave, err := s.qr.ListTurnsThatGaveReportsBack(ctx, turnIDs)
+	if err != nil {
+		return nil, errors.Errorf("read which of %d turns gave their reports back: %w", len(turnIDs), err)
 	}
 	return gave, nil
+}
+
+// TurnGaveReportsBack is TurnsThatGaveReportsBack for one message.
+func (s *Store) TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error) {
+	gave, err := s.TurnsThatGaveReportsBack(ctx, []string{turnID})
+	return len(gave) > 0, err
+}
+
+func gaveReportsBack(ctx context.Context, q *gen.Queries, turnID string) (bool, error) {
+	gave, err := q.ListTurnsThatGaveReportsBack(ctx, []string{turnID})
+	return len(gave) > 0, err
 }
 
 // ReportsLeftWithTurn lists what a message that gave its reports back kept: the

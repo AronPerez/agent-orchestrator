@@ -156,6 +156,8 @@ type Store interface {
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
+	TurnsThatGaveReportsBack(ctx context.Context, turnIDs []string) ([]string, error)
+	NeverSentMessages(ctx context.Context, turnIDs []string) ([]domain.ConversationMessage, error)
 	ReportsLeftWithTurn(ctx context.Context, turnID string) ([]domain.ReportRecord, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
@@ -680,7 +682,8 @@ var ErrRetryStaleBranch = errors.New("turn is not on the active conversation bra
 // acknowledged by the provider. Settling it failed was AO's safe guess rather
 // than a fact about delivery: the provider may have accepted the work. Because
 // a retry re-sends the prompt as a new turn, an uncertain source could execute
-// it twice, so these turns are refused until delivery is confirmed.
+// it twice, so these turns are refused unless provablyUnsent shows that nothing
+// was sent.
 var ErrRetryDeliveryUncertain = errors.New("turn was never confirmed as delivered to the provider")
 
 // ErrRetryContentInvalid reports durable structured prompt content that can no
@@ -2415,9 +2418,13 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, armVers
 	// A dispatch the provider never acknowledged may still have been accepted:
 	// settling it failed was AO's safe guess, not a fact about delivery.
 	// Re-dispatching such a prompt could run the work twice, which is the one
-	// outcome a retry must never have. Refuse until the caller confirms.
+	// outcome a retry must never have. Refuse unless it provably never left.
 	if source.ProviderTurnID == "" {
-		return domain.ConversationTurn{}, errors.Errorf("%w: %s", ErrRetryDeliveryUncertain, turnID)
+		if unsent, err := provablyUnsent(ctx, c.store, turnID); err != nil {
+			return domain.ConversationTurn{}, err
+		} else if len(unsent) == 0 {
+			return domain.ConversationTurn{}, errors.Errorf("%w: %s", ErrRetryDeliveryUncertain, turnID)
+		}
 	}
 
 	// The replay check comes before the busy check on purpose: returning an

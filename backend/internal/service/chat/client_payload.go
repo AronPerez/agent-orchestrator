@@ -107,6 +107,17 @@ func sentMessageReceipt(ctx context.Context, st Store, conversationID string, ms
 		if err != nil {
 			return domain.ConversationTurn{}, false, errors.Errorf("recover sent turn: %w", err)
 		}
+		// Once Retry brought a message that never went out, that attempt answers for it.
+		for turn.State == domain.TurnStateFailed && turn.ProviderDeliveryState == domain.ProviderDeliveryNone {
+			retry, retried, err := recordedRetry(ctx, st, conversationID, turn.ID)
+			if err != nil {
+				return domain.ConversationTurn{}, false, errors.Errorf("recover retried turn: %w", err)
+			}
+			if !retried {
+				break
+			}
+			turn = retry
+		}
 		return turn, true, nil
 	}
 

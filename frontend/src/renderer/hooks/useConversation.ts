@@ -4826,6 +4826,7 @@ export function toSnapshot(wire: WireSnapshot): ConversationSnapshot {
 			// A message released from a held queue by a provider switch sorts after its "Switched" row.
 			anchorSequence: turn.anchorSequence ?? undefined,
 			hasRetryAttempt: turn.hasRetryAttempt,
+			neverSent: turn.neverSent,
 			hasHumanPrompt: turn.hasHumanPrompt,
 			hasEventPrompt: turn.hasEventPrompt,
 			userPrompted: turn.userPrompted,
