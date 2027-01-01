@@ -8,43 +8,57 @@
 # Exit status: 0 measured, 1 a query failed or something changed, 2 refused.
 set -euo pipefail
 export LC_ALL=C
+# A failed command, or bash itself, can name a file in its error. So only the
+# messages this script writes to 3 reach the error output.
+exec 3>&2 2>/dev/null
+trap 'echo "stopped: a command failed unexpectedly" >&3; exit 1' ERR
 
 db="${1:-}"
 if [ $# -ne 1 ] || [ ! -f "$db" ] || [ -L "$db" ]; then
-	echo "usage: ${0##*/} <copy of ao.db> (a regular file)" >&2
+	echo "usage: ${0##*/} <copy of ao.db> (a regular file)" >&3
 	exit 2
 fi
-folder="$(cd "$(dirname "$db")" 2>/dev/null && pwd -P)" || folder=""
+folder="$(cd "$(dirname "$db")" && pwd -P)" || folder=""
 if [ -z "$folder" ] || [ ! -r "$folder" ] || [ ! -r "$db" ]; then
-	echo "refused: no permission to read the file or its folder" >&2
+	echo "refused: no permission to read the file or its folder" >&3
 	exit 2
 fi
 db="$folder/$(basename "$db")"
 for suffix in -wal -shm -journal; do
 	if [ -e "$db$suffix" ]; then
-		echo "refused: a $suffix file is next to the database, so a service may be using it" >&2
+		echo "refused: a $suffix file is next to the database, so a service may be using it" >&3
 		exit 2
 	fi
 done
 
-if ! work="$(mktemp -d "${TMPDIR:-/tmp}/measure-ao-db.XXXXXX" 2>/dev/null)"; then
-	echo "refused: cannot create a temp folder" >&2
+if ! work="$(mktemp -d "${TMPDIR:-/tmp}/measure-ao-db.XXXXXX")"; then
+	echo "refused: cannot create a temp folder" >&3
 	exit 2
 fi
 trap 'rm -rf "$work"' EXIT
 export SQLITE_TMPDIR="$work"
 
+# The two stats share no format option, and GNU stat -f prints the path. So the
+# system decides once, and only a line of the expected form is accepted.
+if [ "$(uname -s)" = Darwin ]; then
+	stat_line=(/usr/bin/stat -f 'size=%z changed=%Fm inode=%i')
+else
+	stat_line=(stat -c 'size=%s changed=%.9Y inode=%i')
+fi
 state() {
-	stat -f 'size=%z changed=%Fm inode=%i' "$1" 2>/dev/null ||
-		stat -c 'size=%s changed=%.9Y inode=%i' "$1" 2>/dev/null
+	local line
+	line="$("${stat_line[@]}" "$1")" || return 1
+	[[ "$line" =~ ^size=[0-9]+\ changed=[0-9]+\.[0-9]+\ inode=[0-9]+$ ]] && echo "$line"
 }
 snapshot() {
-	state "$db"
-	state "$folder"
-	ls -lAn "$folder" 2>/dev/null
+	state "$db" && state "$folder" && ls -lAn "$folder"
 }
-snapshot >"$work/before"
-echo "file before: $(head -1 "$work/before")"
+if ! snapshot >"$work/before"; then
+	echo "refused: cannot read the size and change time of the file and its folder" >&3
+	exit 2
+fi
+read -r line <"$work/before"
+echo "file before: $line"
 
 uri="file:$(printf '%s' "$db" | sed 's/%/%25/g; s/?/%3f/g; s/#/%23/g')?mode=ro&immutable=1"
 failed=0
@@ -245,11 +259,15 @@ SELECT d7 AS refused_7_14, only7 AS only_7_14, d14 AS refused_14_30, only14 AS o
        d30 AS refused_30, only30 AS only_30, label AS condition
 FROM line ORDER BY section, d7 + d14 + d30 DESC;"
 
-snapshot >"$work/after"
 echo
-echo "file after:  $(head -1 "$work/after")"
+if ! snapshot >"$work/after"; then
+	echo "CHANGED: the file or its folder could not be read again after the run" >&3
+	exit 1
+fi
+read -r line <"$work/after"
+echo "file after:  $line"
 if ! cmp -s "$work/before" "$work/after"; then
-	echo "CHANGED: the file or its folder is not as it was before the run" >&2
+	echo "CHANGED: the file or its folder is not as it was before the run" >&3
 	exit 1
 fi
 echo "unchanged: size, change time and folder listing are the same"
