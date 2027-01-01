@@ -11,7 +11,7 @@
 		"src/renderer/components/SessionsBoard.tsx": 1,
 		"src/renderer/components/chat/CapturedFileAnnotation.tsx": 1,
 		"src/renderer/components/chat/ChatAnnotationSummary.tsx": 1,
-		"src/renderer/components/chat/ChatComposer.tsx": 4,
+		"src/renderer/components/chat/ChatComposer.tsx": 3,
 		"src/renderer/components/chat/ChatTimelineItems.tsx": 2,
 		"src/renderer/components/chat/ComposerEditor.tsx": 1,
 		"src/renderer/components/chat/QueuedMessageDock.tsx": 2,
