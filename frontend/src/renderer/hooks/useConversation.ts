@@ -1,4 +1,5 @@
 import { apiErrorException } from "../lib/api-error-exception";
+import { refreshSwarmFeeds } from "../components/swarm/swarm-feed";
 import { markAgentSwitched } from "../lib/agent-switch-coachmark";
 import { cacheAgentReadiness, ensureAgentReadiness } from "./useAgentReadinessQuery";
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
@@ -1237,6 +1238,7 @@ function settleAnsweredRequest(
 	answer: (activity: ConversationActivity) => Partial<ConversationActivity>,
 ): void {
 	acceptedAnswers.set(hashKey(key), (acceptedAnswers.get(hashKey(key)) ?? 0) + 1);
+	refreshSwarmFeeds(queryClient);
 	if (key.length === 2 && key[0] === conversationQueryRoot[0] && typeof key[1] === "string") {
 		bumpConversationNonDeltaEpoch(queryClient, key[1]);
 	}

@@ -405,6 +405,11 @@ html[data-window-translucent="true"]::view-transition-old(root) {
 }
 
 /* Trims a line box to its capitals and baseline, so gaps measure from the ink. The padding keeps descenders inside a clipped box. */
+/* For a list that keeps its own place: the browser would move it a second time. */
+@utility scroll-anchor-none {
+	overflow-anchor: none;
+}
+
 @utility ink-trim {
 	text-box: trim-both cap alphabetic;
 	padding-block: 0.3em;

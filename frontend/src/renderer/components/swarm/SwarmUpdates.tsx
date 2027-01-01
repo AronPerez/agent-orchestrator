@@ -1,164 +1,177 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown } from "@/components/app-icons";
-import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
+import { ChevronLeft } from "@/components/app-icons";
 import { Button } from "../ui/button";
-import { Pressable } from "../ui/pressable";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select";
-import { patchSwarmView, readSwarmView, swarmUpdates, useSwarmView, type SwarmUpdate } from "./swarm-feed";
-import { SwarmFeedError, SwarmRoute, useSwarmEntryWords } from "./SwarmEntryParts";
+import { Spinner } from "../ui/spinner";
+import { isConversationOf, laterMark, patchSwarmView, readSwarmView, swarmConversations, swarmUpdates, useSwarmView, type SwarmConversation as Conversation, type SwarmUpdate } from "./swarm-feed";
+import { SwarmConversation } from "./SwarmConversation";
+import { SwarmConversationList, type SwarmListPlace } from "./SwarmConversationList";
+import { SwarmFeedError, useSwarmEntryWords } from "./SwarmEntryParts";
 import type { Swarm } from "./swarm-record";
 import { isOlderEntry, type SwarmFeedState } from "./useSwarmFeed";
 
-const EVERY_WORKER = "all";
-/** This close to the end counts as reading the newest. */
-const BOTTOM_SLACK_PX = 16;
 const NOTHING_SEEN = { at: new Date(0).toISOString(), id: "" };
 
-/** What was said, oldest at the top. A new line arrives at the bottom without moving someone who scrolled up. */
-export function SwarmUpdates({ swarm, feed, viewKey, visible, onOpenEntry }: {
+/** What was said, by who spoke with whom: the conversations, or the one that is open. */
+export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent, takeFocus, onOpenEntry }: {
 	swarm: Swarm;
 	feed: SwarmFeedState;
 	viewKey: string;
 	/** On screen: a panel held hidden has not been looked at. */
 	visible: boolean;
+	orchestratorAgent?: string;
+	/** Set by what leads here or to a conversation, which brings the keyboard along. */
+	takeFocus: RefObject<boolean>;
 	/** Undefined for an entry that opens nothing. */
 	onOpenEntry: (update: SwarmUpdate) => (() => void) | undefined;
 }) {
 	const { t } = useTranslation();
 	const words = useSwarmEntryWords(swarm);
-	const { filter } = useSwarmView(viewKey);
+	const { filter, open, read, seen } = useSwarmView(viewKey);
 	const all = swarmUpdates(swarm, feed.entries);
-	const shown = filter ? all.filter((update) => update.from.sessionId === filter || update.to?.sessionId === filter) : all;
+	const conversations = swarmConversations(swarm, all).filter((conversation) => !filter || isConversationOf(conversation, filter));
+	const selected = conversations.find(({ key }) => key === open);
 
-	// What was newest when the person last looked: the divider stands above what came since.
+	// What was newest when the list was last looked at, or on a first look what was there.
 	const [since, setSince] = useState(() => readSwarmView(viewKey).seen);
 	const wasVisible = useRef(visible);
 	useEffect(() => {
-		if (visible && !wasVisible.current) setSince(readSwarmView(viewKey).seen);
+		if ((visible && !wasVisible.current) || !since) setSince(seen);
 		wasVisible.current = visible;
-	}, [visible, viewKey]);
-	const firstNew = since ? shown.find((update) => isOlderEntry(since, update))?.id : undefined;
-
-	const list = useRef<HTMLDivElement>(null);
-	const atBottom = useRef(true);
-	const fromBottom = useRef(0);
-	const firstId = useRef<string>(undefined);
-	const [away, setAway] = useState(false);
-	const measure = () => {
-		const element = list.current!;
-		fromBottom.current = element.scrollHeight - element.scrollTop;
-		atBottom.current = fromBottom.current - element.clientHeight < BOTTOM_SLACK_PX;
-		setAway(!atBottom.current);
-	};
-	const toBottom = () => {
-		const element = list.current!;
-		element.scrollTop = element.scrollHeight;
-		atBottom.current = true;
-		setAway(false);
+	}, [visible, since, seen]);
+	const readUpTo = (key: string) => laterMark(read?.[key], since);
+	const isNew = ({ key, updates }: Conversation) => {
+		const mark = readUpTo(key);
+		return Boolean(mark && isOlderEntry(mark, updates.at(-1)!));
 	};
 	const newest = all.at(-1);
-	useLayoutEffect(() => {
-		const element = list.current!;
-		if (atBottom.current) element.scrollTop = element.scrollHeight;
-		// Older ones arrived above: keep what was being read where it was.
-		else if (shown[0]?.id !== firstId.current) element.scrollTop = element.scrollHeight - fromBottom.current;
-		fromBottom.current = element.scrollHeight - element.scrollTop;
-		firstId.current = shown[0]?.id;
-	});
-	// A question arriving above, or a resized panel, leaves someone at the end there.
-	useEffect(() => {
-		const observer = new ResizeObserver(() => {
-			if (atBottom.current && list.current) list.current.scrollTop = list.current.scrollHeight;
-		});
-		observer.observe(list.current!);
-		return () => observer.disconnect();
-	}, []);
 	// A list looked at while empty has seen nothing, so all that follows is new.
 	const newestAt = newest?.at ?? (feed.loaded ? NOTHING_SEEN.at : undefined);
 	const newestId = newest?.id ?? NOTHING_SEEN.id;
+	const listed = visible && !selected && !filter;
 	useEffect(() => {
-		if (visible && !away && newestAt) patchSwarmView(viewKey, { seen: { at: newestAt, id: newestId } });
-	}, [visible, away, newestAt, newestId, viewKey]);
-	const seen = useSwarmView(viewKey).seen;
-	const unseen = away && seen ? shown.filter((update) => isOlderEntry(seen, update)).length : 0;
+		if (listed && newestAt) patchSwarmView(viewKey, { seen: { at: newestAt, id: newestId } });
+	}, [listed, newestAt, newestId, viewKey]);
 
-	const workers = swarm.workers.filter((worker) => worker.sessionId);
-	return (
-		<div className="flex min-h-0 flex-1 flex-col gap-2">
-			<div className="flex min-w-0 items-center justify-between gap-2">
-				<Select
-					value={filter ?? EVERY_WORKER}
-					onValueChange={(value) => {
-						atBottom.current = true;
-						setAway(false);
-						patchSwarmView(viewKey, { filter: value === EVERY_WORKER ? undefined : value });
+	const place = useRef<SwarmListPlace>(undefined);
+	const returnTo = useRef<string>(undefined);
+	const clear = useRef<HTMLButtonElement>(null);
+	const view = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		if (takeFocus.current) clear.current?.focus();
+		takeFocus.current = false;
+	}, [takeFocus]);
+	const showAll = () => {
+		place.current = undefined;
+		patchSwarmView(viewKey, { filter: undefined });
+		view.current?.focus({ preventScroll: true });
+	};
+	const agentOf = (sessionId: string) => swarm.workers.find((worker) => worker.sessionId === sessionId)?.agent ?? (words.isOrchestrator(sessionId) ? orchestratorAgent : undefined);
+
+	const readingEarlier = feed.loaded && feed.hasEarlier && !feed.failed && !feed.earlierStopped;
+	const body = () => {
+		if (selected) {
+			return (
+				<SwarmConversation
+					key={selected.key}
+					conversation={selected}
+					words={words}
+					visible={visible}
+					readUpTo={readUpTo(selected.key)}
+					agentOf={agentOf}
+					takeFocus={takeFocus}
+					onRead={(mark) => patchSwarmView(viewKey, { read: { ...readSwarmView(viewKey).read, [selected.key]: mark } })}
+					onBack={() => {
+						returnTo.current = selected.key;
+						patchSwarmView(viewKey, { open: undefined });
 					}}
-				>
-					<SelectTrigger size="sm" className="min-w-0 max-w-full" aria-label={t("swarm.feed.filter")}>
-						<SelectValue />
-					</SelectTrigger>
-					<SelectContent>
-						<SelectItem value={EVERY_WORKER}>{t("swarm.feed.allWorkers")}</SelectItem>
-						{workers.map((worker) => (
-							<SelectItem key={worker.sessionId} value={worker.sessionId!}>
-								{worker.name}
-							</SelectItem>
-						))}
-					</SelectContent>
-				</Select>
-				{feed.hasEarlier ? (
-					<Button size="sm" type="button" variant="quiet" className="shrink-0" disabled={feed.loadingEarlier} onClick={feed.loadEarlier}>
-						{t("swarm.feed.loadEarlier")}
+					onOpenEntry={onOpenEntry}
+				/>
+			);
+		}
+		if (conversations.length > 0) {
+			return (
+				<SwarmConversationList
+					conversations={conversations}
+					words={words}
+					isNew={isNew}
+					agentOf={agentOf}
+					place={place}
+					returnTo={returnTo}
+					onOpen={(key) => {
+						takeFocus.current = true;
+						patchSwarmView(viewKey, { open: key });
+					}}
+				/>
+			);
+		}
+		if (!feed.loaded) {
+			if (!feed.failed) return <SwarmBlank role="status" busy title={t("swarm.feed.loading")} />;
+			return (
+				<SwarmBlank role="alert" title={t("swarm.feed.failed")} line={t("swarm.feed.failedLine")}>
+					<Button className="max-md:min-h-11" size="sm" type="button" variant="secondary" onClick={feed.retry}>
+						{t("decisions.retry")}
 					</Button>
-				) : null}
-			</div>
-			<SwarmFeedError feed={feed} />
-			{unseen > 0 ? (
-				<Button size="sm" type="button" variant="quiet" className="self-center" onClick={toBottom}>
-					{t("swarm.feed.newCount", { ...VALUES_AS_TYPED, count: unseen })}
-					<ArrowDown aria-hidden="true" className="size-icon-sm" />
+				</SwarmBlank>
+			);
+		}
+		// Older pages may still bring one.
+		if (feed.hasEarlier) return null;
+		if (!filter) return <SwarmBlank role="status" title={t("swarm.feed.noneYet")} line={t("swarm.feed.noneYetLine")} />;
+		return (
+			<SwarmBlank role="status" title={t("swarm.feed.noMatch")}>
+				<Button className="max-md:min-h-11" size="sm" type="button" variant="secondary" onClick={showAll}>
+					{t("swarm.feed.showAll")}
 				</Button>
+			</SwarmBlank>
+		);
+	};
+	return (
+		<div ref={view} tabIndex={-1} className="flex min-h-0 flex-1 flex-col gap-2 outline-none">
+			{filter && !selected ? (
+				<div className="flex min-w-0 items-center justify-between gap-2">
+					<Button ref={clear} className="shrink-0 max-md:min-h-11" size="sm" type="button" variant="quiet" onClick={showAll}>
+						<ChevronLeft aria-hidden="true" className="size-icon-sm" />
+						{t("swarm.feed.allUpdates")}
+					</Button>
+					<span className="min-w-0 text-right text-xs text-muted-foreground wrap-anywhere">{words.name({ sessionId: filter })}</span>
+				</div>
 			) : null}
-			<div ref={list} onScroll={measure} className="board-scrollbar min-h-0 flex-1 overflow-y-auto overscroll-contain" data-testid="swarm-updates">
-				{feed.reportsMissing ? <p className="border-t border-border py-1.5 text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null}
-				<ul aria-label={t("swarm.feed.list")} className="flex flex-col">
-					{shown.map((update) => {
-						const open = onOpenEntry(update);
-						const content = (
-							<>
-								<span className="flex min-w-0 flex-1 flex-col gap-1">
-									<SwarmRoute from={words.name(update.from)} to={update.to && words.name(update.to)} />
-									<span className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(update)}</span>
-								</span>
-								<span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
-									<time className="whitespace-nowrap tabular-nums" dateTime={update.at}>
-										{words.time(update)}
-									</time>
-									<span className="text-right">{words.kind(update)}</span>
-								</span>
-							</>
-						);
-						const row = "flex w-full items-start gap-x-2 rounded-md px-1.5 py-2.5";
-						return (
-							<li key={update.id}>
-								{update.id === firstNew ? (
-									<p className="flex items-center gap-2 py-1 text-xs text-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">
-										{t("swarm.feed.new")}
-									</p>
-								) : null}
-								{open ? (
-									<Pressable className={`${row} hover:bg-interactive-hover focus-visible:bg-interactive-hover`} onClick={open}>
-										{content}
-									</Pressable>
-								) : (
-									<div className={row}>{content}</div>
-								)}
-							</li>
-						);
-					})}
-				</ul>
-			</div>
+			{feed.loaded && !feed.earlierStopped ? <SwarmFeedError feed={feed} /> : null}
+			{feed.earlierStopped ? (
+				<div role="alert" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+					{t("swarm.replay.stopped")}
+					<Button className="max-md:min-h-11" size="sm" type="button" variant="secondary" onClick={feed.retry}>
+						{t("decisions.retry")}
+					</Button>
+				</div>
+			) : null}
+			{readingEarlier ? (
+				<p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+					<Spinner />
+					{t("swarm.feed.loadingEarlier")}
+				</p>
+			) : null}
+			{feed.reportsMissing ? <p className="text-xs text-muted-foreground">{t("swarm.feed.gaps")}</p> : null}
+			{body()}
+		</div>
+	);
+}
+
+/** What stands where the conversations would. */
+function SwarmBlank({ role, title, line, busy, children }: { role: "status" | "alert"; title: string; line?: string; busy?: boolean; children?: ReactNode }) {
+	return (
+		<div role={role} className="m-auto flex flex-col items-center gap-1 px-3 py-6 text-center text-sm text-muted-foreground">
+			{busy ? (
+				<p className="flex items-center gap-2">
+					<Spinner />
+					{title}
+				</p>
+			) : (
+				<p className="text-subtitle font-medium text-foreground">{title}</p>
+			)}
+			{line ? <p>{line}</p> : null}
+			{children ? <div className="mt-2">{children}</div> : null}
 		</div>
 	);
 }

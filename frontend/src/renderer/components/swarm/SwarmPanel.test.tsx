@@ -137,7 +137,7 @@ describe("SwarmPanel", () => {
 		expect(row).toHaveTextContent("Tab reaches the picker.");
 	});
 
-	it("opens a worker's chat from its row, with the mouse or the keyboard", async () => {
+	it("opens a worker's updates from its row with the keyboard", async () => {
 		draw(swarm());
 		await screen.findByRole("tab", { name: "Workers" });
 		// The tabs come first, then the row.
@@ -147,7 +147,9 @@ describe("SwarmPanel", () => {
 		await userEvent.tab();
 		expect(screen.getByRole("button", { name: /Keyboard review/ })).toHaveFocus();
 		await userEvent.keyboard("{Enter}");
-		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "w1" } });
+		expect(screen.getByRole("tab", { name: "Updates" })).toHaveAttribute("aria-selected", "true");
+		expect(screen.getByRole("button", { name: "All updates" })).toHaveFocus();
+		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
 	it("waits for workers before the first one", () => {

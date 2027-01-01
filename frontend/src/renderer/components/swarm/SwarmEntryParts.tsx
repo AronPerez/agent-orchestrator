@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
 import { ArrowRight } from "@/components/app-icons";
+import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { stripSteerSenderPrefix } from "../chat/ChatTimelineItems";
 import { Button } from "../ui/button";
-import { isSwarmOrchestrator, type SwarmUpdate } from "./swarm-feed";
+import { isSwarmOrchestrator, type SwarmConversation, type SwarmUpdate } from "./swarm-feed";
 import type { Swarm } from "./swarm-record";
 import type { SwarmFeedState } from "./useSwarmFeed";
 
@@ -23,6 +24,12 @@ export function useSwarmEntryWords(swarm: Swarm) {
 		// A kind added since this app was built is shown without a word.
 		return "";
 	};
+	/** Both sides of a conversation, the one who spoke last first. The second is absent where nobody received it. */
+	const sides = (conversation: SwarmConversation): [string, string?] => {
+		const last = conversation.updates.at(-1)!;
+		if (last.to) return [name(last.from), name(last.to)];
+		return last.kind === "question" ? [name(last.from), t("swarm.feed.you")] : [t("swarm.feed.reportsOf", { ...VALUES_AS_TYPED, name: name(last.from) })];
+	};
 	const format = new Intl.DateTimeFormat(i18n.language, { hour: "numeric", minute: "2-digit" });
 	const time = (update: SwarmUpdate) => format.format(new Date(update.at));
 	// What `ao send` puts in front of a message names the sender, which the line already does.
@@ -30,7 +37,7 @@ export function useSwarmEntryWords(swarm: Swarm) {
 		const said = stripSteerSenderPrefix(update.text, update.from.sessionId);
 		return update.truncated ? `${said}…` : said;
 	};
-	return { name, kind, time, text };
+	return { name, kind, sides, time, text, isOrchestrator: (sessionId: string) => isSwarmOrchestrator(swarm, sessionId) };
 }
 
 /** Who said something to whom. A question has no receiver. */

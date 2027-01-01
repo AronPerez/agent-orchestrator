@@ -46,6 +46,7 @@ type FeedPage = (cursor: string | null) => object | null;
 
 async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open", feed?: FeedPage, workers = swarm(state).workers, feedAnswers?: Promise<void>) {
 	const record = { ...swarm(state), workers };
+
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width, height: 844 });
 	await page.addInitScript(() => localStorage.setItem("ao.activeTime.v1", "0"));
@@ -195,6 +196,8 @@ test("@P1 a worker opened from the filled panel shows its chat, though its own p
 	await page.goto(`/#/projects/${projectId}/sessions/${sessionId}`);
 
 	await panel.getByTestId("swarm-panel").getByRole("button", { name: /Backoff timing/ }).click();
+	await panel.getByRole("button", { name: /^Backoff timing · Reports/ }).click();
+	await panel.getByTestId("swarm-updates").getByRole("button", { name: /Retries now wait longer/ }).click();
 	await expect(page).toHaveURL(/worker-backoff/);
 	await expect(panel).toBeHidden();
 	await expect(page.getByText(workerBrief)).toBeInViewport();
@@ -289,4 +292,96 @@ test("@P1 Replay fits every width while older updates load, with room to touch o
 			);
 		await expect.poll(small, `too small to touch at ${width}`).toEqual([]);
 	}
+});
+
+
+const said = (minute: number, from: string, to: string, text = `Line ${minute}`) => ({
+	id: `message:m${minute}`,
+	at: new Date(Date.UTC(2026, 2, 4, 9, minute)).toISOString(),
+	kind: "message",
+	from: { sessionId: from },
+	to: { sessionId: to },
+	text,
+	mayBeOtherWork: false,
+	truncated: false,
+	chat: { sessionId: to, sequence: minute },
+});
+
+for (const width of [320, 390, 768, 1280, 1920]) {
+	test(`@P1 the swarm's conversations fit, and can be pressed, at ${width} px`, async ({ page }) => {
+		const long = "extra-long-size-label-".repeat(17);
+		await openChatWithSwarm(page, width, "open", () => ({ entries: [said(3, "worker-backoff", "worker-tests", long), said(2, "worker-docs", `${projectId}-orchestrator`), said(1, "worker-tests", "worker-backoff")], gaps: { deletedSessions: [], reportsMayBeMissing: false } }));
+		const panel = page.getByTestId("swarm-panel");
+		const sideways = () => panel.evaluate((element) => Math.max(...[element, ...element.querySelectorAll("*")].map((part) => (getComputedStyle(part).overflowX === "auto" || part === element ? part.scrollWidth - part.clientWidth : 0))));
+		const targets = async () => {
+			if (width >= 768) return;
+			for (const button of await panel.getByRole("button").all()) expect((await button.boundingBox())!.height, (await button.textContent()) ?? "").toBeGreaterThanOrEqual(44);
+		};
+		await panel.getByRole("tab", { name: "Updates", exact: true }).click();
+		await expect(panel.getByTestId("swarm-conversations").getByRole("button")).toHaveCount(2);
+		expect(await sideways()).toBeLessThanOrEqual(0);
+		await targets();
+		await panel.getByRole("button", { name: /^Backoff timing, Upload tests/ }).click();
+		await expect(panel.getByRole("button", { name: "Conversations", exact: true })).toBeFocused();
+		await expect(panel.getByText("2 updates")).toBeVisible();
+		expect(await sideways()).toBeLessThanOrEqual(0);
+		await targets();
+		await page.keyboard.press("Escape");
+		await panel.getByRole("tab", { name: "Workers", exact: true }).click();
+		await panel.getByRole("button", { name: /Retry notes/ }).click();
+		await expect(panel.getByTestId("swarm-conversations").getByRole("button")).toHaveCount(1);
+		expect(await sideways()).toBeLessThanOrEqual(0);
+		await targets();
+	});
+}
+
+test("@P1 a new message moves no conversation under the reader, and coming back from one keeps the place", async ({ page }) => {
+	const ids = ["worker-backoff", "worker-tests", "worker-docs"];
+	// Each worker with the orchestrator, with each other, with the person and with nobody.
+	const pairs = [
+		...ids.map((id) => [id, `${projectId}-orchestrator`] as const),
+		...ids.map((id, index) => [id, ids[(index + 1) % 3]!] as const),
+		...ids.flatMap((id) => [[id, "question"], [id, "report"]] as const),
+	];
+	const entry = (minute: number, [from, to]: readonly [string, string]) => {
+		const { to: receiver, ...rest } = said(minute, from, to);
+		return to === "question" || to === "report" ? { ...rest, kind: to, state: to === "question" ? "resolved" : "done" } : { ...rest, to: receiver };
+	};
+	const entries = pairs.map((pair, index) => entry(index + 1, pair)).reverse();
+	await openChatWithSwarm(page, 1280, "open", () => ({ entries, gaps: { deletedSessions: [], reportsMayBeMissing: false } }));
+	await page.setViewportSize({ width: 1280, height: 480 });
+	const panel = page.getByTestId("swarm-panel");
+	await panel.getByRole("tab", { name: "Updates", exact: true }).click();
+	const list = panel.getByTestId("swarm-conversations");
+	await expect(list.getByRole("button")).toHaveCount(12);
+	await list.evaluate((element) => element.scrollTo(0, 220));
+	expect(await list.evaluate((element) => element.scrollTop)).toBe(220);
+	const top = async (name: RegExp) => (await list.getByRole("button", { name }).boundingBox())!.y;
+	// The first row that is wholly in view.
+	const label = await list.evaluate((element) => {
+		const edge = element.getBoundingClientRect().top;
+		return [...element.querySelectorAll("button")].find((button) => button.getBoundingClientRect().top >= edge)!.getAttribute("aria-label")!;
+	});
+	const name = new RegExp(`^${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+	const before = await top(name);
+
+	entries.unshift(entry(30, pairs[0]!));
+	await expect(list.getByRole("button").first()).toHaveAccessibleName(/Line 30/, { timeout: 15_000 });
+	expect(Math.abs((await top(name)) - before)).toBeLessThan(1);
+
+	await list.getByRole("button", { name }).click();
+	await panel.getByRole("button", { name: "Conversations", exact: true }).click();
+	await expect(list.getByRole("button", { name })).toBeFocused();
+	expect(Math.abs((await top(name)) - before)).toBeLessThan(1);
+
+	// The row in use stays too, though the list stands at its top.
+	await list.evaluate((element) => element.scrollTo(0, 0));
+	const first = list.getByRole("button", { name: /Line 30/ });
+	await first.focus();
+	const place = (await first.boundingBox())!.y;
+	entries.unshift(entry(31, pairs[1]!));
+	await expect(list.getByRole("button").first()).toHaveAccessibleName(/Line 31/, { timeout: 15_000 });
+	await expect(first).toBeFocused();
+	expect(Math.abs((await first.boundingBox())!.y - place)).toBeLessThan(1);
+
 });
