@@ -82,12 +82,21 @@ func (q *Queries) CountSwarmRetries(ctx context.Context, sessionIds string) (int
 	return count, err
 }
 
-const countSwarmSubagents = `-- name: CountSwarmSubagents :one
-SELECT COUNT(*) FROM sessions WHERE parent_session_id = ?1 AND kind = 'subagent'
+const countSwarmUnplacedUsage = `-- name: CountSwarmUnplacedUsage :one
+SELECT COUNT(*) FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = ?1 AND (mue.created_at IS NULL
+    OR ub.harness = 'goose' AND mue.created_at >= ?2 AND mue.created_at < ?3)
 `
 
-func (q *Queries) CountSwarmSubagents(ctx context.Context, sessionID string) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countSwarmSubagents, sessionID)
+type CountSwarmUnplacedUsageParams struct {
+	SessionID    domain.SessionID
+	BeforeSecond sql.NullTime
+	Before       sql.NullTime
+}
+
+// What that leaves out though it may be from before.
+func (q *Queries) CountSwarmUnplacedUsage(ctx context.Context, arg CountSwarmUnplacedUsageParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countSwarmUnplacedUsage, arg.SessionID, arg.BeforeSecond, arg.Before)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -340,8 +349,20 @@ func (q *Queries) MarkSwarmTurnsStopped(ctx context.Context, arg MarkSwarmTurnsS
 const reopenSwarmsForGoalRetry = `-- name: ReopenSwarmsForGoalRetry :exec
 UPDATE swarm_requests
 SET state = 'open', ended_at = NULL, reason = '', reason_code = '', stopped_by_session_id = ''
-WHERE state IN ('failed', 'stopped')
-  AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
+WHERE (state IN ('failed', 'stopped')
+       AND turn_id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j))
+   OR (state = 'failed' AND EXISTS (
+       SELECT 1 FROM json_each(swarm_requests.workers_json) AS w
+       CROSS JOIN reports AS r ON r.session_id = json_extract(w.value, '$.sessionId')
+       JOIN conversation_turns AS t ON t.id = r.delivered_turn_id
+       WHERE json_extract(w.value, '$.reused') IS NULL
+         AND r.delivery_state = 'acknowledged'
+         AND r.created_at BETWEEN swarm_requests.requested_at AND swarm_requests.ended_at
+         AND t.handled_by_session_id = swarm_requests.recipient_session_id
+         AND (t.promoted_to_turn_id IS NULL OR t.batch_delivery_kind = 'drain')
+         AND COALESCE(t.promoted_to_turn_id, t.id) IN (
+             SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j
+         )))
 `
 
 // The goal's own turn sent again is followed again, stopped or not.
@@ -847,6 +868,74 @@ func (q *Queries) SelectSwarmStopTargets(ctx context.Context, sessionID domain.S
 	return items, nil
 }
 
+const selectSwarmSubagentStarts = `-- name: SelectSwarmSubagentStarts :many
+SELECT sessions.created_at FROM sessions
+WHERE sessions.parent_session_id = ?1 AND kind = 'subagent'
+UNION ALL
+SELECT swarm_deleted_subagent_starts.created_at FROM swarm_deleted_subagent_starts
+WHERE swarm_deleted_subagent_starts.parent_session_id = ?1
+`
+
+func (q *Queries) SelectSwarmSubagentStarts(ctx context.Context, sessionID string) ([]time.Time, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmSubagentStarts, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var created_at time.Time
+		if err := rows.Scan(&created_at); err != nil {
+			return nil, err
+		}
+		items = append(items, created_at)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmTerminalSwitches = `-- name: SelectSwarmTerminalSwitches :many
+SELECT created_at, completed_at, phase FROM session_interface_transitions
+WHERE session_id = ?1
+    AND ((target_mode = 'tui' AND phase NOT IN ('failed', 'cancelled')) OR (source_mode = 'tui' AND phase <> 'completed'))
+`
+
+type SelectSwarmTerminalSwitchesRow struct {
+	CreatedAt   time.Time
+	CompletedAt sql.NullTime
+	Phase       domain.SessionInterfaceTransitionPhase
+}
+
+// One to chat that did not complete leaves the session in its terminal, and one to
+// a terminal that failed or was cancelled leaves it in its chat.
+func (q *Queries) SelectSwarmTerminalSwitches(ctx context.Context, sessionID domain.SessionID) ([]SelectSwarmTerminalSwitchesRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmTerminalSwitches, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmTerminalSwitchesRow{}
+	for rows.Next() {
+		var i SelectSwarmTerminalSwitchesRow
+		if err := rows.Scan(&i.CreatedAt, &i.CompletedAt, &i.Phase); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const selectSwarmTurnFacts = `-- name: SelectSwarmTurnFacts :many
 SELECT CAST(id || ' ' || state AS TEXT)
 FROM conversation_turns
@@ -884,14 +973,15 @@ func (q *Queries) SelectSwarmTurnFacts(ctx context.Context, arg SelectSwarmTurnF
 }
 
 const selectSwarmTurnStarts = `-- name: SelectSwarmTurnStarts :many
-SELECT id, started_at, rolled_back_at FROM conversation_turns
+SELECT id, started_at, rolled_back_at, promoted_to_turn_id FROM conversation_turns
 WHERE conversation_id = ?1 AND started_at IS NOT NULL
 `
 
 type SelectSwarmTurnStartsRow struct {
-	ID           string
-	StartedAt    sql.NullTime
-	RolledBackAt sql.NullTime
+	ID               string
+	StartedAt        sql.NullTime
+	RolledBackAt     sql.NullTime
+	PromotedToTurnID sql.NullString
 }
 
 func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID string) ([]SelectSwarmTurnStartsRow, error) {
@@ -903,7 +993,12 @@ func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID stri
 	items := []SelectSwarmTurnStartsRow{}
 	for rows.Next() {
 		var i SelectSwarmTurnStartsRow
-		if err := rows.Scan(&i.ID, &i.StartedAt, &i.RolledBackAt); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.StartedAt,
+			&i.RolledBackAt,
+			&i.PromotedToTurnID,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -918,20 +1013,22 @@ func (q *Queries) SelectSwarmTurnStarts(ctx context.Context, conversationID stri
 }
 
 const selectSwarmTurns = `-- name: SelectSwarmTurns :many
-SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id
+SELECT id, handled_by_session_id, state, requested_at, started_at, completed_at, stopped_at, stopped_by_session_id,
+    batch_delivery_steer_id
 FROM conversation_turns
 WHERE id IN (SELECT CAST(j.value AS TEXT) FROM json_each(CAST(?1 AS TEXT)) AS j)
 `
 
 type SelectSwarmTurnsRow struct {
-	ID                 string
-	HandledBySessionID domain.SessionID
-	State              domain.TurnState
-	RequestedAt        time.Time
-	StartedAt          sql.NullTime
-	CompletedAt        sql.NullTime
-	StoppedAt          sql.NullTime
-	StoppedBySessionID string
+	ID                   string
+	HandledBySessionID   domain.SessionID
+	State                domain.TurnState
+	RequestedAt          time.Time
+	StartedAt            sql.NullTime
+	CompletedAt          sql.NullTime
+	StoppedAt            sql.NullTime
+	StoppedBySessionID   string
+	BatchDeliverySteerID string
 }
 
 func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]SelectSwarmTurnsRow, error) {
@@ -952,6 +1049,82 @@ func (q *Queries) SelectSwarmTurns(ctx context.Context, turnIds string) ([]Selec
 			&i.CompletedAt,
 			&i.StoppedAt,
 			&i.StoppedBySessionID,
+			&i.BatchDeliverySteerID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const selectSwarmUsageBefore = `-- name: SelectSwarmUsageBefore :many
+SELECT ub.harness, mue.model_id,
+    CAST(COUNT(*) AS INTEGER) AS event_count,
+    CAST(COALESCE(SUM(mue.input_tokens), 0) AS INTEGER) AS input_tokens,
+    CAST(COUNT(mue.input_tokens) AS INTEGER) AS known_input_count,
+    CAST(COALESCE(SUM(mue.cached_input_tokens), 0) AS INTEGER) AS cached_input_tokens,
+    CAST(COUNT(mue.cached_input_tokens) AS INTEGER) AS known_cached_input_count,
+    CAST(COALESCE(SUM(mue.output_tokens), 0) AS INTEGER) AS output_tokens,
+    CAST(COUNT(mue.output_tokens) AS INTEGER) AS known_output_count,
+    CAST(COUNT(mue.estimated_cost_nanos) AS INTEGER) AS priced_event_count,
+    CAST(COALESCE(SUM(mue.estimated_cost_nanos), 0) AS INTEGER) AS priced_total_nanos
+FROM model_usage_events AS mue JOIN usage_bindings AS ub ON ub.id = mue.binding_id
+WHERE ub.session_id = ?1 AND mue.created_at < ?2
+    AND (ub.harness <> 'goose' OR mue.created_at < ?3)
+GROUP BY ub.harness, mue.model_id
+ORDER BY SUM(mue.input_tokens + mue.output_tokens) DESC, ub.harness, mue.model_id
+`
+
+type SelectSwarmUsageBeforeParams struct {
+	SessionID    domain.SessionID
+	Before       sql.NullTime
+	BeforeSecond sql.NullTime
+}
+
+type SelectSwarmUsageBeforeRow struct {
+	Harness               domain.AgentHarness
+	ModelID               string
+	EventCount            int64
+	InputTokens           int64
+	KnownInputCount       int64
+	CachedInputTokens     int64
+	KnownCachedInputCount int64
+	OutputTokens          int64
+	KnownOutputCount      int64
+	PricedEventCount      int64
+	PricedTotalNanos      int64
+}
+
+// What a session used by then, for each model. An event with no time is left out,
+// and one from Goose, which keeps whole seconds, from the start of that second on.
+func (q *Queries) SelectSwarmUsageBefore(ctx context.Context, arg SelectSwarmUsageBeforeParams) ([]SelectSwarmUsageBeforeRow, error) {
+	rows, err := q.db.QueryContext(ctx, selectSwarmUsageBefore, arg.SessionID, arg.Before, arg.BeforeSecond)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SelectSwarmUsageBeforeRow{}
+	for rows.Next() {
+		var i SelectSwarmUsageBeforeRow
+		if err := rows.Scan(
+			&i.Harness,
+			&i.ModelID,
+			&i.EventCount,
+			&i.InputTokens,
+			&i.KnownInputCount,
+			&i.CachedInputTokens,
+			&i.KnownCachedInputCount,
+			&i.OutputTokens,
+			&i.KnownOutputCount,
+			&i.PricedEventCount,
+			&i.PricedTotalNanos,
 		); err != nil {
 			return nil, err
 		}

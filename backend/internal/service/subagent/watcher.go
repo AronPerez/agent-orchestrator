@@ -31,6 +31,7 @@ type Store interface {
 	ListAllSessions(context.Context) ([]domain.SessionRecord, error)
 	SubagentOutcomes(context.Context, domain.SessionID) ([]domain.SubagentOutcome, error)
 	PendingInteractions(context.Context, domain.SessionID) ([]domain.PendingInteraction, error)
+	ListLatestTurnOutcomes(context.Context, []domain.SessionID) (map[domain.SessionID]domain.SessionLatestTurnOutcome, error)
 	AwaitsSubagents(context.Context, domain.SessionID) (bool, error)
 	AbandonSubagentReports(context.Context, domain.SessionID) error
 	AbandonReportsFrom(context.Context, domain.SessionID, domain.ReportState) error
@@ -67,7 +68,7 @@ type Watcher struct {
 	mu sync.Mutex
 	// due holds when to look at a session next.
 	due map[domain.SessionID]time.Time
-	// other holds sessions known not to be subagents.
+	// other holds sessions known not to be subagents, or to be tab chats, which report to nobody.
 	other map[domain.SessionID]bool
 	// stopped holds subagents stopped along with their parent, which want no report of it.
 	stopped map[domain.SessionID]bool
@@ -208,7 +209,7 @@ func (w *Watcher) check(ctx context.Context, id domain.SessionID) (time.Duration
 		w.lookAtParent(rec)
 		return 0, errors.Join(w.store.AbandonSubagentReports(ctx, id), w.sessions.EndSubagents(ctx, id))
 	}
-	if rec.Kind != domain.KindSubagent {
+	if rec.Kind != domain.KindSubagent || rec.IsTabChat() {
 		w.mu.Lock()
 		w.other[id] = true
 		w.mu.Unlock()
@@ -241,7 +242,11 @@ func (w *Watcher) checkSubagent(ctx context.Context, rec domain.SessionRecord) (
 	case rec.Activity.State == domain.ActivityActive:
 		return 0, w.store.AbandonReportsFrom(ctx, rec.ID, domain.ReportNeedsInput)
 	case rec.Activity.State == domain.ActivityWaitingInput || rec.Activity.State == domain.ActivityBlocked:
-		return 0, w.fileQuestions(ctx, rec)
+		if failed, err := w.waitsOnFailure(ctx, rec); err != nil {
+			return 0, err
+		} else if !failed {
+			return 0, w.fileQuestions(ctx, rec)
+		}
 	}
 	if err := w.store.AbandonReportsFrom(ctx, rec.ID, domain.ReportNeedsInput); err != nil {
 		return 0, err
@@ -264,6 +269,28 @@ func (w *Watcher) checkSubagent(ctx context.Context, rec domain.SessionRecord) (
 		return 0, err
 	}
 	return 0, nil
+}
+
+// waitsOnFailure reports a subagent that waits for input only because its newest turn
+// failed: it asks nothing, so its parent hears of the turn as of any other that ended.
+// A refused sign-in is left out: the app sends that message again after the sign-in.
+func (w *Watcher) waitsOnFailure(ctx context.Context, rec domain.SessionRecord) (bool, error) {
+	if rec.Activity.State != domain.ActivityWaitingInput {
+		return false, nil
+	}
+	if pending, err := w.store.PendingInteractions(ctx, rec.ID); err != nil || len(pending) > 0 {
+		return false, err
+	}
+	outcomes, err := w.store.SubagentOutcomes(ctx, rec.ID)
+	if err != nil || len(outcomes) == 0 || outcomes[len(outcomes)-1].State != domain.TurnStateFailed {
+		return false, err
+	}
+	latest, err := w.store.ListLatestTurnOutcomes(ctx, []domain.SessionID{rec.ID})
+	if err != nil {
+		return false, err
+	}
+	failure := latest[rec.ID].Failure
+	return failure == nil || failure.FailureCode != domain.ConversationFailureAuthRequired, nil
 }
 
 // outcomes returns a subagent's turns, and whether it has finished with them.
@@ -328,7 +355,7 @@ func (w *Watcher) Result(ctx context.Context, id, caller domain.SessionID) (Resu
 	if err != nil {
 		return Result{}, err
 	}
-	if !found || rec.Kind != domain.KindSubagent {
+	if !found || rec.Kind != domain.KindSubagent || rec.IsTabChat() {
 		return Result{}, ErrNotSubagent
 	}
 	finished := func(state, text, reportID string, file func() error) (Result, error) {
@@ -346,6 +373,11 @@ func (w *Watcher) Result(ctx context.Context, id, caller domain.SessionID) (Resu
 	case rec.ProvisionState.IsProvisioning() || rec.Activity.State == domain.ActivityActive:
 		return Result{State: "working"}, nil
 	case rec.Activity.State.NeedsInput():
+		if failed, err := w.waitsOnFailure(ctx, rec); err != nil {
+			return Result{}, err
+		} else if failed {
+			break
+		}
 		pending, err := w.store.PendingInteractions(ctx, id)
 		if err != nil || len(pending) == 0 {
 			return Result{State: "needs_input"}, err
@@ -483,7 +515,7 @@ func (w *Watcher) StopTree(ctx context.Context, id domain.SessionID) (bool, erro
 	}
 	children := map[domain.SessionID][]domain.SessionRecord{}
 	for _, session := range sessions {
-		if session.Kind == domain.KindSubagent && !session.IsTerminated {
+		if session.Kind == domain.KindSubagent && !session.IsTerminated && !session.IsTabChat() {
 			children[session.ParentSessionID] = append(children[session.ParentSessionID], session)
 		}
 	}

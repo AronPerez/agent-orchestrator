@@ -5,6 +5,7 @@ ON CONFLICT (session_id, harness) DO UPDATE SET
     project_id = excluded.project_id,
     pr_url = excluded.pr_url,
     reviewer_handle_id = excluded.reviewer_handle_id,
+    idle_stopped_at = CASE WHEN excluded.reviewer_handle_id != '' THEN NULL ELSE review.idle_stopped_at END,
     agent_session_id = CASE WHEN excluded.agent_session_id != '' THEN excluded.agent_session_id ELSE review.agent_session_id END,
     reviewer_activity_state = CASE WHEN excluded.reviewer_activity_state != '' THEN excluded.reviewer_activity_state ELSE review.reviewer_activity_state END,
     reviewer_launch_id = CASE WHEN excluded.reviewer_launch_id != '' THEN excluded.reviewer_launch_id ELSE review.reviewer_launch_id END,
@@ -17,19 +18,19 @@ ON CONFLICT (session_id, harness) DO UPDATE SET
     updated_at = excluded.updated_at;
 
 -- name: GetReviewBySession :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC LIMIT 1;
 
 -- name: GetReviewBySessionAndHarness :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? AND harness = ?;
 
 -- name: GetReviewByID :one
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE id = ?;
 
 -- name: ListReviewsBySession :many
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE session_id = ? ORDER BY updated_at DESC, created_at DESC, id DESC;
 
 -- name: ListLiveReviewerHandles :many
@@ -53,7 +54,7 @@ UPDATE review SET pr_url = ?, interface_mode = ?, reviewer_handle_id = ?, agent_
     controller_generation = ?, controller_error = ?, is_archived = ?, workspace_checkout_run_id = ?, updated_at = ? WHERE id = ?;
 
 -- name: ClaimReviewChatController :execrows
-UPDATE review SET provider_conversation_id = ?, controller_generation = ?, controller_error = '', updated_at = ?
+UPDATE review SET provider_conversation_id = ?, controller_generation = ?, controller_error = '', idle_stopped_at = NULL, updated_at = ?
 WHERE id = ? AND interface_mode = 'chat' AND is_archived = FALSE;
 
 -- name: RecordReviewChatControllerError :execrows
@@ -63,14 +64,22 @@ UPDATE review SET controller_error = ?, updated_at = ? WHERE id = ? AND interfac
 UPDATE review SET controller_generation = '', updated_at = ? WHERE id = ? AND interface_mode = 'chat' AND is_archived = FALSE;
 
 -- name: ListRecoverableChatReviews :many
-SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id
+SELECT id, session_id, project_id, harness, pr_url, reviewer_handle_id, agent_session_id, reviewer_activity_state, reviewer_launch_id, interface_mode, provider_conversation_id, controller_generation, controller_error, is_archived, created_at, updated_at, workspace_checkout_run_id, idle_stopped_at
 FROM review WHERE interface_mode = 'chat' AND is_archived = FALSE AND provider_conversation_id != '' ORDER BY updated_at, id;
 
+-- name: ClearStoppedReviewerHandle :execrows
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = sqlc.arg(idle_stopped_at), updated_at = sqlc.arg(stopped_at)
+WHERE id = sqlc.arg(id) AND interface_mode = 'chat' AND NOT is_archived
+  AND reviewer_handle_id = sqlc.arg(handle_id)
+  AND reviewer_launch_id = sqlc.arg(launch_id)
+  AND controller_generation = sqlc.arg(generation)
+  AND provider_conversation_id = sqlc.arg(provider_id);
+
 -- name: ClearReviewerHandle :exec
-UPDATE review SET reviewer_handle_id = '', updated_at = CURRENT_TIMESTAMP WHERE session_id = ?;
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ?;
 
 -- name: ClearReviewerHandleByHarness :exec
-UPDATE review SET reviewer_handle_id = '', updated_at = CURRENT_TIMESTAMP WHERE session_id = ? AND harness = ?;
+UPDATE review SET reviewer_handle_id = '', idle_stopped_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE session_id = ? AND harness = ?;
 
 -- name: UpdateReviewAgentSessionID :execrows
 UPDATE review SET agent_session_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
@@ -85,8 +94,8 @@ WHERE id = ?
     OR (? = '' AND reviewer_launch_id = ''));
 
 -- name: InsertReviewRun :exec
-INSERT INTO review_run (id, review_id, session_id, batch_id, harness, trigger_source, pr_url, target_sha, status, verdict, body, github_review_id, created_at, auto_inject_review, reviewer_model, requester_session_id)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO review_run (id, review_id, session_id, batch_id, harness, trigger_source, pr_url, target_sha, status, verdict, body, github_review_id, created_at, auto_inject_review, reviewer_model, requester_session_id, reviewer_effort, instructions)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: TransitionReviewRun :execrows
 -- The one guarded write for a run's state. It changes nothing unless the run
@@ -99,6 +108,7 @@ UPDATE review_run SET
     github_review_id = COALESCE(CAST(sqlc.narg(github_review_id) AS TEXT), github_review_id),
     auto_inject_review = COALESCE(CAST(sqlc.narg(auto_inject_review) AS BOOLEAN), auto_inject_review),
     reviewer_model = COALESCE(CAST(sqlc.narg(reviewer_model) AS TEXT), reviewer_model),
+    reviewer_effort = COALESCE(CAST(sqlc.narg(reviewer_effort) AS TEXT), reviewer_effort),
     failure_reason = COALESCE(NULLIF(CAST(sqlc.arg(failure_reason) AS TEXT), ''), failure_reason),
     cancelled_by = COALESCE(NULLIF(CAST(sqlc.arg(cancelled_by) AS TEXT), ''), cancelled_by),
     launch_id = COALESCE(NULLIF(CAST(sqlc.arg(launch_id) AS TEXT), ''), launch_id),
@@ -164,39 +174,39 @@ WHERE review_id = sqlc.arg(review_id)
   AND first_activity_at IS NULL;
 
 -- name: GetReviewRun :one
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE id = ?;
 
 -- name: GetReviewRunBySessionPRAndSHA :one
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE session_id = ? AND pr_url = ? AND target_sha = ? ORDER BY created_at DESC LIMIT 1;
 
 -- name: GetReviewRunBySessionPRSHAAndHarness :one
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE session_id = ? AND pr_url = ? AND target_sha = ? AND harness = ? ORDER BY created_at DESC LIMIT 1;
 
 -- name: ListReviewRunsBySession :many
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE session_id = ? ORDER BY created_at DESC;
 
 -- name: ListActiveReviewRunsBySession :many
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE session_id = ? AND status IN ('queued', 'launching', 'running', 'cancelling') ORDER BY created_at DESC;
 
 -- name: ListActiveReviewRuns :many
 -- Every active run across the daemon, for the reaper-driven run lifecycle.
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE status IN ('queued', 'launching', 'running', 'cancelling') ORDER BY created_at ASC, id ASC;
 
 -- name: ListReviewRunsByBatch :many
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE session_id = ? AND batch_id = ? ORDER BY created_at ASC, id ASC;
 
 -- name: ListPendingReviewRunNoticesBySession :many
 -- Final passes that still owe the worker a "review done" message, oldest
 -- first so notices arrive in the order the passes were requested. A notice
 -- whose delivery failed max_attempts times has given up and is not listed.
-SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id
+SELECT id, review_id, session_id, harness, pr_url, target_sha, status, verdict, body, created_at, github_review_id, delivered_at, batch_id, auto_inject_review, trigger_source, reviewer_model, worker_notice, worker_notice_attempts, worker_notice_error, worker_notice_attempted_at, failure_reason, cancelled_by, launch_id, launching_at, started_at, first_activity_at, cancel_requested_at, ended_at, requester_session_id, reviewer_effort, instructions
 FROM review_run WHERE requester_session_id = sqlc.arg(session_id) AND worker_notice = 'pending'
   AND worker_notice_attempts < sqlc.arg(max_attempts)
 ORDER BY created_at ASC, id ASC;
@@ -211,10 +221,12 @@ WHERE review_run.worker_notice = 'pending' AND review_run.worker_notice_attempts
   AND NOT sessions.is_terminated;
 
 -- name: MarkReviewRunNoticeSent :execrows
-UPDATE review_run SET worker_notice = 'sent' WHERE id = ? AND worker_notice = 'pending';
+UPDATE review_run SET worker_notice = 'sent', delivered_at = sqlc.arg(settled_at)
+WHERE id = sqlc.arg(id) AND worker_notice = 'pending';
 
 -- name: ClearReviewRunNotice :execrows
-UPDATE review_run SET worker_notice = '' WHERE id = ? AND worker_notice = 'pending';
+UPDATE review_run SET worker_notice = '', worker_notice_attempted_at = sqlc.arg(settled_at)
+WHERE id = sqlc.arg(id) AND worker_notice = 'pending';
 
 -- name: RecordReviewRunNoticeFailure :execrows
 -- A failed delivery keeps the notice pending and records why, for the retry
@@ -375,7 +387,7 @@ WHERE status IN ('launching', 'running') AND batch_id != ''
 -- The reviewer Chat turn doing a pass's task, following a task that was batched
 -- into another turn. A turn on another branch, or one an earlier controller
 -- left settled, is not the pass's work.
-SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at
+SELECT work.id, work.conversation_id, work.branch_id, work.provider_turn_id, work.requested_at, work.state
 FROM conversations
 JOIN review ON review.id = conversations.review_id
 JOIN conversation_messages AS message ON message.conversation_id = conversations.id
@@ -413,7 +425,7 @@ WHERE event.conversation_id = sqlc.arg(conversation_id) AND event.branch_id = sq
 ORDER BY event.id DESC LIMIT 1;
 
 -- name: ArchiveReviewsBySession :exec
-UPDATE review SET is_archived = TRUE, reviewer_handle_id = '', reviewer_launch_id = '',
+UPDATE review SET is_archived = TRUE, idle_stopped_at = NULL, reviewer_handle_id = '', reviewer_launch_id = '',
     controller_generation = '', reviewer_activity_state = 'exited', updated_at = ? WHERE session_id = ?;
 
 -- name: SelectReviewNoticeChatDelivery :one

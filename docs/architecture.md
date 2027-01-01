@@ -311,6 +311,18 @@ unconfirmed attempt are carried into the retry, and still killed if a new
 launch takes over the reviewer. Suspend gaps
 are kept for a pending stop's grace as they are for active runs.
 
+The regular sweep also stops a resumable reviewer chat once its review runs,
+deliveries and accepted chat turns have been settled for at least 30 minutes.
+The worker lock serializes this with new review triggers. The chat controller
+gate and dispatch lock fence intake while the service verifies work and
+ownership. The provider stops with its native history intact. After stop
+confirmation, the service clears the matching runtime handle and keeps the
+review record, its verdicts and its conversation for the next trigger. The
+reaper also delivers ticks with zero active reviews. An unconfirmed shutdown
+keeps its fenced controller and handle for the next sweep to reconcile. The
+cutoff for older records without a final run or notice timestamp uses daemon
+startup as the latest possible settlement.
+
 ### 4. Change data capture
 
 All durable changes flow through a CDC pipeline:
@@ -1119,7 +1131,9 @@ The daemon runs two independent HTTP listeners sharing the same chi router:
    Host is a loopback address, `localhost` or a `*.localhost` name.
 2. **LAN Listener (Connect Mobile):** An opt-in second listener that binds
    `0.0.0.0:3011` (or an ephemeral fallback) **only when explicitly enabled**
-   through desktop settings. Bearer-password middleware protects the app API.
+   through desktop settings. It binds `127.0.0.1` instead while **Use Tailscale**
+   is on or the host is tunnel-only. A computer that had **Use Tailscale** on
+   before this rule keeps `0.0.0.0` until it is turned off and on. Bearer-password middleware protects the app API.
    Loopback-gated shutdown, telemetry, mobile-control, and browser-control routes
    remain unavailable. Exactly two routes skip the password: `GET /api/v1/identity`
    for host and contract verification, and `POST /hooks/{key}`, which starts an

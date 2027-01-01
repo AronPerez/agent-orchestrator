@@ -16,8 +16,8 @@ export type PRTabsState = {
 	active: string | null;
 	/** What the last open asked to show, and a count so asking twice scrolls again. */
 	request?: { url: string; section: PRTabSection; key: number };
-	/** The PR last asked for in the right sidebar (the modular sidebar's home for PRs, one tab each), and what it was asked to show. */
-	sidebar?: { url: string; section: PRTabSection; key: number };
+	/** The PR last asked for in the right sidebar (the modular sidebar's home for PRs, one tab each), and what it was asked to show: `comment` is the anchor of the one a link names. */
+	sidebar?: { url: string; section: PRTabSection; key: number; comment?: string };
 };
 
 const EMPTY: PRTabsState = { open: [], active: null };
@@ -30,7 +30,7 @@ const subscribe = (listener: () => void) => {
 	return () => { listeners.delete(listener); };
 };
 const update = (sessionKey: string, next: PRTabsState) => {
-	if (next.open.length === 0 && !next.request && !next.sidebar) bySession.delete(sessionKey);
+	if (next.open.length === 0 && !next.active && !next.request && !next.sidebar) bySession.delete(sessionKey);
 	else bySession.set(sessionKey, next);
 	notify();
 };
@@ -68,17 +68,23 @@ export function openPRTab(sessionKey: string, url: string, section: PRTabSection
 	});
 }
 
-/** Shows a PR in the right sidebar's PR tab, on the part asked for. */
-export function showPRInSidebar(sessionKey: string, url: string, section: PRTabSection = "summary"): void {
+/** Puts a tab back beside the chat, behind whatever is in front. */
+export function openPRTabBehind(sessionKey: string, url: string): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
-	update(sessionKey, { ...current, sidebar: { url, section, key: ++requestKey } });
+	if (!current.open.includes(url)) update(sessionKey, { ...current, open: [...current.open, url] });
 }
 
-export function openPR(sessionKey: string, url: string, section: PRTabSection = "summary"): void {
+/** Shows a PR in the right sidebar's PR tab, on the part asked for. */
+export function showPRInSidebar(sessionKey: string, url: string, section: PRTabSection = "summary", comment?: string): void {
+	const current = bySession.get(sessionKey) ?? EMPTY;
+	update(sessionKey, { ...current, sidebar: { url, section, key: ++requestKey, comment } });
+}
+
+export function openPR(sessionKey: string, url: string, section: PRTabSection = "summary", comment?: string): void {
 	const ui = useUiStore.getState();
 	// The same PR already open under another spelling of its URL keeps its tab.
 	const view = ui.inspectorSessions[sessionKey]?.openTabs?.find((tab) => samePRUrl(prSidebarUrl(tab), url)) ?? prSidebarView(url);
-	showPRInSidebar(sessionKey, prSidebarUrl(view)!, section);
+	showPRInSidebar(sessionKey, prSidebarUrl(view)!, section, comment);
 	ui.openInspectorTab(sessionKey, view);
 	ui.setInspectorOpen(sessionKey, true);
 }
@@ -134,9 +140,14 @@ export function isPRTabOpen(sessionKey: string, url: string): boolean {
 	return Boolean(bySession.get(sessionKey)?.open.includes(url));
 }
 
+/** Whether a tab beside the chat is the one in front of it. */
+export function isPRTabInFront(sessionKey: string, url: string): boolean {
+	return bySession.get(sessionKey)?.active === url;
+}
+
 export function activatePRTab(sessionKey: string, url: string): void {
 	const current = bySession.get(sessionKey) ?? EMPTY;
-	if (!current.open.includes(url) || current.active === url) return;
+	if ((!current.open.includes(url) && !tabChatId(url)) || current.active === url) return;
 	update(sessionKey, { ...current, active: url });
 }
 
@@ -172,6 +183,15 @@ export const prTabKey = (url: string) => `pr:${url}`;
 
 export function prTabUrl(key: string | undefined): string | undefined {
 	return key?.startsWith("pr:") ? key.slice("pr:".length) : undefined;
+}
+
+const TAB_CHAT_PREFIX = "chat:";
+
+/** The id beside the chat of a chat the user opened in a tab. The daemon lists those, so they are never in `open`. */
+export const tabChatTab = (sessionId: string) => `${TAB_CHAT_PREFIX}${sessionId}`;
+
+export function tabChatId(tab: string | null | undefined): string | undefined {
+	return tab?.startsWith(TAB_CHAT_PREFIX) ? tab.slice(TAB_CHAT_PREFIX.length) : undefined;
 }
 
 /** Test helper: closes every PR tab. */

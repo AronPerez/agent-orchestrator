@@ -12,12 +12,12 @@ const features = [TURN_RETRY_FEATURE, MESSAGE_RERUN_FEATURE, CHAT_COMPACT_FEATUR
 const event = (sequence: number, type: string): CloudCpClientEvent =>
 	({ sessionId: "s-1", sequence, type, payload: {}, createdAt: "2026-12-13T00:00:00.000Z" }) as CloudCpClientEvent;
 
-function setup(client: Partial<CloudCpClient>, events: CloudCpClientEvent[]) {
+function setup(client: Partial<CloudCpClient>, events: CloudCpClientEvent[] | undefined, olderUnread?: number) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
-	const input = (next: CloudCpClientEvent[]): CloudChatControlsInput => ({
+	const input = (next: CloudCpClientEvent[] | undefined): CloudChatControlsInput => ({
 		client: client as CloudCpClient, orgId: "o-1", sessionId: "s-1", features, disabled: false,
-		events: next, composerEpoch: () => undefined, refresh: () => {},
+		events: next, olderUnread, composerEpoch: () => undefined, refresh: () => {},
 	});
 	return renderHook(({ next }) => useCloudChatControls(input(next)), { wrapper, initialProps: { next: events } });
 }
@@ -31,6 +31,27 @@ describe("useCloudChatControls", () => {
 		expect(result.current.editable).toBe(true);
 		expect(result.current.retryControl).toBeDefined();
 		expect(getChatBranches).not.toHaveBeenCalled();
+	});
+
+	it("names no shown branch before the chat's events are read", () => {
+		const { result, rerender } = setup({}, undefined);
+		expect(result.current.branches?.activeBranchId).toBeUndefined();
+		expect(result.current.branchesUnknown).toBe(false);
+		rerender({ next: [event(1, "chat.user_message")] });
+		expect(result.current.branches?.activeBranchId).toBe("main");
+	});
+
+	it("shows versions and hides replaced turns without waiting for older events", async () => {
+		const branchPoints = [{ turnId: "t-3", position: 2, total: 2, previousBranchId: "main" }];
+		const getChatBranches = vi.fn().mockResolvedValue({ activeBranchId: "b-1", hiddenTurnIds: ["t-2"], branchPoints });
+		const { result } = setup({ getChatBranches }, [event(900, "chat.user_message")], 1);
+		expect(result.current.branches?.activeBranchId).toBeUndefined();
+		expect(result.current.branchesUnknown).toBe(false);
+		expect(result.current.editable).toBe(true);
+		await waitFor(() => expect(result.current.branches?.activeBranchId).toBe("b-1"));
+		expect(result.current.branches?.branchPoints).toEqual(branchPoints);
+		expect(result.current.branches?.hiddenTurnIds.has("t-2")).toBe(true);
+		expect(result.current.branchesUnknown).toBe(false);
 	});
 
 	it("holds a branched chat, offering no Edit or Retry, until its branches are read, and says when they cannot be", async () => {

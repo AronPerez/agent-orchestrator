@@ -687,7 +687,7 @@ describe("layoutFleetCanvas", () => {
 });
 
 describe("managers side by side, top down", () => {
-	const team = (key: string, workers: number, parentKey = "lead") => [item(key, parentKey, { team: true, leadsSeveral: workers > 1 }), ...children(key, `${key}-`, workers)];
+	const team = (key: string, workers: number, parentKey = "lead") => [item(key, parentKey, { team: true }), ...children(key, `${key}-`, workers)];
 	const above = [item("machine"), item("project", "machine"), item("lead", "project")];
 	const sample = [...above, ...team("a", 4), ...team("b", 4)];
 	// The map's width at 100%, inside its margins, in a 1280 window with the sidebar open, and in a narrow one.
@@ -814,7 +814,7 @@ describe("managers side by side, top down", () => {
 	});
 
 	it.each([[WIDE, 1], [1174, 2], [1414, 2]])("keeps managers under one manager side by side whatever workers it starts and whichever team is closed, in a room of %s", (room, columns) => {
-		const tiers = (own: number) => [...above, item("top", "lead", { team: true, leadsSeveral: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), ...children("top", "top-", own)];
+		const tiers = (own: number) => [...above, item("top", "lead", { team: true, leadsManagers: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), ...children("top", "top-", own)];
 		for (const own of [0, 1, 2, 3, 8]) {
 			const layout = layoutFleetCanvas(tiers(own), { room });
 			expect([columnsOf(layout, "a"), columnsOf(layout, "b"), boxOf(layout, "b").y], `${own}`).toEqual([columns, columns, boxOf(layout, "a").y]);
@@ -826,7 +826,7 @@ describe("managers side by side, top down", () => {
 	});
 
 	it("keeps managers under one manager side by side when a worker beside it starts a helper", () => {
-		const tiers = [...above, item("top", "lead", { team: true, leadsSeveral: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), item("own-1", "lead")];
+		const tiers = [...above, item("top", "lead", { team: true, leadsManagers: true }), ...team("a", 4, "top"), ...team("b", 4, "top"), item("own-1", "lead")];
 		const helped = [...leading(tiers, "own-1"), item("helper", "own-1")];
 		for (const items of [tiers, helped]) {
 			const layout = layoutFleetCanvas(items, { room: 1284 });
@@ -892,13 +892,12 @@ describe("managers side by side, top down", () => {
 			children(parentKey, prefix, count).map((child) => (random() < 0.4 ? { ...child, pileState: "working" } : child));
 		const manager = (key: string) => {
 			const workers = some(key, `${key}-`, 1 + upTo(7));
-			const lead = item(key, "lead" + key[1], { team: true, leadsSeveral: workers.length > 1 });
-			const subTeams = random() < 0.6 ? 0 : 1 + upTo(1);
-			return [lead, ...workers, ...workers.slice(0, subTeams).flatMap((worker) => {
-				const helpers = some(worker.key, `${worker.key}-`, 1 + upTo(2));
-				Object.assign(worker, { pileState: undefined, team: true, leadsSeveral: helpers.length > 1 });
-				return helpers;
-			})];
+			const subTeams = workers.slice(0, random() < 0.6 ? 0 : 1 + upTo(1)).map((worker) => {
+				Object.assign(worker, { pileState: undefined, team: true });
+				return some(worker.key, `${worker.key}-`, 1 + upTo(2));
+			});
+			const leadsManagers = subTeams.length > 1 && (2 * subTeams.length > workers.length || subTeams.every((helpers) => helpers.length > 1));
+			return [item(key, "lead" + key[1], { team: true, leadsManagers }), ...workers, ...subTeams.flat()];
 		};
 		const project = (index: number) => [
 			item(`p${index}`, "machine"),

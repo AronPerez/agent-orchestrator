@@ -61,6 +61,14 @@ project's orchestrator may have been running before the settings changed. With
 empty when no setting matches, and an empty `value` has the source
 `agent default` or `pending` (the model is not known yet).
 
+With `--host cloud`, a new worker uses `--agent` first, then the project's
+worker agent. A new orchestrator uses the project's orchestrator agent.
+If neither the command nor the project names an agent, the CLI checks
+valid default connections in order of preference, starting with `codex`,
+then `claude-code`, `cursor`, and `opencode`. To use `agy`, select it in the
+project settings or pass `--worker --agent agy`. A refusal for a named agent
+ends the request. Reconnecting that agent may be necessary.
+
 ## Sending a task again
 
 After a lost or unclear reply, run `start` again with the same `--request-id`
@@ -185,7 +193,9 @@ open for good.
 
 A woken agent's approval or question, or an `ask_user` question still open after
 its turn ended (the task's own turn too), reads `needs_input` (exit `3`), with
-the session to answer in named in `fix`. It lasts until the request is answered
+the session to answer in named in `fix`. So does an `ask_user` question asked in
+the task's own running turn, and one a finished worker left open while other
+workers still work. It lasts until the request is answered
 or withdrawn, or its agent is gone, whether or not another turn is running in
 the task's own chat meanwhile. An `ask_user` question the chat can no longer take
 an answer for, as after a restart that kept its agent running, is not counted. A
@@ -213,7 +223,7 @@ follow-up work the orchestrator sends it (such as review findings) keeps the
 task `running`, and an approval pending on the running turn, or an `ask_user`
 question asked in it and still open, reads `needs_input` even when a follow-up is
 queued behind it. A question an earlier turn of that worker left open does not
-count while a later one runs. A worker that cannot be read keeps the
+count while a later one of that worker runs. A worker that cannot be read keeps the
 task `running` rather than letting it read `done`. A worker
 deleted for good counts as the goal's swarm record last read it: finished, or
 failed. Work it did after that record ended does not count. One the record never

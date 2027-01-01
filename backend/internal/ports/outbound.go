@@ -4,12 +4,19 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
+
+// InRemovedCloudSandbox reports whether the removed Cloud sandbox made the worktree at path.
+func InRemovedCloudSandbox(path string) bool {
+	return strings.Contains(filepath.ToSlash(path), "/.orchestrator-sandbox/")
+}
 
 // PRWriter records the PR facts a PR observation carries. The pr table's own DB
 // triggers emit the CDC; this just writes the rows.
@@ -102,6 +109,20 @@ func ParkedFromContext(ctx context.Context) bool {
 	return parked
 }
 
+type reportClaimKey struct{}
+
+// WithReportClaim names the claim of the worker reports a Chat relay carries, so
+// that they are saved with the message and come back if it is cancelled.
+func WithReportClaim(ctx context.Context, token string) context.Context {
+	return context.WithValue(ctx, reportClaimKey{}, token)
+}
+
+// ReportClaimFromContext returns the claim WithReportClaim put in ctx, or "".
+func ReportClaimFromContext(ctx context.Context) string {
+	token, _ := ctx.Value(reportClaimKey{}).(string)
+	return token
+}
+
 type heldMessagesKeptKey struct{}
 
 // WithHeldMessagesKept marks a Chat relay that must not send the person's
@@ -115,6 +136,22 @@ func WithHeldMessagesKept(ctx context.Context) context.Context {
 func HeldMessagesKeptFromContext(ctx context.Context) bool {
 	kept, _ := ctx.Value(heldMessagesKeptKey{}).(bool)
 	return kept
+}
+
+type unnamedSendKey struct{}
+
+// WithUnnamedSend marks a send that names no sender at all, such as the app's git
+// step buttons. A person clicked it, so it does not wait behind the person's
+// messages a failed turn left waiting. Nothing else may read this: in every
+// other way the message counts as automation.
+func WithUnnamedSend(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unnamedSendKey{}, true)
+}
+
+// UnnamedSendFromContext reports whether WithUnnamedSend marked ctx.
+func UnnamedSendFromContext(ctx context.Context) bool {
+	unnamed, _ := ctx.Value(unnamedSendKey{}).(bool)
+	return unnamed
 }
 
 // ErrMessagesHeld refuses a relay marked by WithHeldMessagesKept.
@@ -420,6 +457,18 @@ type Attacher interface {
 	Attach(ctx context.Context, handle RuntimeHandle, rows, cols uint16) (Stream, error)
 }
 
+// TerminalReplay is the output a terminal still holds, with the grid it was drawn for (0 when unknown).
+type TerminalReplay struct {
+	Data []byte
+	Cols int
+	Rows int
+}
+
+// TerminalReplayReader is an optional runtime capability: read a terminal's whole replay without viewing it.
+type TerminalReplayReader interface {
+	TerminalReplay(ctx context.Context, handle RuntimeHandle) (TerminalReplay, error)
+}
+
 // The Agent port and its supporting types live in agent.go.
 
 // WorkspaceReclaim distinguishes a teardown that actually released disk from
@@ -616,10 +665,8 @@ var (
 	// ErrWorkspaceBranchInvalid reports the requested branch name is not a valid
 	// git ref (rejected by `git check-ref-format`).
 	ErrWorkspaceBranchInvalid = errors.New("workspace: invalid branch name")
-	// ErrWalledHarness refuses a walled session for an agent other than Claude.
-	ErrWalledHarness = errors.New("walled sessions run only Claude")
-	// ErrWalledUnsupported refuses what would run a walled session outside the wall.
-	ErrWalledUnsupported = errors.New("a session a Cloud agent started walled off runs only as a Claude worker in Chat, in a single-repository project")
+	// ErrCloudSandboxRemoved refuses to continue a session outside the removed Cloud sandbox it ran in.
+	ErrCloudSandboxRemoved = errors.New("this session ran in a sandbox that Orchestrator no longer has, so it can't continue; start a new session")
 	// ErrWorkspaceDirty reports Destroy refused to remove a workspace because
 	// it holds uncommitted changes or untracked files. Teardown is never
 	// forced; callers treat the workspace as intentionally preserved.
@@ -758,7 +805,8 @@ type WorkspaceConfig struct {
 	BaseBranch string
 	// BaseRef is the exact canonical ref selected before any best-effort fetch.
 	// Restore carries it forward without re-resolving repository defaults.
-	BaseRef string
+	BaseRef       string
+	RestoreUnborn bool
 	// StartRef starts a FreshBranch at exactly this commit instead of the
 	// repository default. Only session import sets it.
 	StartRef string
@@ -772,8 +820,6 @@ type WorkspaceConfig struct {
 	// BeforeCreate checkpoints the final managed identity before the adapter
 	// materializes a directory, branch, or worktree.
 	BeforeCreate func(WorkspaceInfo) error
-	// Walled places the worktree in the sandbox's folder.
-	Walled bool
 }
 
 // WorkspaceInfo describes a created workspace — where it lives and its branch.
@@ -835,6 +881,9 @@ type WorkspaceProjectRepoConfig struct {
 	BaseBranch string
 	BaseRef    string
 }
+
+// UnbornCreationSHA records Git's null object ID for a worktree created without a commit.
+const UnbornCreationSHA = "0000000000000000000000000000000000000000"
 
 // WorkspaceProjectInfo returns the root worktree plus every child worktree.
 // Worktrees are ordered root first, then children in creation order.

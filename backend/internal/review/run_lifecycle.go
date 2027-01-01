@@ -4,6 +4,7 @@ import (
 	stdctx "context"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -301,13 +302,14 @@ func (e *Engine) markRunRunning(ctx stdctx.Context, run domain.ReviewRun, from [
 }
 
 // markRunsRelaunching moves passes being restarted under a replacement
-// reviewer to launching on that launch and the batch it will be sent.
-func (e *Engine) markRunsRelaunching(ctx stdctx.Context, runs []domain.ReviewRun, launchID, batchID, model string) error {
+// reviewer to launching on that launch.
+func (e *Engine) markRunsRelaunching(ctx stdctx.Context, runs []domain.ReviewRun, launchID, batchID string, config domain.AgentConfig) error {
 	now := e.clock()
+	model, effort := reviewerModel(config), strings.TrimSpace(config.Effort)
 	for _, run := range runs {
 		// The replacement must report its own first activity: evidence from the
 		// launch it replaces would skip the never-started check.
-		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunRunning, domain.ReviewRunLaunching}, domain.ReviewRunLaunching, domain.ReviewRunPatch{LaunchID: launchID, BatchID: batchID, ReviewerModel: &model, LaunchingAt: &now, ClearFirstActivity: true}); err != nil {
+		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunRunning, domain.ReviewRunLaunching}, domain.ReviewRunLaunching, domain.ReviewRunPatch{LaunchID: launchID, BatchID: batchID, ReviewerModel: &model, ReviewerEffort: &effort, LaunchingAt: &now, ClearFirstActivity: true}); err != nil {
 			return err
 		}
 	}
@@ -320,11 +322,15 @@ func (e *Engine) revertRelaunch(ctx stdctx.Context, runs []domain.ReviewRun) err
 	var errs []error
 	for _, run := range runs {
 		// Back on the launch that was serving it, with that launch's evidence.
-		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunLaunching}, domain.ReviewRunRunning, domain.ReviewRunPatch{LaunchID: run.LaunchID, BatchID: run.BatchID, ReviewerModel: &run.ReviewerModel, FirstActivityAt: run.FirstActivityAt}); err != nil {
+		if _, err := e.transitionRun(ctx, run, []domain.ReviewRunStatus{domain.ReviewRunLaunching}, domain.ReviewRunRunning, domain.ReviewRunPatch{LaunchID: run.LaunchID, BatchID: run.BatchID, ReviewerModel: &run.ReviewerModel, ReviewerEffort: &run.ReviewerEffort, FirstActivityAt: run.FirstActivityAt}); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func runMatchesReviewer(run domain.ReviewRun, review domain.Review) bool {
+	return run.ReviewID == review.ID || (run.ReviewID == "" && run.Harness == review.Harness)
 }
 
 // stopLateReviewer handles a launch that finished after its work ended: a
@@ -346,7 +352,7 @@ func (e *Engine) stopLateReviewer(ctx stdctx.Context, review domain.Review, hand
 		return err
 	}
 	for _, run := range active {
-		if run.ReviewID == review.ID || (run.ReviewID == "" && run.Harness == review.Harness) {
+		if runMatchesReviewer(run, review) {
 			return nil
 		}
 	}
@@ -475,7 +481,7 @@ func (e *Engine) observeLastActivity(ctx stdctx.Context, reviews []domain.Review
 		var at time.Time
 		if review.InterfaceMode == domain.ReviewerInterfaceChat {
 			var err error
-			if at, err = e.store.ReviewPassLastActivity(ctx, review.ID, BatchMessageID(run.BatchID)); err != nil {
+			if at, run.WaitingForReviewer, err = e.store.ReviewPassProgress(ctx, review.ID, BatchMessageID(run.BatchID)); err != nil {
 				return err
 			}
 		} else {
@@ -594,6 +600,7 @@ func (e *Engine) ApplyReviewerObservations(ctx stdctx.Context, pass ports.Review
 		unlock()
 		errs = append(errs, err)
 	}
+	errs = append(errs, e.stopIdleReviewers(ctx))
 	return errors.Join(errs...)
 }
 

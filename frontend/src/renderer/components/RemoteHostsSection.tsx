@@ -7,7 +7,7 @@ import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { useSettings } from "../hooks/useSettings";
 import { useCloudSession } from "../lib/cloud-session";
 import { removeRemoteHost } from "../lib/remote-host-removal";
-import { offlineReason, retryWithFeedback } from "../lib/remote-host-offline";
+import { hostConnectionState, hostStatusText, isHostPending, offlineReason, retryWithFeedback } from "../lib/remote-host-offline";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSummary } from "../types/workspace";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -106,11 +106,13 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 	return <>
 		{hosts.map((host) => {
 			const projects = host.failureReason === "unauthorized" ? [] : workspaces.filter((workspace) => workspace.hostId === host.hostId);
-			const connecting = host.status === "connecting" || retrying.has(host.hostId);
+			const state = hostConnectionState(host, true);
+			const attempting = host.status === "connecting" || retrying.has(host.hostId);
+			const connecting = attempting || host.missedCheck !== undefined;
 			const offline = host.status === "offline" && !connecting;
 			const failed = failedHostIds.includes(host.hostId);
 			const reason = offline ? offlineReason(host, t) : failed ? t("remoteHosts.loadFailed") : undefined;
-			const showReason = offline && retried.has(host.hostId);
+			const showReason = offline && (state === "unreachable" || retried.has(host.hostId));
 			return <Fragment key={host.url}>
 				{projects.length === 0 ? <SidebarMenuItem role="presentation" data-host-id={host.hostId} data-sidebar-nav-box="">
 					<SidebarMenuButton
@@ -118,25 +120,25 @@ export function RemoteHostsSection({ hosts, workspaces, failedHostIds = [], rend
 						aria-busy={connecting || undefined}
 						data-sidebar-nav-row="recovery"
 						className="peer/menu-button h-9 gap-2 rounded-lg px-2.5 text-sm text-muted-foreground hover:bg-interactive-hover group-hover/menu-item:pr-8 group-focus-within/menu-item:pr-8 [&_svg]:size-icon-sm"
-						disabled={connecting}
+						disabled={attempting}
 						onClick={() => host.status === "connected" && !failed ? useUiStore.getState().requestCreateProjectOn(host.hostId) : void retry(host)}
 						title={reason}
 					>
-						{offline || failed ? <AlertTriangle aria-hidden="true" /> : <Folder aria-hidden="true" />}
+						{failed || (state !== "connected" && !isHostPending(state)) ? <AlertTriangle aria-hidden="true" /> : <Folder aria-hidden="true" />}
 						<span className="truncate">{host.label}</span>
-						<span className="ml-auto text-xs">{connecting ? t("terminal.connecting") : host.failureReason === "unauthorized" ? t("remote.passwordRejected") : host.failureReason === "incompatible" ? t("remote.updateAO") : host.status === "connected" && !failed ? t("shell.newProject") : t("remote.retry")}</span>
+						<span className="ml-auto text-xs">{retrying.has(host.hostId) ? t("remote.connectingUnnamed") : isHostPending(state) || host.failureReason ? hostStatusText(state, "", t) : host.status === "connected" && !failed ? t("shell.newProject") : t("remote.retryNow")}</span>
 					</SidebarMenuButton>
 					{host.status !== "connecting" ? <DropdownMenu>
 						<DropdownMenuTrigger asChild>
 							<SidebarMenuAction aria-label={t("remote.hostActions", { label: host.label })} showOnHover type="button"><MoreVertical aria-hidden="true" className="size-icon-sm" /></SidebarMenuAction>
 						</DropdownMenuTrigger>
 						<DropdownMenuContent side="right" align="start" className="min-w-44">
-							<MenuKitContext.Provider value={dropdownMenuKit}><QuietMachineContext.Provider value={{ host, retry: () => void retry(host), remove: () => { setRemoveError(""); setRemoving(host); }, retrying: connecting }}><QuietMachineMenu /></QuietMachineContext.Provider></MenuKitContext.Provider>
+							<MenuKitContext.Provider value={dropdownMenuKit}><QuietMachineContext.Provider value={{ host, retry: () => void retry(host), remove: () => { setRemoveError(""); setRemoving(host); }, retrying: attempting }}><QuietMachineMenu /></QuietMachineContext.Provider></MenuKitContext.Provider>
 						</DropdownMenuContent>
 					</DropdownMenu> : null}
 				</SidebarMenuItem> : null}
-				{projects.map((workspace) => <QuietMachineContext.Provider key={`${host.hostId}:${workspace.id}`} value={{ host, retry: () => void retry(host), remove: () => { setRemoveError(""); setRemoving(host); }, retrying: connecting }}>{renderProject(host, workspace)}</QuietMachineContext.Provider>)}
-				{showReason ? <SidebarMenuItem><p className="px-2.5 pb-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden" data-testid="remote-host-failure" role="status">{host.failureReason ? reason : t("remote.retryFailed", { label: host.label, reason })}</p></SidebarMenuItem> : null}
+				{projects.map((workspace) => <QuietMachineContext.Provider key={`${host.hostId}:${workspace.id}`} value={{ host, retry: () => void retry(host), remove: () => { setRemoveError(""); setRemoving(host); }, retrying: attempting }}>{renderProject(host, workspace)}</QuietMachineContext.Provider>)}
+				{showReason ? <SidebarMenuItem><p className="px-2.5 pb-1 text-xs text-muted-foreground group-data-[collapsible=icon]:hidden" data-testid="remote-host-failure" role="status">{host.failureReason || host.localNotReady ? reason : t("remote.retryFailed", { label: host.label, reason })}</p></SidebarMenuItem> : null}
 				{failed && host.status === "connected" ? <SidebarMenuItem><SidebarMenuButton className="h-8 rounded-lg px-2.5 text-left text-xs text-destructive hover:bg-interactive-hover" onClick={() => void retry(host)}>{t("remoteHosts.loadFailed")}</SidebarMenuButton></SidebarMenuItem> : null}
 			</Fragment>;
 		})}

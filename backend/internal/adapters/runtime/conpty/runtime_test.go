@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -997,6 +998,60 @@ func TestDestroyRetainsSessionWhenPIDCannotBeStopped(t *testing.T) {
 	rt.mu.Unlock()
 	if !retained {
 		t.Fatal("Destroy removed a session whose PID may still be alive")
+	}
+}
+
+// After a daemon restart nothing in a container without an init process collects
+// a host that exited, so its process id stays in the process table.
+func TestDestroyAfterRestartTellsAnExitedHostFromARunningOne(t *testing.T) {
+	exited := exec.Command(os.Args[0], "-test.run=^$")
+	stdout, err := exited.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := exited.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = exited.Wait() })
+	_, _ = io.Copy(io.Discard, stdout) // ends when the process does
+
+	for _, tc := range []struct {
+		name string
+		pid  int
+		gone bool
+	}{
+		{"exited but not collected", exited.Process.Pid, true},
+		{"still running", livePID(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateRegistry(t)
+			rt := New(Options{})
+			rt.killHost = func(string) error { return nil }
+			rt.processFinder = func(int) (processKiller, error) {
+				return processKillerFunc(func() error { return nil }), nil
+			}
+			ctx := context.Background()
+			if err := ptyregistry.Register(ctx, ptyregistry.Entry{SessionID: "sess-1", PtyHostPID: tc.pid, PipePath: "127.0.0.1:1"}); err != nil {
+				t.Fatal(err)
+			}
+
+			err := rt.Destroy(ctx, ports.RuntimeHandle{ID: "sess-1"})
+			if (err == nil) != tc.gone {
+				t.Fatalf("Destroy = %v, want gone %t", err, tc.gone)
+			}
+			entries, scanErr := ptyregistry.List(ctx)
+			if scanErr != nil || (len(entries) == 0) != tc.gone {
+				t.Fatalf("registry after Destroy = %+v, %v, want gone %t", entries, scanErr, tc.gone)
+			}
+
+			// A host that never reported ready has no address to ask, so only its
+			// process tells whether it is gone or unknown.
+			rt.sessions["sess-1"] = &hostSession{addr: unresolvedHostAddress, pid: tc.pid}
+			alive, err := rt.IsAlive(ctx, ports.RuntimeHandle{ID: "sess-1"})
+			if alive || (err == nil) != tc.gone {
+				t.Fatalf("IsAlive for a host that never reported ready = %t, %v, want gone %t", alive, err, tc.gone)
+			}
+		})
 	}
 }
 

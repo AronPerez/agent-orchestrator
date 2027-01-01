@@ -57,9 +57,20 @@ func (call taskStaffingCall) answeredBy(entry string) bool {
 	return entry == call.StandingEntryID || slices.Contains(call.DeliveredAnswerEntryIDs, entry)
 }
 
+// staleAnswer reports an answer that starts nothing: its turn is no part of the goal.
+func staleAnswer(msg taskMessage) bool {
+	return strings.Contains(msg.Text, domain.StaleDecisionAnswerPrefix)
+}
+
 // declined reports "do not start" (the second option) or a dismissal.
 func (call taskStaffingCall) declined() bool {
 	return call.Choice == "" || call.Choice == domain.DecisionChoiceOption && call.Option == 2
+}
+
+// held reports a go-ahead that the service has yet to send to the orchestrator.
+func (call taskStaffingCall) held() bool {
+	return call.State == string(domain.DecisionStateInProgress) && !call.Retired && !call.declined() &&
+		call.Delivery == string(domain.DecisionDeliveryPending)
 }
 
 func answerEntry(msg taskMessage) (string, bool) {
@@ -113,7 +124,7 @@ func (conv *taskConversation) answerTurns(call taskStaffingCall) (turns []int, t
 			continue
 		}
 		current := entry == call.StandingEntryID
-		if strings.Contains(msg.Text, domain.StaleDecisionAnswerPrefix) {
+		if staleAnswer(msg) {
 			team.stale = team.stale || current
 			continue
 		}

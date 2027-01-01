@@ -11,10 +11,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/access"
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
@@ -70,6 +73,7 @@ func TestHealthProbesIncludeDaemonIdentity(t *testing.T) {
 			ExecutablePath          string `json:"executablePath"`
 			WorkingDirectory        string `json:"workingDirectory"`
 			StartupWorkingDirectory string `json:"startupWorkingDirectory"`
+			Platform                string `json:"platform"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 			t.Fatalf("decode %s: %v", path, err)
@@ -82,6 +86,9 @@ func TestHealthProbesIncludeDaemonIdentity(t *testing.T) {
 		}
 		if body.StartupWorkingDirectory != "/startup" {
 			t.Errorf("GET %s startupWorkingDirectory = %q, want /startup", path, body.StartupWorkingDirectory)
+		}
+		if body.Platform != runtime.GOOS {
+			t.Errorf("GET %s platform = %q, want %q", path, body.Platform, runtime.GOOS)
 		}
 	}
 }
@@ -190,6 +197,197 @@ func TestServerLifecycle(t *testing.T) {
 	}
 }
 
+func TestServerProfilingListenerBoundary(t *testing.T) {
+	const heap = "/debug/pprof/heap"
+	const cpu = "/debug/pprof/profile?seconds=1"
+
+	for _, setting := range []struct {
+		name, value string
+		heapStatus  int
+	}{
+		{"enabled", "1", http.StatusOK},
+		{"disabled", "", http.StatusNotFound},
+	} {
+		t.Run(setting.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("AO_DATA_DIR", dir)
+			t.Setenv("AO_RUN_FILE", filepath.Join(dir, "running.json"))
+			t.Setenv("AO_PPROF", setting.value)
+			cfg, err := config.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Port = 0
+
+			tokens, err := access.LoadRegistry(filepath.Join(dir, "tokens.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, token, err := tokens.Create("profile test", access.Grant{}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := discardLogger()
+			srv, err := NewWithDeps(cfg, log, nil, APIDeps{Access: tokens, HostID: "test-host"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			runErr := make(chan error, 1)
+			go func() { runErr <- srv.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				if err := <-runErr; err != nil {
+					t.Error(err)
+				}
+			})
+
+			client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			}}
+			check := func(t *testing.T, name, method, url string, headers http.Header, want int) {
+				t.Helper()
+				req, err := http.NewRequest(method, url, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header = headers.Clone()
+				if host := headers.Get("Host"); host != "" {
+					req.Host = host
+					req.Header.Del("Host")
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				if resp.StatusCode != want {
+					t.Errorf("%s: got %d, want %d", name, resp.StatusCode, want)
+					return
+				}
+				if want == http.StatusOK && strings.Contains(url, "/debug/pprof/") &&
+					resp.Header.Get("Content-Type") != "application/octet-stream" {
+					t.Errorf("%s: got Content-Type %q, want binary profile", name, resp.Header.Get("Content-Type"))
+				}
+				_, _ = io.Copy(io.Discard, resp.Body)
+			}
+			base := "http://" + srv.Addr().String()
+			waitForHealth(t, base)
+			check(t, "primary heap", http.MethodGet, base+heap, nil, setting.heapStatus)
+			check(t, "primary index", http.MethodGet, base+"/debug/pprof/", nil, http.StatusNotFound)
+			if setting.value == "1" {
+				check(t, "primary CPU", http.MethodGet, base+cpu, nil, http.StatusOK)
+				for _, c := range []struct {
+					name, header, value string
+					want                int
+				}{
+					{"foreign Host", "Host", "rebound.example", http.StatusForbidden},
+					{"Origin", "Origin", config.DefaultAllowedOrigins[0], http.StatusForbidden},
+					{"empty Origin", "Origin", "", http.StatusForbidden},
+					{"browser metadata", "Sec-Fetch-Site", "cross-site", http.StatusForbidden},
+					{"wrong host identity", "X-AO-Expected-Host-ID", "wrong-host", http.StatusMisdirectedRequest},
+					{"unresolved host", "X-AO-Host", "other-host", http.StatusBadRequest},
+					{"granted token", "Authorization", "Bearer " + token, http.StatusNotFound},
+					{"invalid token", "Authorization", "Bearer aoa_invalid", http.StatusUnauthorized},
+				} {
+					check(t, c.name, http.MethodGet, base+heap, http.Header{c.header: {c.value}}, c.want)
+				}
+				check(t, "other profile", http.MethodGet, base+"/debug/pprof/goroutine", nil, http.StatusNotFound)
+				check(t, "POST heap", http.MethodPost, base+heap, nil, http.StatusNotFound)
+			} else {
+				check(t, "primary CPU", http.MethodGet, base+cpu, nil, http.StatusNotFound)
+			}
+
+			lan := NewMobileLAN(srv.Handler(), "test-host", 0, log, nil)
+			const password = "profile-test-password"
+			lan.SetPasswordHash(mobilebridge.HashPassword(password))
+			for _, remote := range []struct {
+				name, host string
+				start      func(int) (int, error)
+			}{
+				{"LAN", "127.0.0.1", lan.Start},
+				{"tunnel", "tunnel.example", lan.StartLoopback},
+			} {
+				t.Run(remote.name, func(t *testing.T) {
+					port, err := remote.start(0)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() {
+						if err := lan.Stop(context.Background()); err != nil {
+							t.Error(err)
+						}
+					}()
+					url := fmt.Sprintf("http://127.0.0.1:%d", port)
+					headers := http.Header{"Host": {remote.host}, "Authorization": {"Bearer " + password}}
+					check(t, "authenticated health", http.MethodGet, url+"/healthz", headers, http.StatusOK)
+					for _, path := range []string{"/debug/pprof/", heap, cpu} {
+						check(t, "authenticated "+path, http.MethodGet, url+path, headers, http.StatusNotFound)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestServerShutdownInterruptsCPUProfile(t *testing.T) {
+	cfg := config.Config{
+		Host:            config.LoopbackHost,
+		Pprof:           true,
+		ShutdownTimeout: 2 * time.Second,
+		RunFilePath:     filepath.Join(t.TempDir(), "running.json"),
+	}
+	srv, err := NewWithDeps(cfg, discardLogger(), nil, APIDeps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = srv.Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	base := "http://" + srv.Addr().String()
+	waitForHealth(t, base)
+	client := &http.Client{Timeout: 6 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	type result struct {
+		status int
+		err    error
+	}
+	captures := make(chan result, 2)
+	for range 2 {
+		go func() {
+			resp, err := client.Get(base + "/debug/pprof/profile?seconds=30")
+			if err != nil {
+				captures <- result{err: err}
+				return
+			}
+			defer resp.Body.Close()
+			_, err = io.Copy(io.Discard, resp.Body)
+			captures <- result{status: resp.StatusCode, err: err}
+		}()
+	}
+
+	// The second capture is refused while the process-wide profiler is in use.
+	if first := <-captures; first.err != nil || first.status != http.StatusInternalServerError {
+		t.Fatalf("expected a busy profiler before shutdown, got HTTP %d, err %v", first.status, first.err)
+	}
+	srv.RequestShutdown()
+	<-done
+	if runErr != nil {
+		t.Fatalf("shutdown with an active profile: %v", runErr)
+	}
+	if capture := <-captures; capture.err != nil || capture.status != http.StatusOK {
+		t.Fatalf("interrupted capture got HTTP %d, err %v", capture.status, capture.err)
+	}
+}
+
 func TestServerRunWithReadyPublishesBeforeCallback(t *testing.T) {
 	runPath := filepath.Join(t.TempDir(), "running.json")
 	cfg := config.Config{
@@ -207,7 +405,7 @@ func TestServerRunWithReadyPublishesBeforeCallback(t *testing.T) {
 	ready := make(chan struct{})
 	runErr := make(chan error, 1)
 	go func() {
-		runErr <- srv.RunWithReady(ctx, func() { close(ready) })
+		runErr <- srv.RunWithReady(ctx, nil, func() { close(ready) })
 	}()
 
 	select {

@@ -10,6 +10,8 @@ export type PendingLaunch = {
 	replay: LaunchReplay;
 	settings: LaunchSettings;
 	terminal?: 1;
+	/** It went to Cloud, which this computer's service knows nothing about. */
+	cloud?: 1;
 	opening?: ConversationLocalEcho;
 };
 
@@ -77,7 +79,7 @@ function validRequest(value: unknown, hostKey: string, owner: DraftOwner, id: st
 	if (launch.clientMessageId !== id || launch.projectId !== value.projectId || (launch.settings.hostId ?? "local") !== hostKey ||
 		body.clientRequestId !== id || body.projectId !== value.projectId ||
 		body.mode !== "tui" || typeof body.brief !== "string") return false;
-	const strings = ["clientRequestId", "projectId", "brief", "branch", "agent", "model", "effort", "mode", "approvalMode", "accountId", "taskPreparation", "autoCompactWindow", "goal", "managerSessionId"];
+	const strings = ["clientRequestId", "projectId", "brief", "branch", "agent", "model", "effort", "mode", "approvalMode", "accountId", "taskPreparation", "autoCompactWindow", "goal", "managerSessionId", "folder"];
 	if (Object.keys(body).some((key) => !strings.includes(key) && !["fastMode", "timeboxSeconds", "attachments"].includes(key)) ||
 		strings.some((key) => body[key] !== undefined && typeof body[key] !== "string") ||
 		(body.fastMode !== undefined && typeof body.fastMode !== "boolean") ||
@@ -85,7 +87,7 @@ function validRequest(value: unknown, hostKey: string, owner: DraftOwner, id: st
 		(body.autoCompactWindow !== undefined && !["200k", "500k", "1m", "off"].includes(body.autoCompactWindow as string)) ||
 		(body.goal === undefined) !== (body.timeboxSeconds === undefined) ||
 		(body.timeboxSeconds !== undefined && (!Number.isSafeInteger(body.timeboxSeconds) || (body.timeboxSeconds as number) <= 0))) return false;
-	for (const key of ["agent", "effort", "approvalMode", "goal", "timeboxSeconds"]) {
+	for (const key of ["agent", "effort", "approvalMode", "goal", "timeboxSeconds", "folder"]) {
 		if (body[key] !== (launch.replay as Record<string, unknown>)[key]) return false;
 	}
 	for (const key of ["model", "accountId", "fastMode", "autoCompactWindow", "managerSessionId"]) {

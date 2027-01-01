@@ -24,6 +24,9 @@ import {
 	getChatInlineEditMutation,
 	markChatComposerDeliveryAccepted,
 	markChatInlineEditDeliveryAccepted,
+	heldPictureKey,
+	newChatDraftScope,
+	newTaskBoxText,
 	parkChatComposerDelivery,
 	prepareChatComposerDelivery,
 	chatDraftCanvasCommentIds,
@@ -34,6 +37,7 @@ import {
 	reviveUnsentChatComposerDelivery,
 	subscribeChatDraftRuntime,
 	writeChatAttachments,
+	writeChatComposerContent,
 	writeChatComposerText,
 	writeChatComposerResetContext,
 	writeChatExcerptReferences,
@@ -57,6 +61,79 @@ class MemoryStorage implements DraftStorage {
 		this.values.delete(key);
 	}
 }
+
+describe("a New task draft with held pictures", () => {
+	const scope = newChatDraftScope();
+	const [a, b] = [heldPictureKey("a"), heldPictureKey("b")];
+	const files = ["a", "b"].map((id) => ({ id, path: "", name: `${id}.png`, mimeType: "image/png", bytes: 4 }));
+	const box = (storage: MemoryStorage) => newTaskBoxText(readChatSessionDraft(scope, storage).composer);
+	const written = (text: string) => {
+		const storage = new MemoryStorage();
+		writeChatAttachments(scope, files, storage);
+		expect(writeChatComposerText(scope, text, storage).draft.composer.text).not.toContain("image-");
+		return storage;
+	};
+
+	it("keeps each picture's place, and its name out of the text everything else reads", () => {
+		const storage = written(`Match ${a} here ${b}`);
+		expect(readChatSessionDraft(scope, storage).composer.text).toBe("Match here ");
+		expect(box(storage)).toBe(`Match ${a} here ${b}`);
+		writeChatComposerText(scope, `Match here ${a} `, storage);
+		expect(box(storage)).toBe(`Match here ${a} `);
+	});
+
+	it.each([
+		["the text was changed by other code", `Match ${a} here`, (storage: MemoryStorage) => writeChatComposerText(scope, "Report this\n\nMatch here", storage)],
+		["the text was replaced beside it", `Match ${a} here`, (storage: MemoryStorage) => writeChatComposerContent(scope, { text: "Match it here", attachments: files }, storage)],
+		["a file is gone", `Match ${a} here`, (storage: MemoryStorage) => writeChatAttachments(scope, files.slice(1), storage)],
+		["a picture is in it twice", `Match ${a} here ${a} `, () => undefined],
+		["a picture touches a word", `Match ${a}here`, () => undefined],
+		["the saved value is damaged", `Match ${a} here`, (storage: MemoryStorage) => {
+			for (const [key, value] of storage.values) storage.setItem(key, value.replace(/"pictured":"[^"]*"/, '"pictured":7'));
+		}],
+	])("shows whole words without any picture when %s", (_why, text, change) => {
+		const storage = written(text);
+		change(storage);
+		const { composer } = readChatSessionDraft(scope, storage);
+		expect(box(storage)).toBe(composer.text);
+		expect(composer.text).toMatch(/Match (it )?here/);
+	});
+
+	it.each([
+		["held", "", a, "First. Match here"],
+		["in a workspace", ".ao/attachments/attachment-1a2b-1.png", ".ao/attachments/attachment-1a2b-1.png", "First. Match .ao/attachments/attachment-1a2b-1.png here"],
+	])("never moves a picture %s into other words when an older version adds some in front", (_kind, path, name, shown) => {
+		const storage = new MemoryStorage();
+		writeChatAttachments(scope, [{ ...files[0], path }], storage);
+		writeChatComposerText(scope, `Match ${name} here`, storage);
+		expect(box(storage)).toBe(`Match ${name} here`);
+		// An older version knows only `text`, and keeps whatever else it finds.
+		for (const [key, value] of storage.values) storage.setItem(key, value.replace('"text":"Match', '"text":"First. Match'));
+		expect(box(storage)).toBe(shown);
+		expect(readChatSessionDraft(scope, storage).composer.attachments).toHaveLength(1);
+	});
+
+	it("still saves the words, and a send, when storage has no room for the places", () => {
+		class Full extends MemoryStorage {
+			override setItem(key: string, value: string) {
+				if (value.includes("pictured")) throw new DOMException("full", "QuotaExceededError");
+				super.setItem(key, value);
+			}
+		}
+		const storage = new Full();
+		writeChatAttachments(scope, files, storage);
+		expect(writeChatComposerText(scope, `Match ${a} here`, storage).ok).toBe(true);
+		expect(box(storage)).toBe("Match here");
+		expect(prepareChatComposerDelivery(scope, { kind: "send", composerText: "Match here", requestText: "Match here", attachments: files, optimistic: true, clientMessageId: "first" }, storage).ok).toBe(true);
+	});
+
+	it("leaves an ordinary chat's text alone", () => {
+		const storage = new MemoryStorage();
+		writeChatComposerText("ordinary", `Match ${a} here`, storage);
+		const { composer } = readChatSessionDraft("ordinary", storage);
+		expect([composer.text, composer.pictured]).toEqual([`Match ${a} here`, undefined]);
+	});
+});
 
 it("persists and prepares a chart-only annotation without inventing selected text", () => {
 	const storage = new MemoryStorage();
@@ -195,6 +272,21 @@ describe("optimistic composer drafts", () => {
 		const returned = readChatSessionDraft("unsent", storage).composer;
 		expect(returned).toMatchObject({ text: `${input.composerText}\n\nnext draft`, attachments: [sent, next] });
 		expect(returned.delivery).toBeUndefined();
+		// Its next send goes out under the same id, so it cannot start twice.
+		const again = prepareChatComposerDelivery("unsent", { ...input, clientMessageId: "a-new-id" }, storage);
+		expect(again.ok && again.mutation.clientMessageId).toBe(input.clientMessageId);
+	});
+
+	it.each([
+		{ change: "nothing", files: [sent], text: input.composerText, keeps: true },
+		{ change: "the text", files: [sent], text: "edited", keeps: false },
+		{ change: "a file", files: [sent, next], text: input.composerText, keeps: false },
+	])("after $change changed, a returned send that may only repeat itself keeps its id: $keeps", ({ files, text, keeps }) => {
+		const storage = new MemoryStorage();
+		if (!prepareChatComposerDelivery("unedited", input, storage).ok) throw new Error("Failed to prepare test delivery");
+		expect(returnUnsentChatComposerDelivery("unedited", input.clientMessageId, storage, "unedited").ok).toBe(true);
+		const again = prepareChatComposerDelivery("unedited", { ...input, composerText: text, attachments: files, clientMessageId: "a-new-id" }, storage);
+		expect(again.ok && again.mutation.clientMessageId).toBe(keeps ? input.clientMessageId : "a-new-id");
 	});
 
 	it("keeps the editable draft intact when optimistic preparation cannot persist", () => {

@@ -323,6 +323,23 @@ describe("Start swarm in a chat's + menu", () => {
 		expect(rows.findIndex((text) => text?.startsWith("Start swarm"))).toBe(rows.findIndex((text) => text?.startsWith("Mention")) + 1);
 	});
 
+	it.each([worker, orchestrator])("warns about skipping a question only when the message goes to $id", async (of) => {
+		h.snapshot = {
+			items: [{
+				kind: "activity", id: "question", activityKind: "user_input", status: "pending", requestId: "ao-ask-1",
+				sequence: 1, revision: 0, createdAt: "2026-01-01T00:00:00Z", summary: "Which order?",
+			}],
+		};
+		const { user } = renderChat(of);
+		const warning = () => screen.queryByText("Sending a message skips this question.");
+		expect(warning()).toBeVisible();
+		await turnOn(user);
+		if (of === worker) expect(warning()).toBeNull();
+		else expect(warning()).toBeVisible();
+		await user.click(marker()!);
+		expect(warning()).toBeVisible();
+	});
+
 	it("turns Swarm on and off, opening nothing", async () => {
 		const { user } = renderChat();
 
@@ -1383,14 +1400,14 @@ describe("a chat's recorded swarms", () => {
 		expect(card()).not.toHaveTextContent("Requested workers");
 		expect(card()).toHaveTextContent("Claude Code · Review the keyboard");
 		expect(card()).toHaveTextContent("Codex · Add a test for long titles");
-		expect(card()).toHaveTextContent("Waiting for workers…");
+		expect(card()).toHaveTextContent("Waiting for workers");
 		// As the approved design has it: the way in before a worker starts is the + menu.
 		expect(screen.queryByRole("button", { name: "View swarm" })).not.toBeInTheDocument();
 	});
 
 	it("offers the view in the + menu while waiting for the first worker", async () => {
 		const { user } = shown(record());
-		await cardSays("Waiting for workers…");
+		await cardSays("Waiting for workers");
 
 		await openMenu(user);
 
@@ -1530,7 +1547,7 @@ describe("a chat's recorded swarms", () => {
 		h.daemon.swarms = [record({ clientMessageId: id, goal: GOAL, requestedAt: new Date().toISOString() })];
 		await client.invalidateQueries({ queryKey: ["swarms"] });
 
-		await cardSays("Waiting for workers…");
+		await cardSays("Waiting for workers");
 		expect(cards()).toHaveLength(1);
 	});
 
@@ -1578,7 +1595,7 @@ describe("a chat's recorded swarms", () => {
 			h.daemon.swarms = [record({ clientMessageId: sentIds()[0]!, goal, requestedAt: new Date().toISOString() })];
 			await client.invalidateQueries({ queryKey: ["swarms"] });
 
-			await cardSays("Waiting for workers…");
+			await cardSays("Waiting for workers");
 			expect(card()).toHaveTextContent(says);
 			expect(card()).not.toHaveTextContent(".ao/attachments");
 			expect(card()).not.toHaveTextContent("Requested workers");
@@ -1601,7 +1618,7 @@ describe("a chat's recorded swarms", () => {
 		h.daemon.swarms = [record({ clientMessageId: sentIds()[0]!, goal, requestedAt: new Date().toISOString() })];
 		await client.invalidateQueries({ queryKey: ["swarms"] });
 
-		await cardSays("Waiting for workers…");
+		await cardSays("Waiting for workers");
 		expect(card()).toHaveTextContent("Codex · Check narrow windows");
 		expect(card()).not.toHaveTextContent("Requested workers");
 	});
@@ -1662,6 +1679,40 @@ describe("a chat's recorded swarms", () => {
 		needs.focus();
 		await user.keyboard("{Enter}");
 		expect(view()).toMatchObject({ view: "swarm", isOpen: true });
+	});
+
+	describe("while the goal's agent waits for the person", () => {
+		const asking = session("orch-1", { kind: "orchestrator", status: "needs_input" });
+		const finished = (id: string, over: Partial<Swarm> = {}) =>
+			record({ id, clientMessageId: `ao-task-${id}`, state: "done", endedAt: "2026-01-01T01:00:00Z", workers: [started(`${id}-worker`, { state: "finished" })], ...over });
+
+		it("asks for the reports of a running swarm for its card, and of no finished one", async () => {
+			h.daemon.swarms = [
+				finished("answered", { result: "Done." }),
+				finished("unanswered"),
+				record({ id: "older", clientMessageId: "ao-task-older", requestedAt: "2026-01-01T02:00:00Z", workers: [started("older-worker")] }),
+				// The chat's own, which the message box asks for too.
+				record({ id: "newest", clientMessageId: "ao-task-newest", requestedAt: "2026-01-01T03:00:00Z", workers: [started("newest-worker")] }),
+			];
+			h.workspaces = project([worker, asking]);
+			const { client } = renderChat(worker, { text: "" });
+
+			await waitFor(() => expect(cards()).toHaveLength(4));
+			await waitFor(() => expect(h.daemon.reportReads.flat()).toContain("older-worker"));
+			await waitFor(() => expect(client.isFetching()).toBe(0));
+			expect(new Set(h.daemon.reportReads.flat())).toEqual(new Set(["older-worker", "newest-worker"]));
+			expect(cards().filter((drawn) => drawn.textContent?.includes("Finished"))).toHaveLength(1);
+		});
+
+		it("still needs you at the message box for a finished swarm, asked about a report from before its end", async () => {
+			h.daemon.reports = [{ sessionId: "sw1-worker", deliveredTurnId: "turn-report", createdAt: "2026-01-01T00:59:00Z" }];
+			h.daemon.activities["orch-1"] = [{ id: "q1", requestId: "req-1", turnId: "turn-report", activityKind: "user_input", status: "pending" }];
+			h.daemon.swarms = [finished("sw1", { result: "Done." })];
+			h.workspaces = project([worker, asking]);
+			renderChat(worker, { text: "" });
+
+			expect(await entry("Swarm needs you")).toBeInTheDocument();
+		});
 	});
 
 	it("offers only the view of an open swarm in the + menu", async () => {
@@ -1843,7 +1894,7 @@ describe("a chat's recorded swarms", () => {
 		it("draws the goal as a swarm in its own message row, copying what was sent", async () => {
 			const { user } = opened(record(), goal());
 
-			await rowSays("Waiting for workers…");
+			await rowSays("Waiting for workers");
 			expect(goalRow()).toHaveTextContent("Swarm");
 			expect(goalRow()).toHaveTextContent("Fix long titles.");
 			expect(goalRow()).toHaveTextContent("Claude Code · Review the keyboard");
@@ -2062,7 +2113,7 @@ describe("a chat's recorded swarms", () => {
 			act(() => requestSessionSearchReveal(orchestrator.id, { messageId: "goal-message", text: "" }));
 
 			await waitFor(() => expect(goalRow().querySelector("[data-chat-message-body]")).toHaveClass("chat-annotation-target"));
-			await rowSays("Waiting for workers…");
+			await rowSays("Waiting for workers");
 			expect(goalRow()).not.toHaveTextContent("Requested workers");
 		});
 
@@ -2087,7 +2138,7 @@ describe("a chat's recorded swarms", () => {
 			h.snapshot = chat(goal());
 			show(orchestrator);
 
-			await rowSays("Waiting for workers…");
+			await rowSays("Waiting for workers");
 		});
 
 		it.each([

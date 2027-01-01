@@ -77,6 +77,7 @@ type sessionRenameRequest struct {
 }
 
 type sessionDTO struct {
+	Link          string          `json:"link,omitempty"`
 	ID            string          `json:"id"`
 	ProjectID     string          `json:"projectId"`
 	URL           string          `json:"url,omitempty"`
@@ -113,6 +114,8 @@ type sessionDTO struct {
 	ProvisionState  string `json:"provisionState,omitempty"`
 	ProvisionError  string `json:"provisionError,omitempty"`
 	StatusReadiness string `json:"statusReadiness,omitempty"`
+	// StartedByUser marks, on a subagent, a chat the user opened in a tab.
+	StartedByUser bool `json:"startedByUser,omitempty"`
 	// LastTurnError is the error of the latest Chat turn when it failed, for
 	// example a model the agent's account cannot use. The session then reads
 	// idle although its request was never answered.
@@ -269,6 +272,7 @@ type claimPRResponse struct {
 }
 
 type sessionListEntry struct {
+	Link            string          `json:"link,omitempty"`
 	HostID          string          `json:"hostId,omitempty"`
 	HostLabel       string          `json:"hostLabel,omitempty"`
 	ParentHostID    string          `json:"parentHostId,omitempty"`
@@ -1361,6 +1365,7 @@ func (c *commandContext) getSession(ctx context.Context, cmd *cobra.Command, id 
 	if err != nil {
 		return err
 	}
+	sess.Link = c.sessionLink(sess)
 	if !req.enabled {
 		if opts.json {
 			return writeJSON(cmd.OutOrStdout(), sessionDetailsResponse{Session: sess, LatestReport: c.latestReport(ctx, sess)})
@@ -1562,9 +1567,17 @@ func (c *commandContext) restoreSession(ctx context.Context, cmd *cobra.Command,
 }
 
 func (c *commandContext) postRestore(ctx context.Context, id string, picks restorePicks) (restoreSessionResponse, error) {
-	var res restoreSessionResponse
-	err := c.postSetupJSON(ctx, "sessions/"+url.PathEscape(id)+"/restore", picks, &res)
-	return res, err
+	var res struct {
+		restoreSessionResponse
+		OK bool `json:"ok"`
+	}
+	if err := c.postSetupJSON(ctx, "sessions/"+url.PathEscape(id)+"/restore", picks, &res); err != nil {
+		return restoreSessionResponse{}, err
+	}
+	if !res.OK || res.SessionID != id || res.Session.ID != id || res.Session.IsTerminated || res.Session.ProvisionState == "failed" {
+		return restoreSessionResponse{}, fmt.Errorf("restore of session %s was not confirmed. Check %s before retrying", id, c.sessionGetCommand(id))
+	}
+	return res.restoreSessionResponse, nil
 }
 
 func (c *commandContext) exitSessionAgent(ctx context.Context, cmd *cobra.Command, id string, opts sessionOptions) error {
@@ -1797,6 +1810,25 @@ func (c *commandContext) fetchScopedSession(ctx context.Context, id, project str
 		return sessionDTO{}, usageError{fmt.Errorf("session %s is not in project %s", id, project)}
 	}
 	return res.Session, nil
+}
+
+// sessionLink is the in-app link to a session this command read. With --host it names that machine by ID, or Cloud, and is
+// empty when the daemon resolved the machine and its ID is not known here.
+func (c *commandContext) sessionLink(sess sessionDTO) string {
+	project := cmp.Or(sess.ProjectID, string(domain.StandaloneLinkProject))
+	link := "ao://sessions/" + url.PathEscape(project) + "/" + url.PathEscape(sess.ID)
+	c.hostMu.Lock()
+	hostID := c.hostID
+	c.hostMu.Unlock()
+	switch {
+	case c.onCloud():
+		return link + "?host=cloud"
+	case c.host == "":
+		return link
+	case hostID == "":
+		return ""
+	}
+	return link + "?host=" + url.QueryEscape(hostID)
 }
 
 func filterAndSortSessions(sessions []sessionDTO, includeOrchestrators bool) []sessionDTO {
@@ -2131,6 +2163,7 @@ func writeSessionDetails(cmd *cobra.Command, sess sessionDTO, report *sessionRep
 		{"id", sess.ID},
 		{"project", sess.ProjectID},
 		{"name", sess.DisplayName},
+		{"link", sess.Link},
 		{"role", sessionRole(sess)},
 		{"status", sess.Status},
 		{"runtime", sessionRuntimeField(sess)},

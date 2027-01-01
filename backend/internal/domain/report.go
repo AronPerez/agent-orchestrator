@@ -3,6 +3,7 @@ package domain
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
@@ -309,6 +310,11 @@ type SessionWaitingOn struct {
 	Since     time.Time `json:"since"`
 }
 
+// SessionReportsTo is who gets the next report a session files, as delivery would decide now.
+type SessionReportsTo struct {
+	SessionID SessionID `json:"sessionId,omitempty" description:"Gets the next report this session files. Absent when nobody does and the report waits. A snapshot: delivery still tries, and may move on to the project's orchestrator. A worker that nobody started and that has no managerSessionId names the orchestrator here as well, though Orchestrator V2 is not woken by its reports; clients that show no manager for it must look at parentSessionId and managerSessionId."`
+}
+
 // Validate checks the persisted verification fields. OutputTail is ephemeral
 // response data and is intentionally not part of the durable invariant.
 func (v ReportVerification) Validate() error {
@@ -398,6 +404,7 @@ type PendingInteraction struct {
 	ID      string
 	Kind    ActivityKind
 	Summary string
+	Detail  json.RawMessage
 }
 
 // ReportFilterDecision is what the V2 wake filter did with a report.
@@ -413,6 +420,14 @@ const (
 // ReportReasonUserStarted is why a report of a worker the user started themselves rides along
 // on the orchestrator's next turn without waking it or reaching the user's digest.
 const ReportReasonUserStarted = "the user started this task; rides along on the next turn"
+
+// ReportReasonUserAsked is the same for a blocked report about what the user asked an orchestrator's worker themselves.
+const ReportReasonUserAsked = "the user asked the worker for this themselves; rides along on the next turn"
+
+// UserKnows reports a report that is between the user and its worker, so the orchestrator gets it as context only.
+func (r ReportRecord) UserKnows() bool {
+	return r.FilterReason == ReportReasonUserStarted || r.FilterReason == ReportReasonUserAsked
+}
 
 // ReportLane is the queue a report waits in.
 type ReportLane struct {

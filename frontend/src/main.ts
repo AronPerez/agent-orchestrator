@@ -1,6 +1,5 @@
 import { desktopPostHogEnabled } from "./main/posthog-policy";
-import { Worker } from "node:worker_threads";
-import type { WrappedStats } from "./shared/wrapped";
+import { createWrappedStatsCache, wrappedDatabasePath } from "./main/wrapped-cache";
 import { AoError, safeSentryCode } from "../../packages/shared/telemetry/ao-error";
 import { parseSharedArtifactLink } from "../../packages/shared/artifacts/shared-artifact-link";
 import { openSharedArtifact, SHARED_ARTIFACT_VIEWER_ORIGINS } from "./main/shared-artifact-window";
@@ -12,6 +11,7 @@ import { SideCloseController } from "./main/side-close-controller";
 import { closeMismatchedSide, SideLaunchRecovery } from "./main/side-launch-recovery";
 import { launchTriageInTerminal } from "./main/triage-launch";
 import { initializeDesktopLog } from "./main/desktop-log";
+import { localOnly, readLocalOnly, telemetryEnv } from "./main/local-only";
 import { syncMacWindowButtons } from "./main/window-chrome";
 import { MAC_INTERFACE_V2_EDGE_EXTRA, MAC_TRAFFIC_LIGHT_ROW_HEIGHT, MAC_WINDOW_BUTTON_X, MAC_WINDOW_BUTTON_RADIUS } from "./shared/window-chrome";
 import { finishUpdateQuit } from "./main/update-quit";
@@ -113,13 +113,15 @@ import type { GitHubIssueArtifact } from "./shared/github-issue-artifact";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { pbkdf2, randomBytes, randomUUID } from "node:crypto";
 import { setDefaultResultOrder } from "node:dns";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { type DaemonLaunchSpec, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { type DaemonLaunchSpec, bundledDaemonBinaryName, bundledDaemonIdentityError, bundledDaemonMissingMessage, resolveDaemonLaunch } from "./shared/daemon-launch";
+import { openDesktopDaemonLog } from "./main/desktop-daemon-log";
+import { waitForDesktopInstallDaemon } from "./main/desktop-install-handoff";
 import { daemonExitReason } from "./shared/daemon-exit-reason";
 import { waitForFile } from "./main/wait-for-file";
 import { childStdioDrained } from "./main/child-stdio-drained";
@@ -130,6 +132,7 @@ import {
 	refreshSlowDaemonStartupDetails,
 	slowDaemonStartupStatus,
 } from "./shared/daemon-startup-status";
+import { startStartupProgressPoller } from "./main/startup-progress-poller";
 import { reloadAppView, toggleAppDevTools } from "./main/app-devtools";
 import { acceptLanguages, applyBrowserIdentity, applyUserAgentFallback } from "./main/browser-identity";
 import { purgeRootCachesOnce, sweepTemporaryBrowserPartitions } from "./main/browser-storage-cleanup";
@@ -163,6 +166,7 @@ import { OPEN_SESSION_DEEP_LINK_CHANNEL, normalizeProjectDeepLink, normalizeSess
 import { createTrayController, type TrayController } from "./main/tray";
 import { createTrayLifecycle, isTrayEnabled } from "./main/tray-lifecycle";
 import { createDesktopQuitController, hideWindowsForQuit } from "./main/desktop-quit";
+import { APP_DISPLAY_NAME, appDisplayName, appIconPath } from "./main/app-identity";
 import { requestDesktopShutdown } from "./main/desktop-shutdown";
 import { createDesktopAttention, type DesktopAttention } from "./main/desktop-attention";
 import { createQuitConfirmController } from "./main/quit-confirm";
@@ -284,6 +288,7 @@ import { createAwakeTrayMonitor } from "./main/awake-tray";
 import { createBrowserDownloadManager } from "./main/browser-download-manager";
 import { registerAgentLoginIpc } from "./main/agent-login-ipc";
 import { registerChatImageIpc } from "./main/chat-image-ipc";
+import { registerArtifactMediaIpc } from "./main/artifact-media-ipc";
 import { createArtifactSnapshotStore, registerArtifactSnapshotIpc, registerArtifactSnapshotProtocol } from "./main/artifact-snapshots";
 import { ARTIFACT_SNAPSHOT_SCHEME } from "./shared/artifact-snapshot";
 import { createLocalFileService, registerLocalFileProtocol } from "./main/local-file";
@@ -310,6 +315,10 @@ import {
 	writeWindowTranslucencyPreference,
 } from "./main/window-state";
 import { AgentBrowserRuntime } from "./main/agent-browser-runtime";
+import { LendingPanelBrowserRuntime } from "./main/browser-host/lending-runtime";
+import type { BrowserAutomationRuntime } from "./main/browser-host/engine-contract";
+import { isBrowserEngineAvailable } from "./main/browser-host/repl-sessions";
+import { annotatePanelPng } from "./main/browser-panel-annotate";
 import { sameBrowserRuntimeIdentity, type BrowserRuntimeIdentity } from "./main/browser-runtime-identity";
 import { connectSupervisor, type SupervisorLinkHandle } from "./main/supervisor-link";
 import {
@@ -357,7 +366,7 @@ import { computerName, registerRemotesIpc, remotesDaemonEnvironment, remotesFile
 import { startLentLinks } from "./main/lent-links";
 import { startLiveCopy } from "./main/browser-live-copy";
 import { sealSavedPasswords, setPasswordCipher, type RemoteEntry } from "./main/remotes-store";
-import { createLocalHostIdentity } from "./main/remote-request";
+import { createLocalHostIdentity, restrictRemotesToOwnNetwork } from "./main/remote-request";
 import { RemoteRegistry } from "./main/remote-registry";
 import { startRemoteProxy } from "./main/remote-proxy";
 import { registerBrowserRuntimeIpc } from "./main/browser-runtime-ipc";
@@ -447,6 +456,12 @@ const installedBuildGuard = installedBuildDisk ? new InstalledBuildGuard({
 	relaunch: () => {
 		if (chatDraftRisks.length > 0) throw new AoError("CHAT_DRAFTS_UNSAVED", "Save current chat drafts before restarting Orchestrator.");
 		preserveAgentsOnQuit = true;
+		if (daemonInstallHandoff && daemonInstallRelease) {
+			const selectedDaemon = path.join(path.dirname(daemonInstallHandoff), "current", "resources", "daemon", "ao");
+			process.env.AO_DAEMON_COMMAND = `exec '${selectedDaemon.replaceAll("'", "'\\''")}' daemon`;
+			delete process.env.AO_APP_RUN_ID;
+			delete process.env.AO_KEEP_DAEMON;
+		}
 		app.relaunch(process.platform === "linux" && process.env.APPIMAGE ? { execPath: process.env.APPIMAGE } : {});
 		desktopQuit.quitCompletely();
 	},
@@ -467,14 +482,11 @@ const ignoreStdStreamError = (err: NodeJS.ErrnoException): void => {
 process.stdout.on("error", ignoreStdStreamError);
 process.stderr.on("error", ignoreStdStreamError);
 
-// The name shown in window titles, the menu bar, the dock, and the About panel.
-// Packaged bundle and installer filenames are unchanged.
-const APP_DISPLAY_NAME = "Orchestrator.inc";
-
 // Must run before app ready so the About panel and default-menu role labels use it.
 // Unpackaged runs get a distinct name so the dev window, dock menu, and About
 // panel never impersonate the installed app (#3642).
-app.setName(app.isPackaged ? APP_DISPLAY_NAME : `${APP_DISPLAY_NAME} (dev)`);
+const APP_NAME = appDisplayName(app.isPackaged, process.env);
+app.setName(APP_NAME);
 
 // An unsigned dev Electron is a new app to macOS whenever its binary changes, so Chromium's
 // keychain-held cookie key prompted on start. Dev runs use the stand-in key; packaged keep the keychain.
@@ -650,6 +662,8 @@ let daemonAutoRestartExits: number[] = [];
 let daemonAutoRestartTimer: ReturnType<typeof setTimeout> | null = null;
 let daemonAutoRestartGeneration = 0;
 let daemonAutoRestartStandDown = false;
+let daemonHostRestoreRunning = false;
+let daemonHostRestored: { previous: string; converted: string } | undefined;
 let daemonStartPromise: Promise<DaemonStatus> | null = null;
 let daemonStartAutoRestartIntent: DaemonAutoRestartIntent | undefined;
 let daemonStartEpoch = 0;
@@ -763,7 +777,7 @@ function menuQuitWithTelemetry(fromShortcut: boolean): void {
 const rendererPostHogKey = import.meta.env.VITE_AO_POSTHOG_KEY?.trim() || DEFAULT_POSTHOG_PROJECT_KEY;
 /** Usage analytics on for the renderer: the same conditions that hand out its PostHog bootstrap, and a key to send with. */
 function exitFeedbackAnalyticsOn(): boolean {
-	return telemetryPolicyController !== null && !telemetryIdentity.isOptedOut() && desktopPostHogEnabled(process.env, app.isPackaged, rendererPostHogKey, existsSync);
+	return telemetryPolicyController !== null && !telemetryIdentity.isOptedOut() && desktopPostHogEnabled(telemetryEnv, app.isPackaged, rendererPostHogKey, existsSync);
 }
 function decideExitFeedbackNow() {
 	if (systemSessionEnding || isUpdateRestartRequested() || browserQuitRequested) return null;
@@ -1142,12 +1156,13 @@ function privacyGuidePreloadPath(): string {
 // the orange "DEV" variant so they are recognisable and never impersonate the
 // installed app's taskbar/dock icon (#3642).
 function windowIconPath(): string | undefined {
-	if (!app.isPackaged) return path.join(__dirname, "../../assets/icon-dev.png");
-	const iconFile = process.platform === "win32" ? "icon.ico" : "icon.png";
-	const candidate = path.join(process.resourcesPath, iconFile);
-	if (existsSync(candidate)) return candidate;
-	const fallback = path.join(process.resourcesPath, "icon.png");
-	return existsSync(fallback) ? fallback : undefined;
+	return appIconPath({
+		packaged: app.isPackaged,
+		platform: process.platform,
+		mainDir: __dirname,
+		resourcesPath: process.resourcesPath,
+		exists: existsSync,
+	});
 }
 
 // Electron 44 removed clipboard.writeImage in favour of the W3C-style
@@ -1315,6 +1330,7 @@ function setDaemonStatus(nextStatus: DaemonStatus): void {
 	if (nextStatus.state === "ready") void telemetryIdentity.flush();
 	else telemetryIdentity.invalidate();
 	getShellWebContents()?.send("daemon:status", daemonStatus);
+	if (becameReady && !localOnly && readLocalOnly({}, desktopDataDir)) relaunchApp();
 	if (becameReady) onDaemonReady?.();
 	if (nextStatus.state === "ready") {
 		establishBrowserRuntimeLink();
@@ -1479,14 +1495,19 @@ let cachedUiLocale = DEFAULT_UI_SETTINGS.locale;
 
 async function createWindowInternal(): Promise<void> {
 	await disposeAllBrowserViewHosts();
-	const agentBrowserRuntime = new AgentBrowserRuntime({
+	const log = (message: string) => console.log(`AO: ${message}`);
+	const nativeRuntime = new AgentBrowserRuntime({
 		binaryPath: resolveAgentBrowserBinaryPath(),
 		// Agent Browser creates Unix sockets below each run root. Keep this base
 		// deliberately short so the namespace/session suffix stays below macOS's
 		// 103-byte sockaddr_un limit; all AO state remains under ~/.ao.
 		dataDir: path.join(os.homedir(), ".ao", ...(app.isPackaged ? ["br"] : ["dev", "br"])),
-		log: (message) => console.log(`AO: ${message}`),
+		log,
 	});
+	const agentBrowserRuntime: BrowserAutomationRuntime =
+		!isBrowserEngineAvailable() || process.env.AO_BROWSER_ENGINE === "legacy"
+			? nativeRuntime
+			: new LendingPanelBrowserRuntime({ log, annotatePng: annotatePanelPng }, nativeRuntime);
 	// Stale socket/dir scavenging runs in the background; run() awaits it if still in flight.
 	void agentBrowserRuntime.prepare().catch((error: unknown) => {
 		if (!browserQuitRequested) console.warn("AO: browser runtime cleanup failed:", error);
@@ -1543,7 +1564,7 @@ async function createWindowInternal(): Promise<void> {
 		...(restoredWindowState ? { x: restoredWindowState.bounds.x, y: restoredWindowState.bounds.y } : {}),
 		minWidth: 960,
 		minHeight: 640,
-		title: app.isPackaged ? APP_DISPLAY_NAME : `${APP_DISPLAY_NAME} (dev)`,
+		title: APP_NAME,
 		icon: windowIconPath(),
 		backgroundColor: NATIVE_WINDOW_BACKGROUND_DARK,
 		// Shown once the renderer has loaded (showWhenRendererLoaded below), so the
@@ -1847,6 +1868,7 @@ async function createWindowInternal(): Promise<void> {
 		isAgentBrowserUrl: (url) => remoteRegistry.isAgentBrowserUrl(url) || cloudAgentProxy.isAgentBrowserUrl(url),
 		mainWindow,
 		shellWebContents,
+		emptyPageColor: () => (nativeTheme.shouldUseDarkColors ? NATIVE_WINDOW_BACKGROUND_DARK : NATIVE_WINDOW_BACKGROUND_LIGHT),
 		ipcMain,
 		shell,
 		WebContentsView,
@@ -1885,6 +1907,10 @@ async function createWindowInternal(): Promise<void> {
 				chromeVersion: process.versions.chrome,
 				platform: process.platform,
 				languages: acceptLanguages(app.getLocale(), app.getPreferredSystemLanguages()),
+				daemonOrigins: () => [
+					...[process.env.AO_ALLOWED_ORIGINS, cachedShellEnv?.AO_ALLOWED_ORIGINS].flatMap((origins) => origins?.split(",") ?? []),
+					...(isDev ? [new URL(rendererUrl()).origin] : []),
+				],
 			}),
 		routeBrowserPartition: (partition, hostId) => routeLoopback(guardRemotePartition(session.fromPartition(partition)), hostId),
 		clipboard: { writeImage: writeClipboardImage },
@@ -2365,6 +2391,15 @@ function retryFailedEarlyShellEnvProbe(): Promise<void> {
 	return ensureShellEnv();
 }
 
+const daemonInstallHandoff = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_HANDOFF;
+const daemonInstallRelease = process.platform === "darwin" && process.env.AO_DESKTOP_INSTALL_RELEASE;
+let daemonInstallHandoffSettled = false;
+let daemonInstallStartupFailed = false;
+if (daemonInstallHandoff && daemonInstallRelease) {
+	delete process.env.AO_DESKTOP_INSTALL_HANDOFF;
+	delete process.env.AO_DESKTOP_INSTALL_RELEASE;
+}
+
 // The daemon spawn waits on this probe (0.2-2s), so start it with the process
 // rather than after the window opens. Windows probes the shell chosen in UI
 // settings, which are not loaded yet, so it still starts with the daemon.
@@ -2610,7 +2645,8 @@ function establishBrowserRuntimeLink(): void {
 		...previousRuntime,
 		onSessionState: (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", state),
 		token,
-		execute: (command, signal) => {
+		run: isBrowserEngineAvailable() && process.env.AO_BROWSER_ENGINE !== "legacy",
+		execute: (command, signal, context) => {
 			if (command.action === REMOTE_APP_UPDATE_ACTION) {
 				return runRemoteAppUpdate({
 					packaged: app.isPackaged,
@@ -2636,7 +2672,7 @@ function establishBrowserRuntimeLink(): void {
 			if (command.action === "__render-measure") {
 				return measureRender({ BrowserWindow }, command.args ?? {}, signal);
 			}
-			return host.execute(command.sessionId, command.action, command.args, signal);
+			return host.execute(command.sessionId, command.action, command.args, signal, context);
 		},
 		log: (message) => console.log(`AO: ${message}`),
 		onStateChange: publishBrowserRuntimeState,
@@ -2807,6 +2843,7 @@ async function refreshDaemonStatus(): Promise<DaemonStatus> {
 	if (!launch) return daemonStatus;
 	const existing = await inspectExistingDaemon(launch);
 	if (existing) {
+		if (daemonInstallStartupFailed) await completeInstallerHostRecovery(existing.status);
 		if (!daemonAutoRestartStandDown && browserDaemonOwnershipDecision(appRunId, existing).action === "replace") {
 			return startDaemon({ trigger: "renderer_status" });
 		}
@@ -2823,6 +2860,23 @@ async function refreshDaemonStatus(): Promise<DaemonStatus> {
 		});
 	}
 	return daemonStatus;
+}
+
+async function completeInstallerHostRecovery(status: DaemonStatus): Promise<void> {
+	if (!daemonInstallRelease || status.state !== "ready" || !status.executablePath) return;
+	try {
+		const state = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update-state.json"), "utf8"));
+		const intent = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update.json"), "utf8"));
+		if (state?.restored !== true || typeof intent?.previous_path !== "string") return;
+		const previous = path.join(intent.previous_path, "resources", "daemon", "ao");
+		const selected = path.join(path.dirname(path.dirname(daemonInstallRelease)), "current", "resources", "daemon", "ao");
+		if (!sameCanonicalPath(status.executablePath, previous) || !sameCanonicalPath(selected, previous)) return;
+		process.env.AO_DAEMON_COMMAND = `exec '${selected.replaceAll("'", "'\\''")}' daemon`;
+		daemonInstallStartupFailed = false;
+		status.hostUpdateRecovery = { previous, converted: typeof state.converted === "string" ? state.converted : "" };
+	} catch {
+		return;
+	}
 }
 
 // keepAlive carries a failed launch's captured keep-alive choice into its retry.
@@ -2927,8 +2981,18 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// Once quit is past its point of no return, no start of any kind may spawn.
 	const startCancelled = () => startEpoch !== daemonStartEpoch || browserQuitRequested ||
 		(autoRestartIntent !== undefined && autoRestartIntent.generation !== daemonAutoRestartGeneration);
-	if (daemonProcess) {
+	if (daemonProcess || daemonHostRestoreRunning || daemonInstallStartupFailed) {
 		return daemonStatus;
+	}
+
+	if (!daemonInstallHandoffSettled && daemonInstallHandoff && daemonInstallRelease) {
+		const mayStart = await waitForDesktopInstallDaemon(daemonInstallHandoff, daemonInstallRelease, startCancelled);
+		if (startCancelled()) return daemonStatus;
+		if (!mayStart) {
+			setDaemonStatus({ state: "error", code: "not_ready", message: "The desktop upgrade did not finish. Check the installer output." });
+			return daemonStatus;
+		}
+		daemonInstallHandoffSettled = true;
 	}
 
 	await repairDevAcpRuntime();
@@ -2946,8 +3010,9 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// Attach paths return without awaiting it; keep a rejection observed there.
 	shellEnvReady.catch(() => undefined);
 
+	const launchEnv = daemonLaunchEnv();
 	const launch = resolveDaemonLaunch(
-		daemonLaunchEnv(),
+		launchEnv,
 		app.isPackaged,
 		process.resourcesPath,
 		app.getAppPath(),
@@ -3234,18 +3299,19 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 			return daemonStatus;
 		}
 	}
-	// Plan before the restart-marker check and before any descriptor is opened
-	// below: planning awaits, so the marker read and cancellation checks that
-	// follow must be the last awaits before spawn, and a stop or newer start
-	// during the wait must not leave anything to clean up.
 	const isolation = await planDaemonSpawnIsolation(launch);
 	if (startCancelled()) return daemonStatus;
-	const spawnLaunch = isolation.kind === "scope" ? isolation.launch : launch;
-	if (autoRestartIntent) {
-		const runFile = await readRunFileState();
-		if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
-	}
+	const stagedUpdate = await stagedHostExecutable(launch);
+	const stagedExecutable = stagedUpdate?.lockUnsupported ? undefined : stagedUpdate?.executable;
+	const lockUnsupportedMessage = stagedUpdate?.lockUnsupported
+		? "Automatic recovery is unavailable because the data folder does not support file locking."
+		: undefined;
 	if (startCancelled()) return daemonStatus;
+	const restoredExecutable = daemonHostRestored?.previous;
+	const hostExecutable = restoredExecutable ?? stagedUpdate?.executable;
+	const spawnLaunch = hostExecutable
+		? { ...launch, command: hostExecutable, args: ["daemon"], shell: false }
+		: isolation.kind === "scope" ? isolation.launch : launch;
 
 	// Capture the spawned handle locally so the async lifecycle listeners act only
 	// on THIS process. Without this, a stale exit from an already-stopped daemon
@@ -3259,77 +3325,62 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	// AO_KEEP_DAEMON: the daemon must survive this app, so it cannot inherit
 	// Electron-owned stdout/stderr pipes — when Electron exits, the pipe read
 	// ends close and the daemon's next stderr log write (SIGPIPE/EPIPE) kills it,
-	// defeating the keep-alive. Redirect stdio to ~/.ao/daemon.log and unref the
-	// child so the parent does not wait on it. Port discovery then relies on the
-	// running.json handshake (the log pipe scan is skipped).
+	// defeating the keep-alive. Give stdio directly to a detached drain and
+	// discover the port through the running.json handshake.
 	const keep = autoRestartIntent?.keepAlive ?? keepAliveOverride ?? replacementKeepAlive ?? keepDaemonAlive(process.env);
-	// We are about to own the daemon and hand it this launch's runtime token, so
-	// any forced replacement has been honored and must not leak into a later
-	// startup in this process.
-	forceReplaceAdoptedRequested = false;
-	let keepDaemonLogFd: number | undefined;
-	let stdio: "pipe" | "ignore" | ["pipe", number | "ignore", number | "ignore"] = "pipe";
-	if (keep) {
-		const logPath = path.join(os.homedir(), ".ao", "daemon.log");
-		try {
-			keepDaemonLogFd = openSync(logPath, "a");
-			stdio = ["pipe", keepDaemonLogFd, keepDaemonLogFd];
-		} catch {
-			// Log redirect failed (e.g. ~/.ao not creatable, permission denied):
-			// fall back to "ignore" so the daemon still runs, but warn — otherwise
-			// a long-lived keep-alive daemon would run with zero log output.
-			console.warn(`AO: keep-daemon log redirect failed; daemon will run with stdio disabled: ${logPath}`);
-			keepDaemonLogFd = undefined;
-			stdio = ["pipe", "ignore", "ignore"];
-		}
-	}
-	lifecycleLog("daemon_spawn", {
-		trigger,
-		keepAlive: keep,
-		source: launch.source,
-		isolation: isolation.kind,
-		...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
-		...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
-	});
+	let logDrain: Awaited<ReturnType<typeof openDesktopDaemonLog>>;
 	let child: ChildProcess;
-	launchTiming.mark("daemonSpawned");
 	try {
+		if (keep) {
+			const binary = launch.shell
+				? (!app.isPackaged && launchEnv.AO_DEV_DAEMON_BINARY?.trim())
+					|| path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform))
+				: launch.command;
+			logDrain = await openDesktopDaemonLog(binary, path.join(os.homedir(), ".ao"));
+		}
+		if (startCancelled()) return daemonStatus;
+		if (autoRestartIntent) {
+			const runFile = await readRunFileState();
+			if (!daemonAutoRestartMarkerMatches(autoRestartIntent, runFile)) return daemonStatus;
+		}
+		if (startCancelled()) return daemonStatus;
+		const hostDir = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
+		const selectedHostExecutable = path.join(hostDir, "current", "resources", "daemon", "ao");
+		if (restoredExecutable && !sameCanonicalPath(selectedHostExecutable, restoredExecutable)) {
+			daemonHostRestored = undefined;
+			setDaemonStatus({ state: "error", code: "not_ready", exitReason: "update_recovery_failed", message: "The selected host release changed before the previous service could start." });
+			return daemonStatus;
+		}
+		forceReplaceAdoptedRequested = false;
+		const daemonOutputStream = logDrain?.output ?? "ignore";
+		lifecycleLog("daemon_spawn", {
+			trigger,
+			keepAlive: keep,
+			source: launch.source,
+			isolation: isolation.kind,
+			...(isolation.kind === "scope" ? { scopeUnit: isolation.unit, slice: isolation.slice } : { isolationReason: isolation.reason }),
+			...(autoRestartIntent ? { crashedPid: autoRestartIntent.crashedPid } : {}),
+		});
+		launchTiming.mark("daemonSpawned");
 		child = spawn(spawnLaunch.command, spawnLaunch.args, {
 			cwd: launch.cwd,
 			env: daemonEnv(keep),
-			shell: launch.shell,
+			shell: spawnLaunch.shell,
 			detached: true,
 			// Hide the daemon's console on a Windows GUI launch (no flashing terminal).
 			windowsHide: true,
-			stdio,
+			stdio: keep ? ["pipe", daemonOutputStream, daemonOutputStream] : "pipe",
 		});
 	} catch (err) {
-		// spawn can throw synchronously for invalid args; don't leak the log fd.
-		if (keepDaemonLogFd !== undefined) {
-			try {
-				closeSync(keepDaemonLogFd);
-			} catch {
-				// best-effort — the throw below is the real error
-			}
-		}
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "spawn" }, err);
 		throw err;
+	} finally {
+		logDrain?.close();
 	}
 	const oomScoreAdj = isolation.kind === "oom_score_adj" && child.pid !== undefined
 		? applyDaemonOomScoreAdj(child.pid, isolation.adjustment)
 		: undefined;
 	lifecycleLog("daemon_spawned", { trigger, daemonPid: child.pid ?? null, keepAlive: keep, oomScoreAdj });
-	// The child inherited its own copy of the log fd via stdio at spawn time;
-	// close the parent's copy now so each keep-alive start/stop cycle does not
-	// accumulate open descriptors until the process limit.
-	if (keepDaemonLogFd !== undefined) {
-		try {
-			closeSync(keepDaemonLogFd);
-		} catch {
-			// best-effort — the child still holds its inherited copy
-		}
-		keepDaemonLogFd = undefined;
-	}
 	// daemonEnv deliberately contains only a marker. Deliver the actual token
 	// over the inherited pipe, then close it; Go does not pass this descriptor to
 	// worker processes when it spawns them.
@@ -3372,6 +3423,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		const pid = reportedPid ?? child.pid;
 		lifecycleLog("daemon_ready", { daemonPid: pid ?? null, supervisorPid: child.pid ?? null, port, startupMs: Date.now() - spawnedAtMs });
 		setDaemonStatus({ state: "ready", port, pid });
+		if (daemonHostRestored && pid !== undefined) void confirmHostRestore(port, pid, daemonHostRestored);
 		// The renderer opens event streams on a *.localhost name only while the
 		// daemon also serves [::1] at this port; its probe says whether it does.
 		void readDaemonProbe(port, "healthz").then((probe) => {
@@ -3401,8 +3453,7 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	};
 
 	// One scanner per stream: each keeps its own partial-line buffer.
-	// Skipped under AO_KEEP_DAEMON: stdio is redirected to a log file (no pipes
-	// to scan), so port discovery falls back to the running.json handshake below.
+	// Under AO_KEEP_DAEMON port discovery uses the running.json handshake below.
 	if (!keep) {
 		const scanStdout = createListenPortScanner(reportBoundPort);
 		const scanStderr = createListenPortScanner(reportBoundPort);
@@ -3462,10 +3513,15 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		lifecycleLog("daemon_spawn_failed", { trigger, stage: "child_error", daemonPid: child.pid ?? null, current: daemonProcess === child }, error);
 		if (daemonProcess !== child) return;
 		daemonProcess = null;
-		if (daemonStoppingProcess === child) daemonStoppingProcess = null;
+		const requestedStop = daemonStoppingProcess === child;
+		if (requestedStop) daemonStoppingProcess = null;
+		if (!requestedStop && stagedUpdate && !stagedUpdate.lockUnsupported && child.pid === undefined) {
+			void recoverStagedHost(stagedUpdate.executable, 0, keep, stagedUpdate.release);
+			return;
+		}
 		setDaemonStatus({
 			state: "error",
-			message: error.message,
+			message: lockUnsupportedMessage ? `${error.message}. ${lockUnsupportedMessage}` : error.message,
 			details: daemonOutput.trim() || undefined,
 			code: "spawn_failed",
 		});
@@ -3533,9 +3589,10 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 		supervisorLink?.dispose();
 		supervisorLink = null;
 		daemonAutoRestartStandDown = true;
+		const exitMessage = signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`;
 		setDaemonStatus({
 			state: "stopped",
-			message: signal ? `Daemon exited with ${signal}` : `Daemon exited with code ${code ?? "unknown"}`,
+			message: !portConfirmed && lockUnsupportedMessage ? `${exitMessage}. ${lockUnsupportedMessage}` : exitMessage,
 			details: daemonOutput.trim() || undefined,
 			code: "exited",
 			exitCode: code,
@@ -3563,8 +3620,15 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 					signal,
 				})
 			) {
-				scheduleDaemonAutoRestart(exitedPid, runFile.present, keep, observed);
+				scheduleDaemonAutoRestart(exitedPid, runFile.present, keep, observed, !portConfirmed ? stagedExecutable : undefined, !portConfirmed);
 			} else {
+				if (!portConfirmed && stagedExecutable && exitedPid !== null && code !== null && code !== 0 && !runFile.present) {
+					void recoverStagedHost(stagedExecutable, exitedPid, keep);
+					return;
+				}
+				if (!portConfirmed && exitedPid !== null && code !== null && code !== 0 && !runFile.present) {
+					void recordDesktopInstallChildFailure(exitedPid);
+				}
 				lifecycleLog("daemon_restart_decision", {
 					...observed,
 					decision: "no_restart",
@@ -3579,6 +3643,89 @@ async function startDaemonInner(startEpoch: number, autoRestartIntent: DaemonAut
 	}
 
 	return daemonStatus;
+}
+
+async function recordDesktopInstallChildFailure(pid: number): Promise<void> {
+	if (!daemonInstallHandoff || !daemonInstallRelease || daemonInstallStartupFailed) return;
+	try {
+		const state = JSON.parse(await readFile(path.join(daemonInstallRelease, ".ao-update-state.json"), "utf8"));
+		if (state?.ready || state?.pid !== pid || daemonProcess || browserQuitRequested) return;
+		daemonInstallStartupFailed = true;
+		await writeFile(path.join(daemonInstallHandoff, "daemon-failed"), `${pid}\n`, { flag: "wx", mode: 0o600 });
+	} catch (error) {
+		console.warn("Could not report the failed desktop update daemon to the installer", error);
+	}
+}
+
+async function stagedHostExecutable(launch: DaemonLaunchSpec): Promise<{ executable: string; release: string; lockUnsupported: boolean } | undefined> {
+	if (process.platform !== "darwin" || launch.source !== "configured" || daemonInstallHandoff) return;
+	const host = process.env.AO_HOST_INSTALL_DIR?.trim() || path.join(os.homedir(), ".ao", "host");
+	const selected = path.join(host, "current", "resources", "daemon", "ao");
+	const installerCommand = `exec ${selected.replace(/[\s"'\\`$&;|<>()*?\[\]{}!#~^,]/g, "\\$&")} daemon`;
+	if (launch.command !== installerCommand && launch.command !== `exec '${selected.replaceAll("'", "'\\''")}' daemon`) return;
+	try {
+		const release = await realpath(path.join(host, "current"));
+		const expectedDir = await realpath(path.join(host, "releases"));
+		if (path.dirname(release) !== expectedDir || !/^\d{14}-\d+$/.test(path.basename(release))) return;
+		const executable = path.join(release, "resources", "daemon", "ao");
+		try {
+			if (await realpath(executable) !== executable) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
+		const record = JSON.parse(await readFile(path.join(release, ".ao-update.json"), "utf8"));
+		if (record?.desktop !== true) return;
+		if (record.lock_unsupported === true) return { executable, release, lockUnsupported: true };
+		try {
+			const state = JSON.parse(await readFile(path.join(release, ".ao-update-state.json"), "utf8"));
+			if (state?.ready || state?.restored) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+		}
+		return { executable, release, lockUnsupported: false };
+	} catch {
+		return;
+	}
+}
+
+async function recoverStagedHost(executable: string, pid: number, keep: boolean, preparedRelease?: string): Promise<void> {
+	if (daemonHostRestoreRunning || daemonProcess || browserQuitRequested) return;
+	daemonHostRestoreRunning = true;
+	try {
+		setDaemonStatus({ state: "starting", message: "Recovering the previous Orchestrator service after an update failed." });
+		const helper = preparedRelease
+			? ((!app.isPackaged && process.env.AO_DEV_DAEMON_BINARY?.trim()) ||
+				path.join(app.isPackaged ? process.resourcesPath : app.getAppPath(), "daemon", bundledDaemonBinaryName(process.platform)))
+			: executable;
+		const args = ["host-update", "restore", "--pid", String(pid)];
+		if (preparedRelease) args.push("--prepared-release", preparedRelease);
+		const { stdout } = await execFileAsync(helper, args, { env: daemonEnv(keep) });
+		const restored = JSON.parse(stdout);
+		if (typeof restored?.previous_executable !== "string" || typeof restored?.converted_database !== "string") {
+			throw new AoError("HOST_UPDATE_RESTORE_RESPONSE_INVALID", "The recovery command did not report the restored release and converted database.");
+		}
+		daemonHostRestored = { previous: restored.previous_executable, converted: restored.converted_database };
+	} catch (error) {
+		setDaemonStatus({ state: "error", code: "not_ready", exitReason: "update_recovery_failed", message: "The update failed and the previous service could not be restored automatically.", details: error instanceof Error ? error.message : String(error) });
+		return;
+	} finally {
+		daemonHostRestoreRunning = false;
+	}
+	if (!browserQuitRequested) await startDaemonForRestart(undefined, "auto_restart", keep);
+}
+
+async function confirmHostRestore(port: number, pid: number, result: { previous: string; converted: string }): Promise<void> {
+	for (let attempt = 0; attempt < 20 && daemonStatus.state === "ready" && daemonStatus.pid === pid && daemonHostRestored === result; attempt++) {
+		const probe = await readDaemonProbe(port, "readyz");
+		if (probe?.pid === pid && probe.executablePath && sameCanonicalPath(probe.executablePath, result.previous)) {
+			if (daemonStatus.state === "ready" && daemonStatus.pid === pid && daemonHostRestored === result) {
+				daemonHostRestored = undefined;
+				setDaemonStatus({ ...daemonStatus, hostUpdateRecovery: result });
+			}
+			return;
+		}
+		await new Promise<void>((resolve) => setTimeout(resolve, 250));
+	}
 }
 
 // Opt-in Linux isolation (AO_DAEMON_SCOPE=systemd): see linux-daemon-scope.ts.
@@ -3657,6 +3804,8 @@ function scheduleDaemonAutoRestart(
 	runFilePresent: boolean,
 	keepAlive: boolean,
 	observed: Record<string, string | number | boolean | null> = {},
+	stagedExecutable?: string,
+	preReadiness = false,
 ): void {
 	if (browserQuitRequested || crashedPid === null) {
 		lifecycleLog("daemon_restart_decision", { ...observed, decision: "no_restart", cause: browserQuitRequested ? "app_quitting" : "pid_unknown" });
@@ -3675,7 +3824,11 @@ function scheduleDaemonAutoRestart(
 		recentExits: recentExits.length,
 		...(plan.action === "restart" ? { attempt: plan.attempt, delayMs: plan.delayMs } : {}),
 	});
-	if (plan.action === "give_up") return;
+	if (plan.action === "give_up") {
+		if (stagedExecutable) void recoverStagedHost(stagedExecutable, crashedPid, keepAlive);
+		else if (preReadiness) void recordDesktopInstallChildFailure(crashedPid);
+		return;
+	}
 	const intent = { generation: daemonAutoRestartGeneration, crashedPid, runFilePresent, keepAlive };
 	const cancelCause = () => daemonProcess ? "newer_daemon_running" : browserQuitRequested ? "app_quitting" : "superseded_by_user_action";
 	daemonAutoRestartTimer = setTimeout(() => {
@@ -3967,21 +4120,20 @@ ipcMain.handle("localFile:openInDefaultApp", (event, input) => {
 	return localFileService.openInDefaultApp(input && typeof input === "object" ? input : { sessionId: "", path: "" });
 });
 ipcMain.handle("app:getVersion", () => app.getVersion());
-if (isDev) {
-	ipcMain.handle("wrapped:stats", (event) => {
-		if (event.sender !== getShellWebContents()) throw new AoError("WRAPPED_UNTRUSTED_IPC", "Untrusted wrapped stats request.");
-		return new Promise<WrappedStats | null>((resolve, reject) => {
-			const worker = new Worker(path.join(__dirname, "wrapped-worker.js"));
-			const onExit = (code: number) => reject(new AoError("WRAPPED_WORKER_EXITED", `Wrapped worker exited without a result (${code}).`));
-			worker.once("exit", onExit);
-			worker.once("error", reject);
-			worker.once("message", (stats: WrappedStats | null) => {
-				worker.off("exit", onExit);
-				resolve(stats);
-			});
-		});
-	});
-}
+const wrappedStats = createWrappedStatsCache({
+	file: path.join(desktopDataDir, "wrapped-stats.json"),
+	// A dev build's own database is usually empty, so it reads the installed app's.
+	db: app.isPackaged ? path.join(desktopDataDir, "ao.db") : wrappedDatabasePath(),
+	year: 2026,
+	worker: path.join(__dirname, "wrapped-worker.js"),
+});
+ipcMain.handle("wrapped:stats", (event) => {
+	if (event.sender !== getShellWebContents()) throw new AoError("WRAPPED_UNTRUSTED_IPC", "Untrusted wrapped stats request.");
+	return wrappedStats.stats();
+});
+ipcMain.on("wrapped:prefetch", (event) => {
+	if (event.sender === getShellWebContents() && launchTimingLogged) wrappedStats.warm();
+});
 async function triageEnv(): Promise<NodeJS.ProcessEnv> {
 	await ensureShellEnv();
 	const env = process.platform === "win32"
@@ -4236,15 +4388,8 @@ registerBrowserRuntimeIpc(ipcMain, {
 
 ipcMain.on("browser:overlay", (event, open: unknown) => {
 	if (event.sender !== getShellWebContents() || typeof open !== "boolean") return;
+	// Only the shell moves. Hiding the live page here, even for a tick, flashes it.
 	windowComposition?.setOverlayOpen(open);
-	// Refresh the live page's surface only on macOS: refreshLastFocusedPanelSurface
-	// is a macOS-specific compositor workaround (its own docstring says so). On
-	// Windows, hiding/restoring the native view under the raised shell causes a
-	// brief black flash, and window-composition.ts gates its equivalent nudge to
-	// darwin for the same reason.
-	if (open && process.platform === "darwin") {
-		browserViewHost?.refreshLastFocusedPanelSurface();
-	}
 });
 
 ipcMain.on(SET_CLOSE_SHELL_TERMINAL_SHORTCUT_ENABLED_CHANNEL, (_event, enabled: unknown) => {
@@ -4344,15 +4489,15 @@ ipcMain.handle("menu:action", (event, action: string) => {
 		case "window.close":
 			return win.close();
 		case "app.quit":
-			return app.quit();
+			return menuQuitWithTelemetry(false);
 		case "help.shortcuts":
 			shell?.focus();
 			return shell?.send(KEYBOARD_SHORTCUTS_HELP_CHANNEL);
 		case "help.about":
 			void dialog.showMessageBox(win, {
 				type: "info",
-				title: `About ${APP_DISPLAY_NAME}`,
-				message: APP_DISPLAY_NAME,
+				title: `About ${APP_NAME}`,
+				message: APP_NAME,
 				detail: `Version ${app.getVersion()}`,
 				buttons: ["OK"],
 			});
@@ -4396,7 +4541,7 @@ async function daemonLifetimeSessions(): Promise<number | null> {
 }
 ipcMain.handle("telemetry:getBootstrap", async () => {
 	await telemetryPolicyReady;
-	if (!telemetryPolicyController || !desktopPostHogEnabled(process.env, app.isPackaged, import.meta.env.VITE_AO_POSTHOG_KEY?.trim() || DEFAULT_POSTHOG_PROJECT_KEY, existsSync)) return null;
+	if (!telemetryPolicyController || !desktopPostHogEnabled(telemetryEnv, app.isPackaged, import.meta.env.VITE_AO_POSTHOG_KEY?.trim() || DEFAULT_POSTHOG_PROJECT_KEY, existsSync)) return null;
 	// Opted out: no bootstrap, so the renderer never constructs a PostHog client.
 	if (telemetryIdentity.isOptedOut()) return null;
 	const runFile = runFilePath();
@@ -4671,12 +4816,12 @@ const remoteRegistry = new RemoteRegistry(async (entry, onHeard) => {
 	// needs parsing. Never reflect an arbitrary request Origin here.
 	const devUrl = typeof MAIN_WINDOW_VITE_DEV_SERVER_URL === "undefined" ? undefined : MAIN_WINDOW_VITE_DEV_SERVER_URL;
 	const proxy = await startRemoteProxy(entry, devUrl ? new URL(devUrl).origin : RENDERER_ORIGIN, undefined, onHeard);
-	return attachRemoteBrowserRuntime(entry.hostId!, proxy, async (command, signal) => {
+	return attachRemoteBrowserRuntime(entry.hostId!, proxy, async (command, signal, context) => {
 		const host = browserViewHost;
 		// App shutdown may already have disposed every view before proxies close.
 		if (!host && command.action === "__destroy-session") return { destroyed: false };
 		if (!host) throw new AoError("BROWSER_TARGET_OWNER_UNAVAILABLE", "Browser target owner is unavailable");
-		return host.execute(command.sessionId, command.action, command.args, signal);
+		return host.execute(command.sessionId, command.action, command.args, signal, context);
 	}, undefined, (state) => getShellWebContents()?.send("browser:sessionRuntimeStateChanged", { ...state, hostId: entry.hostId } satisfies SessionBrowserRuntimeState));
 });
 const routeLoopback = createLoopbackTunnels((hostId, port, host) => remoteRegistry.openLoopbackTunnel(hostId, port, host));
@@ -4690,13 +4835,18 @@ void app.whenReady().then(() => sealSavedPasswords(remotesFilePath())).catch((er
 const remotesLocalIdentity = createLocalHostIdentity(() => daemonStatus.state === "ready" && daemonStatus.port
 	? { port: daemonStatus.port, pid: daemonStatus.pid, generation: daemonAttachmentGeneration }
 	: null);
+restrictRemotesToOwnNetwork(localOnly);
 const remotesIpc = registerRemotesIpc(ipcMain, {
 	file: remotesFilePath(),
 	registry: remoteRegistry,
 	requireAccount: async () => {
 		if (!await getCloudSession(cloudDataDir())) throw new ExpectedIpcError("Sign in to Orchestrator Cloud to use remote hosts.");
 	},
-	getAccountId: async () => (await getCloudSession(cloudDataDir()))?.user.id ?? "",
+	getAccountId: async () => {
+		const id = (await getCloudSession(cloudDataDir()))?.user.id ?? "";
+		if (!id && isSavedSignInHidden(cloudDataDir())) throw new ExpectedIpcError("Your saved sign-in can't be read right now.");
+		return id;
+	},
 	cloudRequest: async (method, path, { body, signal, account } = {}) => {
 		const baseUrl = await cloudControlPlaneUrl();
 		if (!baseUrl) throw new ExpectedIpcError("No Orchestrator Cloud control plane is configured.");
@@ -4792,6 +4942,7 @@ onDaemonReady = () => {
 };
 if (daemonStatus.state === "ready") onDaemonReady();
 
+ipcMain.on("app:flushStorage", (event) => event.sender.session.flushStorageData());
 ipcMain.handle("app:chooseDirectory", async (_event, input?: string | { title?: string; defaultPath?: string }) => {
 	const title = typeof input === "string"
 		? input
@@ -4982,6 +5133,19 @@ registerChatImageIpc({
 	downloadsDirectory: () => app.getPath("downloads"),
 	appName: app.getName(),
 });
+app.once("will-quit", registerArtifactMediaIpc({
+	ipcMain,
+	dialog,
+	downloadsDirectory: () => app.getPath("downloads"),
+	appName: app.getName(),
+	isTrustedSender: (sender) => trustedShellWebContents.get(sender.id) === sender,
+	apiBases: () => [
+		...(daemonStatus.state === "ready" && daemonStatus.port ? [`http://127.0.0.1:${daemonStatus.port}`] : []),
+		...remoteRegistry.apiBases(),
+	],
+	cloudControlPlaneUrl: () => cloudControlPlaneUrl(),
+	rendererOrigin: () => rendererOriginOf(rendererUrl()),
+}));
 const artifactSnapshotRenderer = createArtifactSnapshotRenderer({
 	BrowserWindow,
 	preload: preloadPath(),
@@ -4996,7 +5160,7 @@ const artifactSnapshotStore = createArtifactSnapshotStore({
 	directory: path.join(desktopDataDir, "artifact-previews"),
 	render: artifactSnapshotRenderer.render,
 });
-registerArtifactSnapshotIpc({ ipcMain, store: artifactSnapshotStore });
+registerArtifactSnapshotIpc({ ipcMain, store: artifactSnapshotStore, trusted: (id) => trustedShellWebContents.has(id) });
 registerCloudArtifactIpc({
 	ipcMain,
 	viewSharedArtifact: async (linkId) => {
@@ -5112,6 +5276,9 @@ ipcMain.on("appState:firstRunLaunch", (event) => {
 ipcMain.on("appState:sideBySide", (event) => {
 	event.returnValue = !cliShadowEnabled(process.env, app.isPackaged);
 });
+ipcMain.on("appState:localOnly", (event) => {
+	event.returnValue = localOnly;
+});
 ipcMain.handle("appState:getFirstRunProjectPrompt", async (): Promise<"pending" | "seen"> => {
 	const runFile = runFilePath();
 	return runFile ? readFirstRunProjectPrompt(path.dirname(runFile)) : "seen";
@@ -5215,11 +5382,14 @@ ipcMain.handle("updates:relaunch", () => {
 	installedBuildGuard?.isRunningBuildInstalled();
 	assertInstalledBuildRestartSafe();
 	recordUpdateDiagnostic("retry-relaunch-requested");
+	relaunchApp();
+});
+function relaunchApp(): void {
 	exitFeedbackGate.bypass();
 	preserveAgentsOnQuit = true;
 	app.relaunch();
 	desktopQuit.quitCompletely();
-});
+}
 
 // Whether THIS boot is a post-update relaunch, so the startup loader can show
 // "Updating / Restarting" copy instead of the normal "Connecting" phrases. The
@@ -5257,8 +5427,8 @@ ipcMain.handle(
 		if (!notification.id || !mainWindow || !allowedWhileNotificationsOff(notification.type, notificationsEnabled)) return none;
 		// "Already looking" = the window has focus, or the renderer reports the
 		// prompt itself is on screen (`watched`). Visual signals are skipped then.
-		// A cloud mention or aside reply about a session not on screen alerts
-		// even while the window has focus (`alertWhenFocused`).
+		// A cloud mention or aside reply, or any notification with the revamp
+		// preview on, alerts even while the window has focus (`alertWhenFocused`).
 		const looking = alreadyLooking(mainWindow.isFocused(), notification);
 		// Holdout (off for every type): a held-out install gets no toast, sound
 		// or bounce, only the in-app row. Decided where a toast would show.
@@ -5355,6 +5525,7 @@ ipcMain.on("app:sessionsShown", (event) => {
 	launchTimingLogged = true;
 	launchTiming.mark("sessionsShown");
 	console.info(launchTiming.line());
+	if (wrappedStats) setTimeout(() => wrappedStats.warm(), 10_000).unref();
 });
 
 ipcMain.on("notifications:soundFailed", (event) => {
@@ -5714,7 +5885,7 @@ async function handleCloudDeepLinkAndFocus(url: string): Promise<void> {
 			// be the first window and take focus. A shell still loading shows
 			// itself once ready, so it is left hidden until then.
 			if (!mainWindow || !windowsAwaitingFirstShow.has(mainWindow)) focusMainWindow();
-		} else {
+		} else if (windowRequestedAt > 0) {
 			// A replacement shell shows itself, and so takes focus, once its
 			// renderer has loaded (showWhenRendererLoaded).
 			try {
@@ -5746,7 +5917,8 @@ async function handleCloudDeepLinkAndFocus(url: string): Promise<void> {
 	// windows can linger, so the window list is not the test: recreate when
 	// there is no shell to deliver to. The queued links below flush once its
 	// fresh shell mounts. Windows and Linux with the tray stay alive the same way.
-	if (!getShellWebContents()) void createWindow();
+	// Before startup's own window, leave it to startup so only one shell opens.
+	if (!getShellWebContents() && windowRequestedAt > 0) void createWindow();
 	focusCloudWindow();
 	// A shared cloud session: the renderer redeems it and opens the session.
 	if (isShareDeepLink(url)) {
@@ -5967,6 +6139,14 @@ void app.whenReady().then(async () => {
 	};
 	sampleResources();
 	setInterval(sampleResources, 10 * 60_000).unref();
+	// Its own timer, not part of port discovery: starting.json is often written by
+	// a daemon this app did not start.
+	startStartupProgressPoller({
+		getStatus: () => daemonStatus,
+		setStatus: setDaemonStatus,
+		runFilePath,
+		readFile,
+	});
 	if (process.platform === "darwin") {
 		const poolSize = Math.min(Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10) || 4, 1024);
 		const wakePoolThreads = () => {
@@ -6027,7 +6207,7 @@ void app.whenReady().then(async () => {
 			analytics: Boolean(rendererPostHogKey || process.env.AO_TELEMETRY_POSTHOG_KEY?.trim()),
 			errorEvents: Boolean(electronMainSentryDsn(app.getVersion(), isDev) || daemonSentryDsn(process.env.AO_SENTRY_DSN, app.getVersion(), isDev)),
 		},
-		environmentAllowsEvents: telemetryDefaultRecorded && rendererTelemetryEnabled(process.env, app.isPackaged),
+		environmentAllowsEvents: telemetryDefaultRecorded && rendererTelemetryEnabled(telemetryEnv, app.isPackaged),
 		heldOff: !telemetryDefaultRecorded,
 		transportFactory: () => initMainSentry(app.getVersion(), desktopDataDir, app.getPath("userData"), isDev),
 		clearTransportCache: () => clearMainSentryCache(app.getPath("userData")),
@@ -6158,6 +6338,10 @@ void app.whenReady().then(async () => {
 	};
 	bindArtifactSnapshotsAtStartup(0);
 	applyRuntimeAppIcon();
+	// Dev only: a signal quits fully instead of hiding to the tray. Before ready, Electron's own handlers would win.
+	if (!app.isPackaged) {
+		for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, () => desktopQuit.quitCompletely());
+	}
 	notificationsEnabled = initialUiSettings.notificationsEnabled;
 	soundNotificationsEnabled = initialUiSettings.soundNotificationsEnabled;
 	terminalShellPreference = initialUiSettings.terminalShell;
@@ -6213,11 +6397,14 @@ void app.whenReady().then(async () => {
 	// keeps the old order until this path has been tried there.
 	const daemonStartsWithWindow = process.platform !== "win32";
 	if (daemonStartsWithWindow) void startDaemon();
-	await createWindow();
+	await createWindow().catch((error) => {
+		for (const artifact of pendingSharedArtifacts.splice(0)) openSharedArtifact(artifact);
+		throw error;
+	});
 	if (browserQuitRequested) return;
 	// Not awaited: launch must not wait on this network fetch (up to 10 s). It
 	// runs once the window exists so its dialogs attach to it.
-	if (app.isPackaged) {
+	if (app.isPackaged && !localOnly) {
 		void import("./main/desktop-version-floor")
 			.then(({ checkDesktopVersionFloor }) => checkDesktopVersionFloor({
 					parent: () => mainWindow,
@@ -6301,7 +6488,7 @@ void app.whenReady().then(async () => {
 	}
 
 	app.on("activate", () => {
-		if (BaseWindow.getAllWindows().length === 0) {
+		if (!mainWindow) {
 			void createWindow().catch((error) => console.error("failed to recreate main window:", error));
 		}
 	});
@@ -6316,7 +6503,6 @@ setUpdateRestartFailureHandler(() => {
 	if (!browserQuitRequested && !agentQuitCleanupPromise && !agentQuitCleanupComplete) focusMainWindow();
 });
 
-let updateQuitDeadlineArmed = false;
 app.on("before-quit", (event) => {
 	if (isUpdateRestartRequested()) quitTelemetry.begin("update_restart");
 	const quitTeardownActive = agentQuitCleanupComplete || agentQuitCleanupPromise !== null || browserQuitRequested;
@@ -6420,16 +6606,14 @@ app.on("before-quit", (event) => {
 				browserQuitCleanupPromise = null;
 				app.quit();
 			};
-			browserQuitCleanupPromise = cleanup.then(() => undefined).finally(finishQuit);
-		}
-		if ((isUpdateRestartRequested() || installedBuildGuard?.restartRequested) && !updateQuitDeadlineArmed) {
-			updateQuitDeadlineArmed = true;
-			// Also cover a normal quit already waiting on the same cleanup.
-			void finishUpdateQuit(browserQuitCleanupPromise, {
-				quit: () => undefined, // The existing cleanup continuation owns normal quit.
-				exit: () => { if (isUpdateRestartRequested() || installedBuildGuard?.restartRequested) app.exit(0); },
-				log: (error) => console.error("update shutdown:", error),
+			browserQuitCleanupPromise = finishUpdateQuit(cleanup, {
+				quit: finishQuit,
+				exit: () => app.exit(0),
+				log: (error) => console.error("quit cleanup:", error),
 			});
+			// Cleanup just removed the browser IPC handlers. A window left hidden could
+			// be reopened while it runs, with every browser feature failing.
+			mainWindow?.destroy();
 		}
 		return;
 	}

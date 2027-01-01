@@ -1,3 +1,4 @@
+import type { TurnState, ActivityStatus, ActivityKind, SessionEndedBy, TurnStoppedBy, ConversationUsage } from "../../../../packages/shared/cloud/conversation-types";
 import type { ComposerMention, TimelineMention } from "../lib/cloud-mentions";
 import type { ChatExcerptSnapshot } from "../../shared/chat-excerpt";
 import type { ChatFileReference } from "../../shared/chat-file-reference";
@@ -16,12 +17,13 @@ import type { ChatFileReference } from "../../shared/chat-file-reference";
 import type { ScriptRun } from "../lib/cloud-script-runs";
 import type { CloudAttachment } from "../lib/cloud-attachments";
 import type { PullRequestAutomation } from "../../../../packages/shared/chat/pull-request-automation";
+import { digestLines, withoutWakeTag } from "../../../../packages/shared/chat/wake-tags";
 
 /** Which controller currently owns the AO session. */
 export type SessionMode = "chat" | "tui";
 
 /** One request and the agent work that followed it. */
-export type TurnState = "queued" | "running" | "completed" | "recovered" | "interrupted" | "failed" | "cancelled";
+export type { TurnState } from "../../../../packages/shared/cloud/conversation-types";
 
 export type MessageRole = "user" | "assistant";
 
@@ -41,33 +43,14 @@ export type SenderHost = { hostId: string; sessionId: string; projectId?: string
  * question waiting on a person, an auto-review is a decision already taken for them,
  * and those are opposites.
  */
-export type ActivityKind =
-	| "command"
-	| "file_change"
-	| "plan"
-	| "reasoning"
-	| "approval"
-	| "usage"
-	| "error"
-	| "system"
-	| "mcp_tool"
-	| "auto_review"
-	| "user_input"
-	| "ao_action";
+export type { ActivityKind } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * `cancelled` means the enclosing turn stopped before the provider completed the
  * item. `recovered` means replay proved the item is historical but carried no
  * portable outcome. Both are intentionally distinct from `failed`.
  */
-export type ActivityStatus =
-	| "running"
-	| "completed"
-	| "recovered"
-	| "failed"
-	| "cancelled"
-	| "pending"
-	| "resolved";
+export type { ActivityStatus } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * Delivery state for a message AO sent. `uncertain` is deliberately not merged
@@ -139,18 +122,13 @@ export interface ConversationUsageLimit {
  * another person (with their name when the control plane sent it), or nobody
  * known (a system cleanup).
  */
-export type SessionEndedBy =
-	| { kind: "orchestrator" }
-	| { kind: "automation" }
-	| { kind: "you" }
-	| { kind: "user"; name?: string }
-	| { kind: "unknown" };
+export type { SessionEndedBy } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * Who stopped a Cloud turn with Stop: the viewer, or another person (with their
  * name when the control plane sent it).
  */
-export type TurnStoppedBy = { kind: "you" } | { kind: "user"; name?: string };
+export type { TurnStoppedBy } from "../../../../packages/shared/cloud/conversation-types";
 
 export interface ConversationTurn {
 	id: string;
@@ -188,6 +166,8 @@ export interface ConversationTurn {
 	/** Durable human-prompt fact, independent of the loaded history page. */
 	hasHumanPrompt?: boolean;
 	hasEventPrompt?: boolean;
+	/** The user wrote every prompt of the turn, automations they sent included. */
+	userPrompted?: boolean;
 	/**
 	 * Where the turn's group sorts when that is not its first loaded item: a
 	 * turn whose prompt is above the loaded part of a history began before
@@ -437,9 +417,10 @@ export interface CommandDetail {
 	 * `stream` is accumulated output deltas: it exists while the command is still
 	 * running, and it is the only source for a command that never completes.
 	 * `aggregate` is the provider's own roll-up, which only appears on completion
-	 * and is all a fast command produces.
+	 * and is all a fast command produces. `tool` is a tool result's text, kept here
+	 * instead of in `result` because it is long.
 	 */
-	outputSource?: "stream" | "aggregate";
+	outputSource?: "stream" | "aggregate" | "tool";
 	/** Accumulation stopped at the daemon's cap; the command printed more. */
 	outputTruncated?: boolean;
 	/** The page carries only the head and tail of the output; this is its full size in bytes. */
@@ -486,6 +467,8 @@ export interface CommandDetail {
 /** ACP form/URL elicitation projected into a durable AO activity. */
 export interface UserInputDetail {
 	inputAsync?: boolean;
+	/** The turn that asked an async question, which the question itself is not grouped with. */
+	askedInTurnId?: string;
 	inputMode?: "form" | "url";
 	message?: string;
 	schema?: {
@@ -494,6 +477,7 @@ export interface UserInputDetail {
 		type?: "object";
 		required?: string[];
 		properties?: Record<string, Record<string, unknown>>;
+		_meta?: Record<string, unknown>;
 	};
 	url?: string;
 	elicitationId?: string;
@@ -647,6 +631,8 @@ export interface ArtifactRef {
  * text and tool prose never promote an attempt into one of these.
  */
 export interface AOActionDetail {
+	/** On the V2 switch line: the orchestrator was stopped mid-task and picks it up below. */
+	continues?: boolean;
 	action?: string;
 	operationId?: string;
 	sourceSessionId?: string;
@@ -692,6 +678,8 @@ export interface BotReplyDetail {
 	/** Ties the notices of one mention together. */
 	mention?: string;
 	reason?: "not_delivered" | "unconfirmed";
+	/** AO Cloud: it answered in its own chat, which someone who can open this one can't. */
+	private?: boolean;
 }
 
 /** The daemon's longest tell (MaxTellCharacters). */
@@ -715,7 +703,7 @@ export function orchestratorTellText(text: string, detail?: string): string {
 
 /** What a tell or digest says, as the chat draws it. */
 export const orchestratorMessageText = (message: OrchestratorMessageDetail) =>
-	message.kind === "digest" ? (message.items ?? []).join("\n\n") : orchestratorTellText(message.text, message.detail);
+	message.kind === "digest" ? digestLines(message.items ?? []).join("\n\n") : withoutWakeTag(orchestratorTellText(message.text, message.detail));
 
 export interface SystemEventDetail {
 	event?:
@@ -810,6 +798,8 @@ export interface SystemEventDetail {
 	/** steer: the pull request event an AO Cloud feedback message it carried reports. */
 	pullRequestEvent?: PullRequestAutomation;
 	clientMessageId?: string;
+	/** steer: who wrote it, when that is someone else in a shared AO Cloud session. */
+	authorName?: string;
 	/** steer: the person deleted the queued message while the agent was taking it; it was delivered. */
 	deliveredBeforeDelete?: boolean;
 	/** steer: an answer to a question, edited in the queue before it went in. */
@@ -929,6 +919,14 @@ export function isOrchestratorV1Marker(item: ConversationItem): boolean {
 /** Which side a switch line opens: the bot's chat ("v2") or the orchestrator's ("v1"); undefined for any other item. */
 export function orchestratorModeMarker(item: ConversationItem): "v1" | "v2" | undefined {
 	return isOrchestratorV2Marker(item) ? "v2" : isOrchestratorV1Marker(item) ? "v1" : undefined;
+}
+
+/** The last V2 switch line's id while a turn that began before it still runs: V2 starts once that turn ends. */
+export function pendingV2MarkerId({ items, turns }: Pick<ConversationSnapshot, "items" | "turns">): string | undefined {
+	const marker = items.findLast((item) => orchestratorModeMarker(item));
+	if (!marker || !isOrchestratorV2Marker(marker)) return undefined;
+	const running = new Set(turns.filter((turn) => turn.state === "running").map((turn) => turn.id));
+	return items.some((item) => item.sequence < marker.sequence && item.turnId && running.has(item.turnId)) ? marker.id : undefined;
 }
 
 /** The structured changed files on a `file_change`, or none. */
@@ -1111,20 +1109,7 @@ export type ControllerState = "connecting" | "ready" | "busy" | "recovering" | "
  * needs is the fraction, not the raw figure -- a token count with no window is a
  * number with no scale.
  */
-export interface ConversationUsage {
-	contextUsed: number;
-	/** 0 when the provider would not state a window for this model. */
-	contextWindow: number;
-	/** The conversation's cumulative spend, which is a different question from
-	 *  fullness: it grows without bound while context rises and falls. */
-	inputTokens: number;
-	outputTokens: number;
-	cachedTokens: number;
-	totalTokens: number;
-	/** Cumulative provider-reported money, when the account reports it. */
-	cost?: number | null;
-	currency?: string;
-}
+export type { ConversationUsage } from "../../../../packages/shared/cloud/conversation-types";
 
 /**
  * The account's quota position, which is why a turn can fail for reasons that
@@ -1206,6 +1191,9 @@ export interface McpServer {
 	origin?: string;
 }
 
+/** The branch a chat names until its real one is read. */
+export const PLACEHOLDER_BRANCH_ID = "branch-root";
+
 export interface ConversationSnapshot {
 	switchingTurnId?: string;
 	supportsFileReferences?: boolean;
@@ -1230,7 +1218,11 @@ export interface ConversationSnapshot {
 	branchedFromEarlierMessage?: boolean;
 	/** Queued turns AO batched into another turn's provider input; `turns` leaves them out. */
 	batchedDeliveries?: BatchedDelivery[];
+	/** Open questions older than the page's oldest item, oldest first: a short tail still knows what the chat waits on. */
+	openQuestions?: ConversationActivity[];
 	branchPoints?: ConversationBranchPoint[];
+	/** Every branch is a version of an edited message, as in Cloud. Locally a switch of agent or a cleared context makes one too. */
+	branchesOnlyByEdit?: boolean;
 	/** How the active historical branch acquired its provider context. */
 	branchMaterialization?: ConversationBranchMaterialization;
 	/** What the next turn will be sent with. Daemon-owned, so it survives a
@@ -1333,6 +1325,74 @@ export function outlivesTurn(item: ConversationActivity): boolean {
 	return item.detail?.inputAsync === true || Boolean(item.requestId?.startsWith("ao-ask-"));
 }
 
+export function isChildTurnStep(item: ConversationItem): boolean {
+	return item.kind === "activity" && item.detail?.childTurn === true;
+}
+
+export function isHumanRun(item: ConversationItem | undefined): boolean {
+	return (item?.kind === "message" && item.role === "user") || (item?.kind === "activity" && isSteer(item));
+}
+
+/** An ask_user question, which the daemon files under no turn. */
+export const isTurnlessQuestion = (item: ConversationItem | undefined): boolean =>
+	item?.kind === "activity" && item.activityKind === "user_input" && !item.turnId && outlivesTurn(item);
+
+/**
+ * The turn each ask_user question with no turn of its own was asked in: one that ran at
+ * that time and began before the question in the chat's order. The daemon files these
+ * questions under no turn, since they stay open after it.
+ *
+ * Times are whole seconds, so the turn that ended and the next one can both match. The
+ * later one whose agent had already written asked it; with neither, the one that ended.
+ * A subagent's own turn runs beside the one that asked, and may have no step yet.
+ */
+export function askingTurns(
+	{ items, turns }: Pick<ConversationSnapshot, "items" | "turns">,
+	notDrawn?: ReadonlySet<string>,
+	carriedInto: WeakMap<ConversationItem, string> = new WeakMap(),
+): ReadonlyMap<ConversationItem, string> {
+	const questions = items.filter(isTurnlessQuestion);
+	const askedIn = new Map<ConversationItem, string>();
+	if (questions.length === 0) return askedIn;
+	const childTurns = new Set<string>();
+	const firstRow = new Map<string, number>();
+	const firstWritten = new Map<string, number>();
+	for (const item of items) {
+		const turnId = carriedInto.get(item) ?? item.turnId;
+		if (turnId === undefined) continue;
+		if (isChildTurnStep(item)) childTurns.add(turnId);
+		if (!firstRow.has(turnId)) firstRow.set(turnId, item.sequence);
+		if (!isHumanRun(item) && !firstWritten.has(turnId)) firstWritten.set(turnId, item.sequence);
+	}
+	const ran = turns
+		.filter((turn) => !childTurns.has(turn.id) && !notDrawn?.has(turn.id) && (firstRow.has(turn.id) || turn.anchorSequence !== undefined))
+		.map((turn) => ({
+			id: turn.id,
+			startedAt: Date.parse(turn.startedAt ?? ""),
+			endedAt: turn.state === "running" ? Infinity : Date.parse(turn.completedAt ?? ""),
+			wroteFrom: firstWritten.get(turn.id) ?? Infinity,
+		}))
+		.filter(({ startedAt }) => Number.isFinite(startedAt))
+		.sort((a, b) => a.startedAt - b.startedAt);
+	for (const question of questions) {
+		const detail = question.kind === "activity" ? question.detail : undefined;
+		if (detail?.askedInTurnId && !detail.inputAsync) {
+			const id = detail.askedInTurnId;
+			const turn = turns.find((candidate) => candidate.id === id);
+			if (turn && !turn.rolledBack && turn.state !== "queued" && turn.state !== "cancelled" &&
+				!childTurns.has(id) && !notDrawn?.has(id) && (firstRow.has(id) || turn.anchorSequence !== undefined)) {
+				askedIn.set(question, id);
+			}
+			continue;
+		}
+		const at = Date.parse(question.createdAt);
+		const matches = ran.filter(({ startedAt, endedAt }) => startedAt <= at && at <= endedAt);
+		const turn = matches.findLast(({ wroteFrom }) => wroteFrom < question.sequence) ?? matches[0];
+		if (turn) askedIn.set(question, turn.id);
+	}
+	return askedIn;
+}
+
 /**
  * The newest pending approval or question the live turn is waiting on.
  *
@@ -1341,7 +1401,8 @@ export function outlivesTurn(item: ConversationActivity): boolean {
  * It still shows when no turn is running, as long as the agent's process is
  * alive: an agent woken by its own background work (a CI watch, a timer) asks
  * between AO turns. Once the process is gone the request cannot be answered, and
- * it stays pending only until the next start closes it.
+ * it stays pending only until the next start closes it. A message waiting in the
+ * queue does not change that: no agent is there to take it either.
  *
  * An ask_user question keeps the turn that asked it but outlives it: a late answer
  * reaches the agent as the user's next message.
@@ -1358,7 +1419,7 @@ export function latestPendingInteraction(
 			item.kind !== "activity" ||
 			item.activityKind !== activityKind ||
 			item.status !== "pending" ||
-			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (!turn && !live)))
+			(!inTurn(item) && ((item.turnId && !outlivesTurn(item)) || (turn?.state !== "running" && !live)))
 		) {
 			return latest;
 		}
@@ -1388,7 +1449,7 @@ export function isUserQueuePrompt(item: ConversationItem): item is ConversationM
  * beside it. One that ran a tool or changed a file first stays, so that work
  * stays in the chat.
  */
-export function hiddenTimelineTurnIds(snapshot: ConversationSnapshot): Set<string> {
+export function hiddenTimelineTurnIds(snapshot: Pick<ConversationSnapshot, "items" | "turns">): Set<string> {
 	const humanPromptTurnIds = new Set<string>();
 	for (const item of snapshot.items) {
 		if (isUserQueuePrompt(item) && item.turnId) {
@@ -1414,7 +1475,7 @@ export function hiddenTimelineTurnIds(snapshot: ConversationSnapshot): Set<strin
 const TURN_WORK_ACTIVITY_KINDS: ReadonlySet<ActivityKind> = new Set(["command", "file_change", "mcp_tool", "ao_action"]);
 
 /** The turns that ran a tool or changed a file, so sending one again could repeat that. */
-export function turnsThatDidWork(snapshot: ConversationSnapshot): Set<string> {
+export function turnsThatDidWork(snapshot: Pick<ConversationSnapshot, "items" | "turns">): Set<string> {
 	const turnIds = new Set<string>();
 	for (const turn of snapshot.turns) if (turn.diff?.files.length || turn.artifacts?.length) turnIds.add(turn.id);
 	for (const item of snapshot.items) {

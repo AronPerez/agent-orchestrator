@@ -35,8 +35,9 @@ type reader struct {
 
 type callerKey struct{}
 
-func (r *reader) Goal(_ context.Context, id domain.SessionID, _ string) (domain.TaskStatus, error) {
+func (r *reader) Goal(ctx context.Context, id domain.SessionID, _ string) (domain.TaskStatus, error) {
 	r.reads++
+	r.caller = ctx.Value(callerKey{})
 	if r.gone[id] {
 		return domain.TaskStatus{}, swarm.ErrSessionGone
 	}
@@ -65,6 +66,8 @@ type facts struct {
 	*sqlite.Store
 	prs   map[domain.SessionID][]domain.PullRequest
 	usage map[domain.SessionID][]domain.UsageModelAggregate
+	// timed is usage with its own time, which counts beside what usage holds.
+	timed map[domain.SessionID][]timedUsage
 	// tasks are the queued starts of each goal turn.
 	tasks     map[string][]domain.BacklogTask
 	terminal  map[domain.SessionID]bool
@@ -91,7 +94,7 @@ func (f facts) GetSession(ctx context.Context, id domain.SessionID) (domain.Sess
 	return rec, found, err
 }
 
-func (f facts) SwarmSubagentCount(_ context.Context, id domain.SessionID) (int64, error) {
+func (f facts) SwarmSubagentCount(_ context.Context, id domain.SessionID, _ time.Time) (int64, error) {
 	return f.subagents[id], nil
 }
 
@@ -100,7 +103,11 @@ func (f facts) ListPRsBySession(_ context.Context, id domain.SessionID) ([]domai
 }
 
 func (f facts) ListUsageModelAggregates(_ context.Context, id domain.SessionID) ([]domain.UsageModelAggregate, error) {
-	return f.usage[id], nil
+	rows := slices.Clone(f.usage[id])
+	for _, used := range f.timed[id] {
+		rows = append(rows, used.UsageModelAggregate)
+	}
+	return rows, nil
 }
 
 type world struct {
@@ -122,7 +129,7 @@ type world struct {
 func newWorld(t *testing.T) *world {
 	t.Helper()
 	w := &world{t: t, ctx: context.Background(), clock: time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC), convs: map[domain.SessionID]string{}, attaching: map[domain.SessionID]bool{}, lost: map[string]bool{}}
-	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{},
+	w.store = facts{Store: sqlitetest.MustOpen(t), prs: map[domain.SessionID][]domain.PullRequest{}, usage: map[domain.SessionID][]domain.UsageModelAggregate{}, timed: map[domain.SessionID][]timedUsage{},
 		tasks: map[string][]domain.BacklogTask{}, terminal: map[domain.SessionID]bool{}, subagents: map[domain.SessionID]int64{}, deleted: map[domain.SessionID]bool{}}
 	w.reader = &reader{goals: map[domain.SessionID]domain.TaskStatus{}, workers: map[domain.SessionID]domain.TaskStatus{}, gone: map[domain.SessionID]bool{}, fail: map[domain.SessionID]error{}}
 	w.restart()
@@ -978,6 +985,53 @@ func TestARetriedGoalIsFollowedAgain(t *testing.T) {
 	}
 }
 
+func TestRetryingAReportTurnReopensItsFailedSwarm(t *testing.T) {
+	for _, origin := range []domain.MessageOrigin{domain.MessageOriginAutomation, domain.MessageOriginHuman} {
+		t.Run(string(origin), func(t *testing.T) {
+			w := newWorld(t)
+			boss := w.session("shop", domain.KindOrchestrator, "boss")
+			w.goal(boss, "goal", domain.ConversationMessage{})
+			w.run("goal")
+			builder := w.spawn("shop", domain.KindWorker, "builder", boss)
+			w.spawned(boss, "goal", builder)
+			w.work(builder, boss, "build")
+			w.settle("goal", domain.TurnStateCompleted)
+			w.settle("build", domain.TurnStateCompleted)
+			w.delivered(builder, "report")
+			_, err := w.message(boss, "report", domain.ConversationMessage{Origin: origin})
+			w.must(err)
+			w.run("report")
+			w.settle("report", domain.TurnStateFailed)
+			w.reader.workers[builder] = status("done", "build", builder)
+			w.reader.goals[boss] = failed("report", "provider gave up", boss, builder)
+			w.sweep()
+			if got := w.only(); got.State != domain.SwarmFailed {
+				t.Fatalf("before retry = %+v", got)
+			}
+
+			prompt, err := w.store.RetryPrompt(w.ctx, w.convs[boss], "report")
+			w.must(err)
+			_, err = w.store.AppendRetryUserMessage(w.ctx, w.convs[boss], boss, "generation",
+				domain.ConversationMessage{ID: "message-again", Role: domain.MessageRoleUser, Origin: prompt.Origin, AuthoredByUser: prompt.AuthoredByUser, Text: prompt.Text},
+				"again", "report", w.tick())
+			w.must(err)
+			w.run("again")
+			w.ask(boss, "again", "question", domain.ActivityKindUserInput)
+			w.reader.goals[boss] = status("needs_input", "again", boss, builder)
+			w.sweep()
+			w.reopened()
+
+			w.resolve(boss, "question")
+			done := w.settle("again", domain.TurnStateCompleted)
+			w.reader.goals[boss] = status("done", "again", boss, builder)
+			w.sweepToEnd()
+			if got := w.only(); got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(done) {
+				t.Fatalf("after retry = %+v", got)
+			}
+		})
+	}
+}
+
 func TestARetriedWorkerReopensItsFailedRecord(t *testing.T) {
 	w := newWorld(t)
 	boss := w.session("shop", domain.KindOrchestrator, "boss")
@@ -1376,6 +1430,7 @@ func (w *world) drop(id domain.SessionID) {
 	w.reader.gone[id] = true
 	delete(w.store.prs, id)
 	delete(w.store.usage, id)
+	delete(w.store.timed, id)
 }
 
 // done makes a worker finished, with something to copy.
@@ -1464,9 +1519,8 @@ func TestADeleteDoesNotReadAgainAWorkerTheEndedRecordHasFinished(t *testing.T) {
 	w.clock = w.clock.Add(time.Minute)
 	w.sweep()
 	// Later work, which is not this goal's.
+	w.used(builder, w.again(builder), spent("model-a", 900, 0))
 	w.reader.workers[builder] = status("running", "later", builder)
-	n := int64(900)
-	w.store.usage[builder][0].Tokens.OutputTokens = &n
 	w.remove(builder)
 	wholeRecord(t, w.kept(builder))
 }

@@ -303,6 +303,59 @@ describe("AutomationsView", () => {
 		expect(mocks.mutatedOn).toContain("https://nuc.example");
 	});
 
+	it("names the machine to restart when a remote machine's last run could not be closed, and not while it is offline", async () => {
+		const user = userEvent.setup();
+		const activeRun = { id: "run", status: "running", scheduledFor: "2026-12-24T09:00:00Z", closingSince: "2026-12-24T09:30:00Z" };
+		const host = (stale: boolean) => [
+			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
+			{ hostId: "https://nuc.example", automations: [{ id: "nightly", projectId: "my-home", displayName: "Nightly on the NUC", prompt: "Run the nightly", kind: "worker", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true, activeRun }], status: stale ? "error" : "ready", stale, ...(stale ? { errorKind: "offline" } : {}), updatedAt: 0 },
+		];
+		const shell = (status: string) => ({ remoteHosts: [{ hostId: "https://nuc.example", label: "NUC", url: "https://nuc.example", status }], remoteWorkspaces: [{ id: "my-home", name: "My home", hostId: "https://nuc.example" }], retryRemoteHosts: vi.fn() });
+		mocks.hosts = host(false);
+		mocks.shell = shell("connected");
+		const view = renderView();
+		await openDetails(user, "Nightly on the NUC");
+		expect(await screen.findByText("The last run could not be closed. If this stays, restart NUC, then run it again.")).toBeInTheDocument();
+		view.unmount();
+
+		mocks.hosts = host(true);
+		mocks.shell = shell("offline");
+		renderView();
+		await openDetails(user, "Nightly on the NUC");
+		expect(await screen.findByText("Changes wait until NUC is back.")).toBeInTheDocument();
+		await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+		expect(screen.queryByText(/could not be closed/)).not.toBeInTheDocument();
+	});
+
+	it("names the machine to restart in its refusal of Run now, and keeps an older daemon's words", async () => {
+		const user = userEvent.setup();
+		const daemonWords = "The last run could not be closed, so a new one was not started. If it keeps failing, restart this computer, then run it again.";
+		mocks.hosts = [
+			{ hostId: "local", automations: [{ id: "nightly", projectId: "demo", displayName: "Local nightly", prompt: "Review", kind: "worker", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true }], status: "ready", stale: false, updatedAt: 0 },
+			{ hostId: "https://nuc.example", automations: [{ id: "nightly", projectId: "my-home", displayName: "Nightly on the NUC", prompt: "Run the nightly", kind: "worker", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true }], status: "ready", stale: false, updatedAt: 0 },
+		];
+		mocks.shell = { remoteHosts: [{ hostId: "https://nuc.example", label: "NUC", url: "https://nuc.example", status: "connected" }], remoteWorkspaces: [{ id: "my-home", name: "My home", hostId: "https://nuc.example" }], retryRemoteHosts: vi.fn() };
+		const refusal = (details?: object) => apiErrorException({ error: "conflict", code: "AUTOMATION_RUN_IN_PROGRESS", message: daemonWords, details });
+		mocks.runLocal.mockRejectedValueOnce(refusal({ lastRunNotClosed: true })).mockRejectedValueOnce(refusal());
+		const { rerender } = renderView();
+		await openDetails(user, "Nightly on the NUC");
+		const details = () => screen.getByRole("complementary", { name: "Nightly on the NUC" });
+		const runNow = () => screen.getByRole("button", { name: "Run Nightly on the NUC now" });
+		await user.click(runNow());
+		expect(within(details()).getByRole("alert").textContent).toBe("NUC: The last run could not be closed, so a new one was not started. Try again in a moment. If it keeps failing, restart NUC, then run it again.");
+		expect(runNow()).toBeDisabled();
+		await openDetails(user, "Local nightly");
+		expect(screen.getByRole("button", { name: "Run Local nightly now" })).toBeEnabled();
+		mocks.hosts[0]!.updatedAt = 1;
+		await openDetails(user, "Nightly on the NUC");
+		expect(runNow()).toBeDisabled();
+		mocks.hosts[1]!.updatedAt = 1;
+		rerender(<AutomationsView />);
+		expect(runNow()).toBeEnabled();
+		await user.click(runNow());
+		expect(within(details()).getByRole("alert").textContent).toBe(`NUC: ${daemonWords}`);
+	});
+
 	it("keeps creating here while remote machines' lists fail or load", () => {
 		mocks.hosts = [
 			{ hostId: "local", automations: [], status: "ready", stale: false, updatedAt: 0 },
@@ -1238,6 +1291,43 @@ describe("AutomationsView", () => {
 		expect(within(details).queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
 	});
 
+	it("says under the buttons that the last run could not be closed, once an ordinary close would be over", async () => {
+		const now = new Date("2026-12-24T09:30:00Z");
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.setSystemTime(now);
+		try {
+			const running = { id: "run", status: "running", scheduledFor: "2026-12-24T09:00:00Z", sessionId: "worker-7" };
+			const endedAgo = (seconds: number) => ({ ...running, closingSince: new Date(now.getTime() - seconds * 1000).toISOString() });
+			const base = { projectId: "demo", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY", timezone: "UTC", enabled: true };
+			mocks.automations = [
+				{ ...base, id: "closing", displayName: "Closing triage", activeRun: endedAgo(10) },
+				{ ...base, id: "working", displayName: "Working triage", activeRun: running },
+				{ ...base, id: "called", displayName: "Called triage", trigger: "call", activeRun: endedAgo(600) },
+			];
+			const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+			renderView();
+			const open = async (name: string) => { await openDetails(user, name); return screen.getByRole("complementary", { name }); };
+			for (const name of ["Working triage", "Called triage"]) {
+				const details = await open(name);
+				await act(async () => { vi.advanceTimersByTime(1000); });
+				expect(within(details).queryByText(/could not be closed/)).not.toBeInTheDocument();
+			}
+			vi.setSystemTime(now);
+			const details = await open("Closing triage");
+			await act(async () => { vi.advanceTimersByTime(15_000); });
+			expect(within(details).queryByText(/could not be closed/)).not.toBeInTheDocument();
+			await act(async () => { vi.advanceTimersByTime(6_000); });
+			expect(within(details).getByText("The last run could not be closed. If this stays, restart this computer, then run it again.")).toBeInTheDocument();
+			const runNow = within(details).getByRole("button", { name: "Run Closing triage now" });
+			expect(runNow).toBeDisabled();
+			await user.hover(runNow.closest<HTMLElement>("[data-slot=tooltip-trigger]")!);
+			await act(async () => { vi.advanceTimersByTime(1000); });
+			expect(screen.getByRole("tooltip")).toHaveTextContent(/^The last run could not be closed\.$/);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("names the run a due occurrence waits behind and opens its session", async () => {
 		const base = { projectId: "demo", prompt: "Review", kind: "worker", harness: "codex", rrule: "FREQ=DAILY", timezone: "UTC", latestRun: { id: "today", status: "pending", scheduledFor: "2026-11-08T09:00:00Z" } };
 		const activeRun = { id: "yesterday", status: "running", scheduledFor: "2026-11-07T09:00:00Z", sessionId: "worker-7" };
@@ -1272,7 +1362,7 @@ describe("AutomationsView", () => {
 			{ ...run, id: "r2", status: "completed", scheduledFor: "2026-11-14T10:02:00Z", startedAt: "2026-11-14T10:02:00Z", finishedAt: "2026-11-14T10:03:00Z", manual: true },
 			{ ...run, id: "r1", status: "completed", scheduledFor: "2026-11-13T09:30:00Z", startedAt: "2026-11-13T09:30:00Z", finishedAt: "2026-11-13T09:31:00Z" },
 		];
-		mocks.runLocal.mockRejectedValueOnce(new Error("This automation already has a run in progress (r3)"));
+		mocks.runLocal.mockRejectedValueOnce(new TypeError("Failed to fetch"));
 		renderView();
 		await openDetails(user, "Morning triage");
 		const details = screen.getByRole("complementary", { name: "Morning triage" });
@@ -1280,7 +1370,8 @@ describe("AutomationsView", () => {
 		const runNow = within(details).getByRole("button", { name: "Run Morning triage now" });
 		await user.click(runNow);
 		expect(mocks.runLocal).toHaveBeenCalledWith("a1");
-		expect(within(details).getByRole("alert")).toHaveTextContent("This automation already has a run in progress (r3)");
+		expect(within(details).getByRole("alert")).toHaveTextContent("Failed to fetch");
+		expect(runNow).toBeEnabled();
 		await user.click(runNow);
 		expect(mocks.runLocal).toHaveBeenCalledTimes(2);
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -1293,11 +1384,12 @@ describe("AutomationsView", () => {
 		mocks.automations = [{ id: "a1", projectId: "demo", displayName: "Morning triage", prompt: "Review", kind: "orchestrator", harness: "codex", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=30;BYSECOND=0", timezone: "UTC", enabled: true, trigger: "schedule" }];
 		mocks.runs = [];
 		// What useRunAutomation throws for the daemon's 409.
-		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence }));
+		mocks.runLocal.mockRejectedValueOnce(apiErrorException({ error: "conflict", code, message: sentence, details: { lastRunNotClosed: true } }));
 		renderView();
 		await openDetails(user, "Morning triage");
 		await user.click(screen.getByRole("button", { name: "Run Morning triage now" }));
 		expect(within(screen.getByRole("complementary", { name: "Morning triage" })).getByRole("alert").textContent).toBe(sentence);
+		expect(screen.getByRole("button", { name: "Run Morning triage now" })).toBeDisabled();
 	});
 
 	it("keeps one automation's failure out of another's details", async () => {

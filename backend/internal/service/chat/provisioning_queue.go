@@ -46,6 +46,49 @@ func (s *Service) queueWithoutController(
 	if !behindAccountMove && !record.ProvisionState.IsProvisioning() && record.HibernatedAt == nil {
 		return domain.ConversationTurn{}, ErrNotProvisioning
 	}
+	var releaseAppend func()
+	if record.HibernatedAt != nil {
+		for {
+			s.wakeMu.Lock()
+			held := s.sendHolds[record.ID]
+			if held == nil {
+				s.hibernatedAppends[record.ID]++
+				s.wakeMu.Unlock()
+				sessionID := record.ID
+				releaseAppend = func() {
+					s.wakeMu.Lock()
+					if s.hibernatedAppends[sessionID] <= 1 {
+						delete(s.hibernatedAppends, sessionID)
+					} else {
+						s.hibernatedAppends[sessionID]--
+					}
+					s.wakeMu.Unlock()
+				}
+				break
+			}
+			s.wakeMu.Unlock()
+			select {
+			case <-held:
+			case <-ctx.Done():
+				return domain.ConversationTurn{}, ctx.Err()
+			}
+			fresh, readErr := s.requireChatSession(ctx, record.ID)
+			if readErr != nil || fresh.IsTerminated {
+				return domain.ConversationTurn{}, ErrNoController
+			}
+			if fresh.HibernatedAt == nil {
+				return domain.ConversationTurn{}, ErrNotProvisioning
+			}
+			record = fresh
+		}
+	}
+	finishAppend := func() {
+		if releaseAppend != nil {
+			releaseAppend()
+			releaseAppend = nil
+		}
+	}
+	defer finishAppend()
 	conversation, err := s.ensureConversation(ctx, record)
 	if err != nil {
 		return domain.ConversationTurn{}, err
@@ -106,6 +149,7 @@ func (s *Service) queueWithoutController(
 		Continuation:        msg.Continuation,
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
+		ReportClaimToken:    msg.ReportClaimToken,
 	}
 	created, err := s.store.AppendUserMessage(ctx, conversation.ID, record.ID, "", message, turnID, now)
 	if errors.Is(err, domain.ErrConversationRebound) {
@@ -123,6 +167,7 @@ func (s *Service) queueWithoutController(
 	if err != nil {
 		return domain.ConversationTurn{}, errors.Errorf("queue message for %s: %w", record.ID, err)
 	}
+	finishAppend()
 	if !created {
 		// Same client message id as an earlier delivery: already queued.
 		return domain.ConversationTurn{}, nil
@@ -188,17 +233,25 @@ func (s *Service) DrainQueued(ctx context.Context, id domain.SessionID) error {
 
 // ReleaseQueued starts a turn with the messages parked in id's queue: at once
 // when the agent is idle, after the wake when it is asleep, and at the running
-// turn's end when it is busy.
+// turn's end when it is busy. Behind the person's held messages they stay parked.
 func (s *Service) ReleaseQueued(ctx context.Context, id domain.SessionID) error {
 	record, err := s.requireChatSession(ctx, id)
 	if err != nil {
 		return err
 	}
 	if record.HibernatedAt != nil {
+		held, err := s.personsMessagesHeldAsleep(ctx, id)
+		if err != nil || held {
+			return err
+		}
 		s.startBackgroundWake(id)
 		return nil
 	}
-	return s.drainAll(ctx, id)
+	controller, err := s.Controller(id)
+	if err != nil {
+		return err
+	}
+	return controller.releaseParked(ctx)
 }
 
 // drainAll sends everything waiting in the queue as one turn.

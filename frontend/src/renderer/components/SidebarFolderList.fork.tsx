@@ -3,8 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useProjectFolders, type FolderScope, type ListedFolder } from "../hooks/useSessionFolders";
 import { isUrgentMarker } from "../hooks/useSidebarGroup";
 import { sessionUiKey } from "../lib/hosts";
-import { getSessionRowIndicator, isSessionRowWorkingIndicator } from "../lib/session-presentation";
-import { arrangeProjectSessions, closedFolderOrderKey, folderOrderKey, isPinnedWorker } from "../lib/sidebar-order";
+import { getSessionRowIndicator, isSessionRowWorkingIndicator, sessionAttentionLabelKey } from "../lib/session-presentation";
+import { applyOrder, arrangeProjectSessions, closedFolderOrderKey, coverGroupOrder, EMPTY_GROUP_ORDER, folderOrderKey, isPinnedWorker, pinnedFolderId, placeInGroupOrder, slotAmong, type GroupOrder, type PlaceSession } from "../lib/sidebar-order";
 import { nestStackedSessions, type SidebarStackPlacement } from "../lib/sidebar-stack";
 import { cn } from "../lib/utils";
 import { isSessionUnread, useSessionReadStore } from "../stores/session-read-store";
@@ -29,11 +29,12 @@ export type FolderedSessions = {
 /** Files a list's sessions in its folders. `foldered` is null while the list has no folder rows. */
 export function useFolderedSessions(scope: FolderScope | null, listKey: string, sessions: WorkspaceSession[], activeSessionId: string | undefined) {
 	const folders = useProjectFolders(scope);
+	const order = useSidebarViewStore((state) => scope ? state.sessionOrders[scope.key] : undefined);
 	const naming = useSidebarViewStore((state) => scope !== null && state.folderDraft?.scopeKey === scope.key);
 	const hasFolderRows = naming || Boolean(folders?.length);
 	const { foldered, all } = useMemo((): { foldered: FolderedSessions | null; all: WorkspaceSession[] } => {
 		if (!hasFolderRows) return { foldered: null, all: sessions };
-		const arranged = arrangeProjectSessions(sessions.map((session) => ({ key: sessionUiKey(session.id, session.hostId), session })), folders ?? NO_FOLDERS);
+		const arranged = arrangeProjectSessions(applyOrder(sessions.map((session) => ({ key: sessionUiKey(session.id, session.hostId), session })), (entry) => entry.key, [...(order?.pinned ?? []), ...(order?.rest ?? [])], "start"), folders ?? NO_FOLDERS);
 		const placement = new Map<string, SidebarStackPlacement>();
 		const nest = (entries: readonly { session: WorkspaceSession }[]) => {
 			const nested = nestStackedSessions(entries.map((entry) => entry.session));
@@ -52,7 +53,7 @@ export function useFolderedSessions(scope: FolderScope | null, listKey: string, 
 			},
 			all: inOrder(groups.flatMap((group) => group.sessions)),
 		};
-	}, [folders, hasFolderRows, sessions]);
+	}, [folders, hasFolderRows, order, sessions]);
 
 	// The sessions closed folders hide, but for the open one: next, previous and
 	// closing it start from its place in the list.
@@ -116,10 +117,24 @@ export function FolderedSessionList({ scope, foldered, unfiled, level, flat = fa
 	children?: ReactNode;
 }) {
 	const draggingRef = useRef(false);
+	const entries = [...foldered.unfiled, ...foldered.groups.flatMap((group) => group.sessions)].map((session) => ({ key: sessionUiKey(session.id, session.hostId), session }));
+	const arranged = arrangeProjectSessions(entries, foldered.folders);
+	const onPlace: PlaceSession = (place) => {
+		const part = place.pinned ? "pinned" : "rest";
+		const saved = () => useSidebarViewStore.getState().sessionOrders[scope.key] ?? EMPTY_GROUP_ORDER;
+		const save = (order: GroupOrder) => useSidebarViewStore.getState().setSessionOrders({ [scope.key]: order });
+		const before = coverGroupOrder(saved(), { pinned: entries.filter((entry) => isPinnedWorker(entry.session)).map((entry) => entry.key), rest: entries.filter((entry) => !isPinnedWorker(entry.session)).map((entry) => entry.key) });
+		save(placeInGroupOrder(before, place));
+		return (stays) => {
+			const slot = slotAmong(before[part], place.key, stays);
+			const order = saved();
+			save(slot ? placeInGroupOrder(order, { ...place, ...slot }) : { ...order, [part]: order[part].filter((key) => key !== place.key) });
+		};
+	};
 	const row = (session: WorkspaceSession, filed = false) => renderRow(session, { level: filed ? level + 1 : level, tree: filed || !flat, draggingRef });
 	return (
-		<ProjectFolderDrag folders={foldered.folders} onRootOver={onRootOver} projectRef={projectRef} scope={scope}>
-			{(dragging, dropId) => (
+		<ProjectFolderDrag arranged={arranged} onPlace={onPlace} pinnedFolderId={pinnedFolderId(scope.key)} sessionOf={(key) => entries.find((entry) => entry.key === key)?.session} folders={foldered.folders} onRootOver={onRootOver} projectRef={projectRef} scope={scope}>
+			{(dragging, dropId, consumeDragClick) => (
 				// styles.css draws the folder rail for a compact list with this pair of attributes.
 				<div className="sidebar-tree" data-standalone-folders="" data-tree-folders="compact">
 					<ul className={cn("flex min-w-0 flex-col gap-0.5", flat ? "py-0.5" : "py-1", dragging && "pointer-events-none")} data-slot="sidebar-menu-sub" data-testid={testId} role="presentation">
@@ -127,6 +142,7 @@ export function FolderedSessionList({ scope, foldered, unfiled, level, flat = fa
 						{foldered.groups.map(({ folder, sessions }) => (
 							<SessionFolder
 								activeSessionId={activeSessionId}
+								consumeDragClick={consumeDragClick}
 								dropOver={dropId === folder.id}
 								flat={flat}
 								folder={folder}
@@ -138,7 +154,7 @@ export function FolderedSessionList({ scope, foldered, unfiled, level, flat = fa
 								{sessions.map((session) => row(session, true))}
 							</SessionFolder>
 						))}
-						<FolderDraftRow flat={flat} folders={foldered.folders} projectRef={projectRef} scope={scope} />
+						<FolderDraftRow detailed={false} flat={flat} folders={foldered.folders} projectRef={projectRef} scope={scope} />
 						{unfiled.filter((session) => !isPinnedWorker(session)).map((session) => row(session))}
 						{children}
 					</ul>
@@ -166,16 +182,6 @@ const INDICATOR_LABEL_KEYS = {
 	merged: "shell.activityMerged",
 } as const;
 
-const ATTENTION_LABEL_KEYS = {
-	"CI failing": "shell.activityCiFailing",
-	"Merge conflicts": "shell.activityConflicts",
-	"Changes requested": "shell.activityChangesRequested",
-} as const;
-
-function attentionLabelKey(displayStatus: string | undefined) {
-	return ATTENTION_LABEL_KEYS[displayStatus as keyof typeof ATTENTION_LABEL_KEYS] ?? "shell.activityAttention";
-}
-
 const SIGNAL_ORDER = ["input", "attention", "ready", "review", "unread", "fixing_ci", "working"];
 
 /** The hidden session a closed folder speaks for: the one that asks the most of the user. */
@@ -191,8 +197,9 @@ function signalSession(sessions: readonly WorkspaceSession[], read: Parameters<t
 	return best;
 }
 
-function SessionFolder({ activeSessionId, dropOver, flat, folder, scope, sessions, treeLevel, children }: {
+function SessionFolder({ activeSessionId, consumeDragClick, dropOver, flat, folder, scope, sessions, treeLevel, children }: {
 	activeSessionId?: string;
+	consumeDragClick: (id: string) => boolean;
 	dropOver: boolean;
 	flat: boolean;
 	folder: ListedFolder;
@@ -208,14 +215,16 @@ function SessionFolder({ activeSessionId, dropOver, flat, folder, scope, session
 	if (session) {
 		const indicator = getSessionRowIndicator(session);
 		signal = {
-			indicator,
+			waiting: 0,
+			working: null,
+			marker: { indicator, session },
 			urgent: !indicator || isUrgentMarker(isSessionRowWorkingIndicator(indicator) ? null : indicator),
-			label: indicator ? t(indicator === "attention" ? attentionLabelKey(session.displayStatus) : INDICATOR_LABEL_KEYS[indicator]) : t("threads.unread"),
-			session,
+			label: indicator ? t(indicator === "attention" ? sessionAttentionLabelKey(session) : INDICATOR_LABEL_KEYS[indicator]) : t("threads.unread"),
 		};
 	}
 	return (
 		<SidebarFolderRow
+			consumeDragClick={consumeDragClick}
 			containsActive={sessions.some(({ id }) => id === activeSessionId)}
 			count={sessions.length}
 			detailed={false}

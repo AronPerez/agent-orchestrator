@@ -46,6 +46,19 @@ func fakeTriageGH(t *testing.T, script string) string {
 
 func TestTriageWritesDraft(t *testing.T) {
 	deps, _, state := triageTestDeps(t)
+	rawDir := filepath.Join(state, "home", ".ao")
+	if err := os.MkdirAll(rawDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, line := range map[string]string{
+		"desktop-daemon.log":   "ERROR new raw startup marker\n",
+		"desktop-daemon.log.1": "ERROR earlier raw startup marker\n",
+		"daemon.log":           "ERROR legacy raw startup marker\n",
+	} {
+		if err := os.WriteFile(filepath.Join(rawDir, name), []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for _, name := range []string{"daemon", "desktop", "hooks"} {
 		if err := os.WriteFile(filepath.Join(state, name+".log"), []byte("ERROR "+name+" connection failed token=private\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -86,6 +99,11 @@ func TestTriageWritesDraft(t *testing.T) {
 	for _, want := range []string{"# Orchestrator diagnostics", "App: ", "gh=missing", "auth=failed", "filing=unavailable", "daemon.log", "desktop.log", "hooks.log"} {
 		if !strings.Contains(string(snapshot), want) {
 			t.Error("missing", want)
+		}
+	}
+	for _, log := range []string{"desktop-daemon.log", "new raw startup marker", "earlier raw startup marker", "legacy raw startup marker"} {
+		if strings.Contains(string(snapshot), log) || strings.Contains(string(draft), log) {
+			t.Errorf("included shared raw log evidence %q in instance diagnostics", log)
 		}
 	}
 }

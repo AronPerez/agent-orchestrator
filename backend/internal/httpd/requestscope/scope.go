@@ -38,7 +38,7 @@ const (
 // CredentialDevice, TokenID for CredentialAgent, and Scopes and ClientID for a
 // scoped device credential. An empty Scopes list is the existing full app
 // credential; a non-empty list is a capability credential enforced by the LAN
-// listener.
+// listener. ViewOnly means it may only read.
 type Credential struct {
 	Kind     CredentialKind
 	DeviceID string
@@ -47,6 +47,7 @@ type Credential struct {
 	// ClientID is the originating installation a scoped device token was
 	// issued for (a peer's host id for decision sync tokens).
 	ClientID string
+	ViewOnly bool
 }
 
 // HasScope reports whether the accepted credential carries scope.
@@ -63,4 +64,19 @@ func WithCredential(ctx context.Context, credential Credential) context.Context 
 func CredentialFrom(ctx context.Context) Credential {
 	credential, _ := ctx.Value(credentialKey{}).(Credential)
 	return credential
+}
+
+type credentialCheckKey struct{}
+
+// WithCredentialCheck records how to ask, later in a long-lived request, whether
+// the listener would still accept the credential the request opened with.
+func WithCredentialCheck(ctx context.Context, stillAccepted func() bool) context.Context {
+	return context.WithValue(ctx, credentialCheckKey{}, stillAccepted)
+}
+
+// CredentialStillAccepted reports whether the request's credential would still
+// be accepted. A request with no recorded check (loopback) always is.
+func CredentialStillAccepted(ctx context.Context) bool {
+	check, _ := ctx.Value(credentialCheckKey{}).(func() bool)
+	return check == nil || check()
 }

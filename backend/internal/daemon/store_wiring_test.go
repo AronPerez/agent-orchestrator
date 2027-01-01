@@ -17,7 +17,7 @@ func TestOpenStoreRefusesDatabaseMigratedByNewerAO(t *testing.T) {
 	cfg := config.Config{DataDir: t.TempDir()}
 	sqlitetest.MustCreateNewerSchemaAt(t, cfg.DataDir)
 
-	store, err := openStore(cfg, slog.New(slog.DiscardHandler))
+	store, err := openStore(cfg, slog.New(slog.DiscardHandler), nil, nil)
 	if err == nil {
 		_ = store.Close()
 		t.Fatal("openStore succeeded on a database a newer AO migrated; want a refusal")
@@ -37,7 +37,7 @@ func TestOpenStoreAllowNewerSchemaOpensAndWarns(t *testing.T) {
 	cfg := config.Config{DataDir: t.TempDir(), AllowNewerSchema: true}
 	sqlitetest.MustCreateNewerSchemaAt(t, cfg.DataDir)
 
-	store, err := openStore(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	store, err := openStore(cfg, slog.New(slog.NewTextHandler(&logs, nil)), nil, nil)
 	if err != nil {
 		t.Fatalf("openStore with AO_ALLOW_NEWER_SCHEMA: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestOpenStoreOpensCurrentDatabaseWithoutWarning(t *testing.T) {
 	var logs bytes.Buffer
 	cfg := config.Config{DataDir: t.TempDir()}
 
-	store, err := openStore(cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+	store, err := openStore(cfg, slog.New(slog.NewTextHandler(&logs, nil)), nil, nil)
 	if err != nil {
 		t.Fatalf("openStore on a fresh data dir: %v", err)
 	}

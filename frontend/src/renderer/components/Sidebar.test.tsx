@@ -49,9 +49,11 @@ import { useRemoteWorkspaces } from "../hooks/useWorkspaceQuery";
 import { clearOptimisticSessionKill, trackOptimisticSessionKill } from "../hooks/optimistic-session-kills";
 import { useRemoteUnpinStore } from "../stores/remote-unpin-store";
 import { sessionUiKey } from "../lib/hosts";
+import { appI18n } from "../i18n";
 import { connectHost, disconnectHost } from "../lib/host-clients";
 import { resetPRTabs, usePRTabs } from "../lib/pr-tabs";
 import { useLeaveShareSupportStore } from "../lib/leave-share";
+import { publishSavedRows } from "../lib/sidebar-snapshot";
 
 type DragOverTestEvent = {
 	active: {
@@ -71,6 +73,7 @@ const {
 	draggableRows,
 	dragOvers,
 	dragStarts,
+	deleteMock,
 	downloadUpdateMock,
 	getMock,
 	navigateMock,
@@ -88,7 +91,7 @@ const {
 		cloudGateState: { cloudEnabled: true, localEnabled: true, client: "" },
 		cloudSessionState: {
 			configured: false,
-			session: null as null | { user: { email: string; displayName?: string; avatarUrl?: string } },
+			session: null as null | { user: { id?: string; email: string; displayName?: string; avatarUrl?: string } },
 			status: "unauthenticated" as "authenticated" | "loading" | "unauthenticated",
 			signIn: vi.fn(),
 			signOut: vi.fn().mockResolvedValue(undefined),
@@ -99,6 +102,7 @@ const {
 		dragOvers: new Map<string, (event: DragOverTestEvent) => void>(),
 		dragStarts: new Map<string, (event: { active: { id: string } }) => void>(),
 		getMock: vi.fn(),
+		deleteMock: vi.fn(),
 		postMock: vi.fn(),
 		navigateMock: vi.fn(),
 		mockLocation: { pathname: "/" },
@@ -146,7 +150,12 @@ vi.mock("../lib/spawn-orchestrator", () => ({
 	spawnOrchestrator: spawnMock,
 	resumeOrchestrator: resumeOrchestratorMock,
 }));
-const { deleteMock, patchMock } = vi.hoisted(() => ({ deleteMock: vi.fn(), patchMock: vi.fn() }));
+const { patchMock } = vi.hoisted(() => ({ patchMock: vi.fn() }));
+const spawnCloudOrchestratorMock = vi.hoisted(() => vi.fn());
+vi.mock("../lib/cloud-orchestrator", async (importOriginal) => ({
+	...await importOriginal<typeof import("../lib/cloud-orchestrator")>(),
+	spawnCloudOrchestrator: spawnCloudOrchestratorMock,
+}));
 // Counts session-row renders by id; every SessionRow calls this hook once.
 const sessionRowRenders = vi.hoisted(() => new Map<string, number>());
 vi.mock("../hooks/useSessionRename", async (importOriginal) => {
@@ -615,6 +624,7 @@ beforeEach(() => {
 		updateInstallPromptOpen: false,
 	});
 	resetPRTabs();
+	deleteMock.mockReset().mockResolvedValue({});
 	getMock.mockReset();
 	getMock.mockResolvedValue({
 		data: {
@@ -827,7 +837,7 @@ describe("Sidebar", () => {
 		expect(screen.getAllByLabelText("Signed in as user@example.com")).toHaveLength(2);
 	});
 
-	it("shows only the avatar in the footer row, and the first name in the account menu, which opens the profile", async () => {
+	it("shows only the avatar in the footer row and the name and email in the account menu", async () => {
 		const user = userEvent.setup();
 		cloudSessionState.configured = true;
 		cloudSessionState.status = "authenticated";
@@ -841,14 +851,9 @@ describe("Sidebar", () => {
 
 		await user.click(account);
 		const menu = await screen.findByRole("menu");
-		expect(within(menu).getByText("Ada")).toBeVisible();
-		expect(menu).not.toHaveTextContent("Ada Park");
-		expect(menu).not.toHaveTextContent("ada@example.com");
-		await user.click(within(menu).getByRole("menuitem", { name: "Open profile" }));
-		expect(navigateMock).toHaveBeenCalledWith({ to: "/profile" });
-
-		await user.click(account);
-		await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Sign out" }));
+		expect(within(menu).getByText("Ada Park")).toBeVisible();
+		expect(within(menu).getByText("ada@example.com")).toBeVisible();
+		await user.click(within(menu).getByRole("menuitem", { name: "Sign out" }));
 		// Signing out asks first, like logging out of an agent.
 		expect(await screen.findByRole("dialog", { name: "Sign out of Orchestrator Cloud?" })).toBeVisible();
 		expect(cloudSessionState.signOut).not.toHaveBeenCalled();
@@ -904,21 +909,50 @@ describe("Sidebar", () => {
 		expect(cloudSessionState.signOut).not.toHaveBeenCalled();
 	});
 
-	it("signs out once the sign-out is confirmed", async () => {
-		const user = userEvent.setup();
-		cloudSessionState.configured = true;
-		cloudSessionState.status = "authenticated";
-		cloudSessionState.session = { user: { email: "ada@example.com", displayName: "Ada Park" } };
-		renderSidebar();
+	describe("confirming the Cloud sign-out", () => {
+		const linked = "Devices on your account can't open this computer until you sign in again.";
+		const requestSignOut = async (mobile: object) => {
+			const user = userEvent.setup();
+			cloudSessionState.configured = true;
+			cloudSessionState.status = "authenticated";
+			cloudSessionState.session = { user: { id: "user_01", email: "ada@example.com", displayName: "Ada Park" } };
+			const get = getMock.getMockImplementation();
+			getMock.mockImplementation(async (path: string, ...rest: unknown[]) => path === "/api/v1/mobile/status" ? { data: { enabled: true, ...mobile } } : get?.(path, ...rest));
+			renderSidebar();
+			await user.click(screen.getAllByLabelText("Signed in as ada@example.com").find((el) => el.tabIndex === 0)!);
+			await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Sign out" }));
+			const dialog = await screen.findByRole("dialog", { name: "Sign out of Orchestrator Cloud?" });
+			return { dialog, confirm: () => user.click(within(dialog).getByRole("button", { name: "Sign out" })) };
+		};
 
-		await user.click(screen.getAllByLabelText("Signed in as ada@example.com").find((el) => el.tabIndex === 0)!);
-		await user.click(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Sign out" }));
-		const dialog = await screen.findByRole("dialog", { name: "Sign out of Orchestrator Cloud?" });
-		expect(dialog).toHaveTextContent("Cached cloud previews on this computer will be cleared");
-		await user.click(within(dialog).getByRole("button", { name: "Sign out" }));
+		it("unlinks this computer from the account, then signs out", async () => {
+			deleteMock.mockImplementation(async () => {
+				expect(cloudSessionState.signOut).not.toHaveBeenCalled();
+				return {};
+			});
+			const { dialog, confirm } = await requestSignOut({ accountLinked: true, accountOwner: "user_01" });
+			await waitFor(() => expect(dialog).toHaveTextContent(linked));
+			await confirm();
+			await waitFor(() => expect(cloudSessionState.signOut).toHaveBeenCalledOnce());
+			expect(deleteMock).toHaveBeenCalledWith("/api/v1/mobile/devices/{id}", { params: { path: { id: "account" } } });
+			await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		});
 
-		expect(cloudSessionState.signOut).toHaveBeenCalledOnce();
-		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		it("leaves another account's link alone", async () => {
+			const { dialog, confirm } = await requestSignOut({ accountLinked: true, accountOwner: "user_other" });
+			await confirm();
+			await waitFor(() => expect(cloudSessionState.signOut).toHaveBeenCalledOnce());
+			expect(dialog).not.toHaveTextContent(linked);
+			expect(deleteMock).not.toHaveBeenCalled();
+		});
+
+		it("stays signed in when this computer cannot be unlinked", async () => {
+			deleteMock.mockResolvedValue({ error: { message: "disk full" } });
+			const { dialog, confirm } = await requestSignOut({ accountLinked: true, accountOwner: "user_01" });
+			await confirm();
+			await waitFor(() => expect(dialog).toHaveTextContent("disk full"));
+			expect(cloudSessionState.signOut).not.toHaveBeenCalled();
+		});
 	});
 
 	it("asks before signing out from the collapsed rail's account menu too", async () => {
@@ -1251,6 +1285,27 @@ describe("Sidebar", () => {
 
 		await waitFor(() => expect(resumeOrchestratorMock).toHaveBeenCalledWith("proj-1-orch"));
 		expect(spawnMock).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{ name: "a local project", saved: workspace, opens: { to: "/projects/$projectId", params: { projectId: "proj-1" } } },
+		{ name: "a Cloud project", saved: { ...workspace, kind: "cloud" as const }, opens: { to: "/projects/$projectId", params: { projectId: "proj-1" } } },
+		{ name: "an exited orchestrator", saved: { ...workspace, sessions: [exitedOrchestrator] }, opens: { to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "proj-1-orch" } } },
+	])("only opens the page of $name while its row is a saved one", async ({ saved, opens }) => {
+		const user = userEvent.setup();
+		useUiStore.setState({ openOrchestratorOnProjectClick: false });
+		const none = { workspaces: [], remoteWorkspaces: [] };
+		publishSavedRows("account", { workspaces: [saved], remoteWorkspaces: [], hosts: [] }, none, () => "pending");
+		try {
+			renderSidebar({ workspaces: [saved] });
+			await user.click(screen.getByRole("button", { name: /Project One orchestrator$/ }));
+			expect(navigateMock).toHaveBeenCalledWith(opens);
+			expect(spawnMock).not.toHaveBeenCalled();
+			expect(spawnCloudOrchestratorMock).not.toHaveBeenCalled();
+			expect(resumeOrchestratorMock).not.toHaveBeenCalled();
+		} finally {
+			publishSavedRows(undefined, undefined, none, () => "ready");
+		}
 	});
 
 	it("opens an exited orchestrator at once and reports a failed resume", async () => {
@@ -4073,6 +4128,49 @@ describe("Sidebar", () => {
 		expect(marker("ci task")).toHaveClass("icon-circle-alert", "text-destructive");
 	});
 
+	describe("a session whose start failed", () => {
+		const at = "2026-06-30T00:00:00Z";
+		const working: WorkspaceSession = { ...session, id: "proj-1-work", title: "working task", status: "working", updatedAt: "2026-06-30T03:00:00Z", activity: { state: "active", lastActivityAt: at } };
+		const resting: WorkspaceSession = { ...session, id: "proj-1-rest", title: "resting task", status: "idle", updatedAt: "2026-06-30T02:00:00Z", activity: { state: "idle", lastActivityAt: at } };
+		const failed: WorkspaceSession = { ...resting, id: "proj-1-failed", title: "failed task", updatedAt: "2026-06-30T01:00:00Z", provisionState: "failed", provisionError: "The agent exited while it was starting." };
+		const mark = (row: HTMLElement) => row.querySelector<SVGElement | HTMLElement>("[data-session-status]");
+
+		it("shows the red alert, moves up like a row with failing checks, and says what failed", () => {
+			renderSidebar({ workspaces: [{ ...workspace, sessions: [working, resting, failed] }] });
+
+			const row = screen.getByRole("treeitem", { name: "Open failed task · Failed to start" });
+			expect(mark(row)).toHaveAttribute("data-session-marker", "attention");
+			expect(mark(row)).toHaveClass("icon-circle-alert", "text-destructive");
+			const titles = screen.getAllByLabelText(/^Open (working|resting|failed) task/).map((item) => item.getAttribute("aria-label"));
+			expect(titles).toEqual(["Open failed task · Failed to start", "Open working task", "Open resting task"]);
+			// A working and a resting session keep their own marks.
+			expect(mark(screen.getByLabelText("Open working task"))).toHaveAttribute("data-session-spinner");
+			expect(mark(screen.getByLabelText("Open resting task"))).toHaveAttribute("data-session-idle", "idle");
+		});
+
+		it("loses the alert once it is started again and works", () => {
+			const starting: WorkspaceSession = { ...resting, id: "proj-1-starting", title: "starting task", provisionState: "provisioning" };
+			const restarted: WorkspaceSession = { ...working, id: "proj-1-restarted", title: "restarted task", provisionState: "ready" };
+			renderSidebar({ workspaces: [{ ...workspace, sessions: [starting, restarted] }] });
+
+			for (const title of ["starting task", "restarted task"]) {
+				const row = screen.getByRole("treeitem", { name: `Open ${title}` });
+				expect(mark(row)).toHaveAttribute("data-session-spinner");
+				expect(row.querySelector("[data-session-marker]")).not.toBeInTheDocument();
+			}
+		});
+
+		it("says it in the app's language", async () => {
+			await act(() => appI18n.changeLanguage("de"));
+			try {
+				renderSidebar({ workspaces: [{ ...workspace, sessions: [failed] }] });
+				expect(screen.getByRole("treeitem", { name: "failed task · Start fehlgeschlagen öffnen" })).toBeInTheDocument();
+			} finally {
+				await act(() => appI18n.changeLanguage("en"));
+			}
+		});
+	});
+
 	it("gives Scratchpad rows the same status icons and age as project rows", () => {
 		const adhoc = { ...session, workspaceId: STANDALONE_WORKSPACE_ID, workspaceName: "Scratchpad", lastUserMessageAt: "2026-06-29T23:55:00Z" };
 		renderSidebar({
@@ -4171,6 +4269,14 @@ describe("Sidebar", () => {
 		renderSidebar({ expandedProjectIds: [], workspaces: [{ ...workspace, sessions: [unread, working, input] }] });
 		expect(projectMarker()).toHaveAttribute("data-project-marker", "input");
 		expect(projectMarker()).toHaveClass("icon-question-mark", "text-status-in-review");
+	});
+
+	it("keeps the unread dot of a collapsed project whose news is a failed start", () => {
+		useUiStore.setState({ projectAvatars: false });
+		useSessionReadStore.setState({ baseline: 0, readAt: {} });
+		const failed = { ...session, status: "idle", activity: { state: "idle", lastActivityAt: "2026-06-30T00:00:00Z" }, provisionState: "failed" } as const;
+		renderSidebar({ expandedProjectIds: [], workspaces: [{ ...workspace, sessions: [failed] }] });
+		expect(document.querySelector("[data-project-folder-icon] [data-project-marker]")).toHaveAttribute("data-project-marker", "unread");
 	});
 
 	it("keeps the open session read while its project is collapsed", () => {
@@ -5543,12 +5649,12 @@ describe("Sidebar", () => {
 		window.localStorage.setItem("ao.sidebar.machines-closed", JSON.stringify(["m4"]));
 		renderSidebar({
 			workspaces: [{ ...workspace, id: "alpha", name: "Alpha", sessions: [] }],
-			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "offline" }],
+			remoteHosts: [{ hostId: "m4", label: "Build box", url: "http://m4:3001", status: "offline", cantReach: true }],
 			remoteWorkspaces: [{ ...workspace, id: "web", name: "web", hostId: "m4", sessions: [] }],
 		});
 		expect(screen.queryByRole("button", { name: "Retry Build box" })).toBeNull();
-		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-machine-caption]')).toHaveTextContent("Build boxOffline");
-		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-sidebar-nav-row]')).toHaveAttribute("aria-description", "Build box · Offline");
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-machine-caption]')).toHaveTextContent("Build boxCan't reach");
+		expect(document.querySelector('li[data-project-id="web"][data-host-id="m4"] [data-sidebar-nav-row]')).toHaveAttribute("aria-description", "Build box · Can't reach this host");
 	});
 
 	it.each(["v1", "v2"] as const)("opens Add Project on an empty machine from the Projects + menu in %s", async (mode) => {
@@ -6829,6 +6935,17 @@ describe("Sidebar folders in quiet rows", () => {
 			notifyRouteChange();
 		});
 		await waitFor(() => expect(rowsIn("session-list-proj-1")).toEqual(["Bugs", "fix", "form"]));
+	});
+
+	it("shows a failed start on its closed folder, with the words for it", () => {
+		useSidebarViewStore.setState({ collapsedFolders: new Set(["bugs"]) });
+		renderSidebar({
+			workspaces: [project([at("fix", 5, { provisionState: "failed" }), at("form", 4)])],
+			seed: seedFolders({ "proj-1": [{ id: "bugs", name: "Bugs", sessionKeys: ["fix"] }] }),
+		});
+		const folder = folderRow("Bugs, 1, Failed to start");
+		expect(folder.querySelector("[data-session-status]")).toHaveAttribute("data-session-marker", "attention");
+		expect(screen.queryByRole("treeitem", { name: /^Open fix/ })).not.toBeInTheDocument();
 	});
 
 	it("counts only sessions outside folders behind Show more, whatever the folders hold", async () => {

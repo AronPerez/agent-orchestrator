@@ -164,6 +164,7 @@ func (r *acpRelay) snapshot() *ACPState {
 	}
 	state.KeepsClientState = true
 	state.ReplacesPendingResult = true
+	state.FencesReplacedController = true
 	if r.clientStateSession != "" && r.clientStateSession == state.SessionID {
 		state.ClientState = append(json.RawMessage(nil), r.clientState...)
 	}
@@ -399,6 +400,7 @@ func (r *acpRelay) clientFrame(ctx context.Context, frame []byte, generation uin
 		r.lastActivityAt = time.Now()
 	}
 	if method == "session/prompt" && !steer {
+		r.state.AwaitsFirstPrompt = false
 		r.state.ActivePrompt = true
 		r.state.ActiveCompaction = isCompactionPrompt(envelope["params"])
 		r.state.PendingResultEventID = ""
@@ -867,6 +869,7 @@ func (r *acpRelay) captureResponse(request acpClientRequest, envelope map[string
 			}
 		}
 		r.state.SessionResult = append(json.RawMessage(nil), result...)
+		previousSession := r.state.SessionID
 		if aoURL, capability, hasServers := acpAOMCPState(request.params); hasServers {
 			r.state.AOMCPURL = aoURL
 			if capability != "" {
@@ -884,6 +887,9 @@ func (r *acpRelay) captureResponse(request acpClientRequest, envelope map[string
 				r.state.SessionID = params.SessionID
 			}
 		}
+		// Loading the session again does not give it a prompt.
+		r.state.AwaitsFirstPrompt = request.method == "session/new" ||
+			(r.state.AwaitsFirstPrompt && r.state.SessionID == previousSession)
 	}
 }
 

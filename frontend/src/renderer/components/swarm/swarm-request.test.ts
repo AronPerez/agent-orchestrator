@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
 import { resetSwarmDaemon, swarmSends, type SwarmDaemon, type SwarmSendBehaviour } from "../../test/swarm-daemon";
+import type { SwarmRequest } from "./swarm-request";
 
 // The mock factory runs before this file's imports, so it loads the helper itself.
 const daemon = vi.hoisted(() => ({}) as SwarmDaemon);
@@ -276,6 +278,14 @@ describe("files sent with a swarm", () => {
 		expect(sends()[0].body).not.toHaveProperty("attachments");
 		// The staged copy belongs to the message now; the box's own is given up.
 		expect(released()).toEqual([["worker-1", [image.path]]]);
+	});
+
+	it("keeps the file's own name for its new copy", async () => {
+		const swarm = await load();
+
+		await swarm.startSwarm({ ...withImage, files: [{ ...image, read: async () => ({ mimeType: "image/png", data: "aW1n", name: "mockup.png" }) }] });
+
+		expect(originalAttachmentName(".ao/attachments/new-1.png", "orch-1")).toBe("mockup.png");
 	});
 
 	// A connection can stall without closing, and the person must still get Retry.
@@ -657,6 +667,60 @@ describe("Retry", () => {
 	});
 });
 
+/** Storage takes no more than it holds now, and this many characters. */
+function fillStorage(spare: number) {
+	const store = window.localStorage;
+	const setItem = store.setItem.bind(store);
+	const used = () => Array.from({ length: store.length }, (_, at) => store.key(at)!).reduce((sum, key) => sum + key.length + store.getItem(key)!.length, 0);
+	const room = used() + spare;
+	return vi.spyOn(store, "setItem").mockImplementation((key, value) => {
+		const before = store.getItem(key);
+		setItem(key, value);
+		if (used() <= room) return;
+		if (before === null) store.removeItem(key);
+		else setItem(key, before);
+		throw new DOMException("full", "QuotaExceededError");
+	});
+}
+
+it("stores a goal whose box cannot be saved again in the room it had", async () => {
+	const swarm = await lose("lose-request", withImage);
+	const { orchestratorId: _orchestratorId, text: _text, ...request } = swarm.useSwarmStore.getState().requests[KEY]!;
+	const back: SwarmRequest = { ...request, back: { error: "The goal was refused" } };
+	window.localStorage.setItem("ao.newTask.swarm.v1", JSON.stringify({ [KEY]: back }));
+	const full = fillStorage(0);
+	try {
+		swarm.forgetSwarmRequest(KEY);
+		expect(saved()[KEY]).toBeUndefined();
+		swarm.keepSwarmRequest(KEY, back, { text: false, workers: false });
+		expect(saved()[KEY]).toEqual(back);
+		expect(swarm.useSwarmStore.getState().requests[KEY]?.back?.inBox).toBe(true);
+	} finally {
+		full.mockRestore();
+	}
+});
+
+it("leaves storage as it was when not all of the box fits in a goal's room", async () => {
+	const swarm = await lose("lose-request", withImage);
+	const { orchestratorId: _orchestratorId, text: _text, ...stored } = swarm.useSwarmStore.getState().requests[KEY]!;
+	// That it was refused did not fit any more.
+	const back: SwarmRequest = { ...stored, back: { error: "The goal was refused" } };
+	window.localStorage.setItem("ao.newTask.swarm.v1", JSON.stringify({ [KEY]: stored }));
+	swarm.useSwarmStore.setState({ workers: { "new-chat:local": [{ agent: "codex", task: "Write the tests" }] } });
+	const full = fillStorage(0);
+	try {
+		expect(swarm.saveInsteadOfSwarmRequest(KEY, back, () => false)).toBe(false);
+		expect(saved()[KEY]).toEqual(stored);
+		expect(swarm.useSwarmStore.getState().requests[KEY]).toBe(back);
+		expect(window.localStorage.getItem("ao.swarm.workers.v1")).toBeNull();
+		expect(swarm.saveInsteadOfSwarmRequest(KEY, back, () => true)).toBe(true);
+		expect(saved()[KEY]).toBeUndefined();
+		expect(window.localStorage.getItem("ao.swarm.workers.v1")).toContain("Write the tests");
+	} finally {
+		full.mockRestore();
+	}
+});
+
 describe("throwing a kept goal away", () => {
 	const dropped = async () => {
 		const swarm = await lose("lose-request", withImage);
@@ -677,6 +741,37 @@ describe("throwing a kept goal away", () => {
 		expect(saved()[KEY]).toMatchObject({ draftText: withImage.draftText });
 		expect(swarm.useSwarmStore.getState().discarded[KEY]).toBeUndefined();
 		expect(releases()).toHaveLength(0);
+	});
+
+	it("names its box's files in storage until it is brought back, also with no more room there", async () => {
+		const swarm = await lose("lose-request", withImage);
+		const noted = () => Object.values(JSON.parse(window.localStorage.getItem("ao.swarm.discardedFiles.v1") ?? "{}") as Record<string, { ids: string[] }>).map(({ ids }) => ids);
+		const full = fillStorage(0);
+		try {
+			swarm.dropSwarmRequest(KEY);
+			expect(noted()).toEqual([[boxImage.id]]);
+			swarm.restoreSwarmRequest(KEY);
+			expect(noted()).toEqual([]);
+			expect(saved()[KEY]).toMatchObject({ draftText: withImage.draftText });
+		} finally {
+			full.mockRestore();
+		}
+	});
+
+	it("keeps another project's thrown away files named when one goal is brought back", async () => {
+		const swarm = await lose("lose-request", withImage);
+		const other = "local:proj-2";
+		const goal = swarm.useSwarmStore.getState().requests[KEY]!;
+		swarm.useSwarmStore.setState({ requests: { [KEY]: goal, [other]: { ...goal, projectId: "proj-2", clientMessageId: "ao-task-other", boxFiles: [{ ...boxImage, id: "file-2" }] } } });
+		const noted = () => window.localStorage.getItem("ao.swarm.discardedFiles.v1");
+		swarm.dropSwarmRequest(KEY);
+		swarm.dropSwarmRequest(other);
+		swarm.restoreSwarmRequest(KEY);
+		expect(Object.keys(JSON.parse(noted()!))).toEqual(["ao-task-other"]);
+		expect(saved()[KEY]).toBeDefined();
+		swarm.restoreSwarmRequest(other);
+		expect(noted()).toBeNull();
+		expect(Object.keys(saved()).sort()).toEqual([KEY, other].sort());
 	});
 
 	it("releases every staged file once Undo is gone", async () => {

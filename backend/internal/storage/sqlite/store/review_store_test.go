@@ -194,7 +194,10 @@ func TestReviewPassLastActivityReadsOnlyThePassTurn(t *testing.T) {
 	}
 	want := func(reviewID, clientMessageID string, when time.Time) {
 		t.Helper()
-		got, err := s.ReviewPassLastActivity(ctx, reviewID, clientMessageID)
+		got, waiting, err := s.ReviewPassProgress(ctx, reviewID, clientMessageID)
+		if waiting {
+			t.Fatalf("unexpected waiting state for %s %s", reviewID, clientMessageID)
+		}
 		if err != nil || !got.Equal(when) {
 			t.Fatalf("last activity of %s %s = %v (err %v), want %v", reviewID, clientMessageID, got, err, when)
 		}
@@ -220,7 +223,9 @@ func TestReviewPassLastActivityReadsOnlyThePassTurn(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("append: %v %v", created, err)
 	}
-	want("activity", "review-batch:b2", time.Time{})
+	if got, waiting, err := s.ReviewPassProgress(ctx, "activity", "review-batch:b2"); err != nil || !waiting || !got.IsZero() {
+		t.Fatalf("queued pass: activity %v, waiting %v, error %v", got, waiting, err)
+	}
 	_, err = s.ReserveQueuedTurnForPromotion(ctx, conversation.ID, "turn-waiting", at(4))
 	must(err)
 	must(s.CompleteQueuedTurnPromotion(ctx, conversation.ID, "turn-waiting", turn, domain.ConversationActivity{
@@ -816,7 +821,7 @@ func TestReviewGettersMissing(t *testing.T) {
 	}
 }
 
-func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
+func TestReleaseReviewChatKeepsOpenWork(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 	seedProject(t, s, "review-cleanup")
@@ -855,7 +860,7 @@ func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
 		t.Fatalf("upsert approval: %v", err)
 	}
 
-	if err := s.SettleReviewChatWork(ctx, review.ID, now.Add(time.Minute)); err != nil {
+	if err := s.ReleaseReviewChat(ctx, review.ID, now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got, ok, err := s.GetReviewByID(ctx, review.ID)
@@ -866,11 +871,11 @@ func TestSettleReviewChatWorkClearsOrphanedEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load conversation: %v", err)
 	}
-	if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != domain.TurnStateFailed {
-		t.Fatalf("reviewer turns = %+v, want one failed turn", snapshot.Turns)
+	if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != domain.TurnStateRunning {
+		t.Fatalf("reviewer turns = %+v, want one running turn", snapshot.Turns)
 	}
-	if len(snapshot.Activities) != 1 || snapshot.Activities[0].Status != domain.ActivityStatusFailed {
-		t.Fatalf("reviewer activities = %+v, want one failed approval", snapshot.Activities)
+	if len(snapshot.Activities) != 1 || snapshot.Activities[0].Status != domain.ActivityStatusPending {
+		t.Fatalf("reviewer activities = %+v, want one open approval", snapshot.Activities)
 	}
 }
 
@@ -1271,14 +1276,16 @@ func TestReviewRunFinalStatusQueuesWorkerNotice(t *testing.T) {
 		t.Fatalf("sessions with pending notices = %v err=%v", sessions, err)
 	}
 
+	sendingAt := time.Now().UTC()
 	if ok, err := s.MarkReviewRunNoticeSent(ctx, "approved"); err != nil || !ok {
 		t.Fatalf("mark sent: ok=%v err=%v", ok, err)
 	}
 	if ok, err := s.MarkReviewRunNoticeSent(ctx, "approved"); err != nil || ok {
 		t.Fatalf("second mark sent: ok=%v err=%v, want no-op", ok, err)
 	}
-	if got := notice("approved").WorkerNotice; got != domain.ReviewWorkerNoticeSent {
-		t.Fatalf("approved notice = %q, want sent", got)
+	if got := notice("approved"); got.WorkerNotice != domain.ReviewWorkerNoticeSent ||
+		got.DeliveredAt == nil || got.DeliveredAt.Before(sendingAt) || got.DeliveredAt.After(time.Now().UTC()) {
+		t.Fatalf("approved notice = %q delivered at %v, want sent with its delivery time", got.WorkerNotice, got.DeliveredAt)
 	}
 
 	// A failed delivery stays pending and keeps its error and attempt count.

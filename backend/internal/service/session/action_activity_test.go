@@ -72,6 +72,19 @@ func TestSpawnRecordsOneParentActionAndDedupsReplay(t *testing.T) {
 	}
 }
 
+func TestChatOpenedInATabLeavesNothingInItsParentsChat(t *testing.T) {
+	svc, st, fc := actionFixture(t)
+	st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer"}
+	fc.spawnRecord = domain.SessionRecord{ID: "child", ProjectID: "mer", Kind: domain.KindSubagent, StartedByUser: true}
+	cfg := ports.SpawnConfig{Kind: domain.KindSubagent, Harness: "codex", ParentSessionID: "parent"}
+	if _, _, _, err := svc.Spawn(context.Background(), cfg); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.activities) != 0 {
+		t.Fatalf("activities = %+v, want none", st.activities)
+	}
+}
+
 func TestSpawnFailureAndCancellationStayOneAction(t *testing.T) {
 	svc, st, fc := actionFixture(t)
 	fc.spawnErr = context.Canceled
@@ -460,17 +473,23 @@ func TestActionJoinsTheCallersRunningTurn(t *testing.T) {
 func TestAStartWithNoTurnNamesTheTurnItCountsFor(t *testing.T) {
 	for _, tc := range []struct {
 		name, from string
+		mode       domain.SessionMode
 		running    []string
+		taken      map[string]string
 		want       string
 	}{
-		{name: "the woken agent", from: "parent", want: "turn-before"},
-		{name: "in its turn", from: "parent", running: []string{"turn-1"}},
-		{name: "two running turns", from: "parent", running: []string{"turn-1", "turn-2"}},
-		{name: "another session", from: "mer-1"},
-		{name: "the desktop, a routine or the queue"},
+		{name: "the woken agent", from: "parent", mode: domain.SessionModeChat, want: "turn-before"},
+		{name: "after another turn carried the message", from: "parent", mode: domain.SessionModeChat, taken: map[string]string{"turn-before": "turn-ran"}, want: "turn-ran"},
+		{name: "after its switch to a terminal", from: "parent", mode: domain.SessionModeTUI},
+		{name: "in its turn", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1"}},
+		{name: "two running turns", from: "parent", mode: domain.SessionModeChat, running: []string{"turn-1", "turn-2"}},
+		{name: "another session", from: "mer-1", mode: domain.SessionModeChat},
+		{name: "the desktop, a routine or the queue", mode: domain.SessionModeChat},
 	} {
 		svc, st, fc := actionFixture(t)
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: tc.mode}
 		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		st.takenAlongBy = tc.taken
 		fc.spawnRecord = domain.SessionRecord{ID: "child", ProjectID: "mer", Harness: "codex", CreatedAt: time.Now()}
 		cfg := ports.SpawnConfig{ProjectID: "mer", Kind: domain.KindWorker, ParentSessionID: "parent"}
 		if _, _, _, err := svc.Spawn(caller.With(context.Background(), tc.from), cfg); err != nil {
@@ -506,27 +525,69 @@ func TestSpawnMarksARoutineWorker(t *testing.T) {
 	}
 }
 
-func TestCallerTurnIDNamesOnlyTheCallersOneRunningTurn(t *testing.T) {
+func TestCallerTurnIDNamesTheCallersRunningTurnOrTheOneBeforeItsWake(t *testing.T) {
 	own := caller.With(context.Background(), "parent")
 	for _, tc := range []struct {
-		name    string
-		ctx     context.Context
-		running []string
-		want    string
+		name     string
+		ctx      context.Context
+		terminal bool
+		running  []string
+		taken    map[string]string
+		want     string
 	}{
 		{name: "own command", ctx: own, running: []string{"provider-1"}, want: "turn-1"},
 		{name: "no caller", ctx: context.Background(), running: []string{"provider-1"}},
 		{name: "another session", ctx: caller.With(context.Background(), "mer-1"), running: []string{"provider-1"}},
 		{name: "two running turns", ctx: own, running: []string{"provider-1", "provider-2"}},
-		{name: "idle", ctx: own},
+		{name: "woken with no turn", ctx: own, want: "turn-before"},
+		{name: "woken after another turn took the last message along", ctx: own, taken: map[string]string{"turn-before": "turn-ran"}, want: "turn-ran"},
+		{name: "after its switch to a terminal", ctx: own, terminal: true},
+		{name: "another session while it is idle", ctx: caller.With(context.Background(), "mer-1")},
 		{name: "a turn not stored", ctx: own, running: []string{"provider-9"}},
 		{name: "a turn the provider has not named", ctx: own, running: []string{""}},
 	} {
 		svc, st, _ := actionFixture(t)
-		st.runningTurns = map[string][]string{"conv-parent": tc.running}
+		mode := domain.SessionModeChat
+		if tc.terminal {
+			mode = domain.SessionModeTUI
+		}
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: mode}
+		st.runningTurns, st.takenAlongBy = map[string][]string{"conv-parent": tc.running}, tc.taken
 		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1"}, "provider-2": {ID: "turn-2"}, "": {ID: "turn-0"}}
 		if got := svc.CallerTurnID(tc.ctx, "parent"); got != tc.want {
 			t.Errorf("%s: turn = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A queued start of a woken orchestrator still counts for a stopped goal, as a
+// direct one does; its team request does not.
+func TestATeamRequestNamesNoStoppedTurnItWasOnlyWokenAfter(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		running []string
+		taken   map[string]string
+		stopped string
+		state   domain.TurnState
+		want    string
+	}{
+		{name: "woken after a finished turn", want: "turn-before"},
+		{name: "woken after an interrupted turn", stopped: "turn-before", state: domain.TurnStateInterrupted},
+		{name: "woken after a cancelled turn", stopped: "turn-before", state: domain.TurnStateCancelled},
+		{name: "woken after a stopped turn took the last message along", taken: map[string]string{"turn-before": "turn-ran"}, stopped: "turn-ran", state: domain.TurnStateInterrupted},
+		{name: "its running turn is stopped meanwhile", running: []string{"provider-1"}, state: domain.TurnStateInterrupted, want: "turn-1"},
+	} {
+		svc, st, _ := actionFixture(t)
+		st.sessions["parent"] = domain.SessionRecord{ID: "parent", ProjectID: "mer", Mode: domain.SessionModeChat}
+		st.runningTurns, st.takenAlongBy = map[string][]string{"conv-parent": tc.running}, tc.taken
+		st.turnStates = map[string]domain.TurnState{tc.stopped: tc.state}
+		st.turnsByProviderID = map[string]domain.ConversationTurn{"provider-1": {ID: "turn-1", State: tc.state}}
+		ctx := caller.With(context.Background(), "parent")
+		if got := svc.TeamRequestTurnID(ctx, "parent"); got != tc.want {
+			t.Errorf("%s: turn = %q, want %q", tc.name, got, tc.want)
+		}
+		if tc.stopped != "" && svc.CallerTurnID(ctx, "parent") != tc.stopped {
+			t.Errorf("%s: a queued start no longer names %s", tc.name, tc.stopped)
 		}
 	}
 }

@@ -768,3 +768,177 @@ func TestProjectOverlapRadarRebuildBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestRunProjectOverlapNoticeRadarFindsColdEditDuringLivePolling(t *testing.T) {
+	store := newMemoryOverlapNoticeStore()
+	store.listNoticeCh = make(chan struct{}, 64)
+	store.projects["demo"] = domain.ProjectRecord{ID: "demo"}
+	first, second, cold := newWorkspaceRepo(t), newWorkspaceRepo(t), newWorkspaceRepo(t)
+	unknown := overlapSession("demo-d", newWorkspaceRepo(t))
+	unknown.Activity.State = domain.ActivityExited
+	store.sessions[unknown.ID] = unknown
+	store.sessions["demo-a"] = overlapSession("demo-a", first)
+	store.sessions["demo-b"] = overlapSession("demo-b", second)
+	stopped := overlapSession("demo-c", cold)
+	stopped.Activity.State = domain.ActivityExited
+	stopped.Metadata.RuntimeLaunchID = "stopped-launch"
+	stopped.Metadata.RuntimeReleasedLaunchID = stopped.Metadata.RuntimeLaunchID
+	store.sessions[stopped.ID] = stopped
+
+	synctest.Test(t, func(t *testing.T) {
+		nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 12)}
+		svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+		degraded := make(chan struct{}, 1)
+		svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+			return workspacewatch.Subscription{Changes: make(chan struct{}), Degraded: degraded}, nil
+		}
+		startOverlapRadar(t, svc)
+		waitForOverlapScan(t, store)
+		writeWorkspaceFile(t, first, "README.md", "live edit\n")
+		writeWorkspaceFile(t, cold, "README.md", "unstaged edit after warmup\n")
+		writeWorkspaceFile(t, first, "live.go", "first\n")
+		writeWorkspaceFile(t, second, "live.go", "second\n")
+		writeWorkspaceFile(t, second, "unknown.go", "live edit\n")
+		writeWorkspaceFile(t, unknown.Metadata.WorkspacePath, "unknown.go", "unverified exit\n")
+
+		time.Sleep(30 * time.Second)
+		waitForOverlapScan(t, store)
+		waitForOverlapNudges(t, nudger, 4, "live or unknown-liveness overlap missed the fast poll")
+		synctest.Wait()
+		if len(nudger.callCh) != 0 {
+			t.Fatal("unchanged metadata on a stopped worktree should defer its scan")
+		}
+
+		result, err := svc.ProjectOverlaps(context.Background(), "demo")
+		if err != nil || len(result.Overlaps) != 3 {
+			t.Fatalf("explicit overlap missed the unstaged edit: %+v, %v", result, err)
+		}
+		time.Sleep(3*time.Minute + 30*time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "cold overlap missed the five-minute bound during live polling")
+		if got := len(nudger.calls); got != 6 {
+			t.Fatalf("directed notices = %d, want 6", got)
+		}
+
+		writeWorkspaceFile(t, second, "src/app.go", "live edit\n")
+		writeWorkspaceFile(t, cold, "src/app.go", "unstaged edit immediately after a cold pass\n")
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if len(nudger.callCh) != 0 {
+			t.Fatal("fast poll rescanned the stopped worktree")
+		}
+		time.Sleep(3*time.Minute + 30*time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "edit immediately after a cold pass missed the next cold pass")
+
+		writeWorkspaceFile(t, unknown.Metadata.WorkspacePath, ".gitignore", "live edit\n")
+		writeWorkspaceFile(t, cold, ".gitignore", "cold edit\n")
+		degraded <- struct{}{}
+		synctest.Wait()
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		waitForOverlapNudges(t, nudger, 2, "degraded watch did not get fast poll coverage")
+	})
+}
+
+func TestRunProjectOverlapNoticeRadarRefreshesColdCandidates(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		borrowed bool
+	}{
+		{name: "live borrowing chat", borrowed: true},
+		{name: "stale cold path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newWorkspaceOverlapNoticeStore(t)
+			store.listNoticeCh = make(chan struct{}, 8)
+			cold := store.sessions["demo-a"]
+			cold.Activity.State = domain.ActivityExited
+			cold.Metadata.RuntimeLaunchID = "released"
+			cold.Metadata.RuntimeReleasedLaunchID = "released"
+			store.sessions[cold.ID] = cold
+			liveRoot := store.sessions["demo-b"].Metadata.WorkspacePath
+			if tc.borrowed {
+				child := overlapSession("demo-c", "")
+				child.Kind = domain.KindSubagent
+				child.Mode = domain.SessionModeChat
+				child.ParentSessionID = cold.ID
+				store.sessions[child.ID] = child
+			} else {
+				writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "old unstaged edit\n")
+			}
+
+			synctest.Test(t, func(t *testing.T) {
+				nudger := &recordingOverlapNudger{callCh: make(chan overlapNudgeCall, 8)}
+				svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+				svc.overlapWatch = func(context.Context, ...string) (workspacewatch.Subscription, error) {
+					return workspacewatch.Subscription{Changes: make(chan struct{})}, nil
+				}
+				startOverlapRadar(t, svc)
+				waitForOverlapScan(t, store)
+				if tc.borrowed {
+					writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "borrowing chat edit\n")
+				} else {
+					writeWorkspaceFile(t, cold.Metadata.WorkspacePath, "README.md", "hello\n")
+				}
+				writeWorkspaceFile(t, liveRoot, "README.md", "new live edit\n")
+				time.Sleep(30 * time.Second)
+				synctest.Wait()
+				if !tc.borrowed {
+					if len(nudger.callCh) != 0 {
+						t.Fatal("an undone cold change generated a false collision notice")
+					}
+					return
+				}
+				waitForOverlapNudges(t, nudger, 2, "borrowing chat overlap missed the fast poll")
+				if len(nudger.calls) != 2 || !store.hasNotice("demo-a", "demo-b") || !store.hasNotice("demo-b", "demo-a") {
+					t.Fatalf("want only the two owner/peer notices, got %+v", nudger.calls)
+				}
+			})
+		})
+	}
+}
+
+func TestProjectOverlapRadarDoesNotRevalidateForStoppedRecipient(t *testing.T) {
+	store := newWorkspaceOverlapNoticeStore(t, "README.md")
+	stopped := store.sessions["demo-a"]
+	stopped.Activity.State = domain.ActivityExited
+	stopped.Metadata.RuntimeLaunchID = "released"
+	stopped.Metadata.RuntimeReleasedLaunchID = "released"
+	store.sessions[stopped.ID] = stopped
+
+	synctest.Test(t, func(t *testing.T) {
+		nudger := &recordingOverlapNudger{outcomes: map[domain.SessionID][]sessionguard.Outcome{
+			stopped.ID: {sessionguard.SuppressedExited},
+		}}
+		svc := NewWithDeps(Deps{Store: store, OverlapNudger: nudger})
+		scans := newProjectOverlapScans()
+		pass := overlapScanPass{
+			name: "fast",
+			rootsBySession: map[domain.SessionID][]string{
+				"demo-a": {stopped.Metadata.WorkspacePath},
+				"demo-b": {store.sessions["demo-b"].Metadata.WorkspacePath},
+			},
+		}
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if len(nudger.calls) != 2 || !store.hasNotice("demo-b", "demo-a") {
+			t.Fatalf("initial overlap was not reconciled, got %+v", nudger.calls)
+		}
+		lastColdScan := scans.bySession[stopped.ID].started
+
+		time.Sleep(30 * time.Second)
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if len(nudger.calls) != 2 || !scans.bySession[stopped.ID].started.Equal(lastColdScan) {
+			t.Fatal("an undeliverable stopped direction triggered a scan or delivery retry")
+		}
+
+		resumed := stopped
+		resumed.Activity.State = domain.ActivityIdle
+		resumed.Metadata.RuntimeLaunchID = "resumed"
+		store.sessions[stopped.ID] = resumed
+		svc.reconcileProjectOverlapNoticeRadar(context.Background(), "demo", scans, pass)
+		if !store.hasNotice("demo-a", "demo-b") || len(nudger.calls) != 3 {
+			t.Fatalf("expected the resumed direction once, got %+v", nudger.calls)
+		}
+	})
+}

@@ -1,8 +1,8 @@
-import { buildFleetTree, type FleetReportLine, type FleetSessionNode, type FleetTreeSession } from "@aoagents/product-ui";
+import { buildFleetTree, type FleetReportLine, type FleetSessionAddress, type FleetSessionNode, type FleetTreeSession } from "@aoagents/product-ui";
 import { describe, expect, it } from "vitest";
 import { fleetTeams, type FleetTeamRow } from "./fleet-team-list";
 
-type Session = FleetTreeSession & FleetReportLine;
+type Session = FleetTreeSession & FleetReportLine & { startedBy?: FleetSessionAddress };
 
 function rowsOf(projects: Record<string, Session[]>): FleetTeamRow<Session>[] {
 	const machine = { id: "this-computer", name: "This computer", reachable: true };
@@ -12,7 +12,10 @@ function rowsOf(projects: Record<string, Session[]>): FleetTeamRow<Session>[] {
 	return tree.flatMap((project) => project.machines.flatMap((branch) => branch.sessions.flatMap((node) => walk(node, branch.key))));
 }
 
-const worker = (id: string, parentSessionId?: string): Session => ({ id, kind: "worker", status: "working", parentSessionId });
+const worker = (id: string, parentSessionId?: string): Session => ({
+	id, kind: "worker", status: "working", parentSessionId,
+	startedBy: parentSessionId ? { machineId: "this-computer", sessionId: parentSessionId } : undefined,
+});
 const lead = (id: string): Session => ({ id, kind: "orchestrator", status: "working" });
 const drawn = (rows: FleetTeamRow<Session>[]) =>
 	fleetTeams(rows).map((team) => [team.lead?.node.session.id, team.members.map((row) => row.node.session.id)]);
@@ -35,7 +38,7 @@ describe("fleetTeams", () => {
 	});
 
 	it("lists sessions without a lead here together when the same session gets their reports, whoever started them", () => {
-		const started = (id: string, parentSessionId: string, reportsToId?: string | null): Session => ({ ...worker(id, parentSessionId), parentHostId: "elsewhere", reportsToId });
+		const started = (id: string, machineId: string, reportsToId?: string | null): Session => ({ ...worker(id, "gone"), startedBy: { machineId, sessionId: "starter" }, reportsToId });
 		const rows = rowsOf({ store: [started("a", "far", "lead"), started("b", "farther", "lead"), started("c", "far", null), started("d", "farther", null)] });
 		expect(drawn(rows)).toEqual([[undefined, ["a", "b"]], [undefined, ["c"]], [undefined, ["d"]]]);
 	});

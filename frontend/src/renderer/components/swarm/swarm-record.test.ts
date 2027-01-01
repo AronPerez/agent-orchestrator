@@ -294,7 +294,7 @@ describe("waiting chat questions", () => {
 		...overrides,
 	});
 	const turns = [{ id: "turn-1" }, { id: "turn-2", retryOfTurnId: "turn-1" }, { id: "turn-3" }];
-	const page = (...activities: unknown[]) => ({ activities, turns }) as never;
+	const page = (...activities: unknown[]) => ({ activities, turns, messages: [] }) as never;
 
 	it("takes the goal session's question only from this swarm's turn or a retry of it", () => {
 		const found = pendingSwarmQuestions(
@@ -305,6 +305,86 @@ describe("waiting chat questions", () => {
 			["orch", "a"],
 			["orch", "b"],
 		]);
+	});
+
+	it("counts a question on a typed message that carried the goal, including a retry", () => {
+		const snapshot = {
+			activities: [activity("first", "turn-1"), activity("retry", "turn-2"), activity("other", "turn-3")],
+			turns,
+			messages: [{ turnId: "turn-1", origin: "human" }, { turnId: "goal", origin: "human" }],
+			batchedDeliveries: [
+				{ turnId: "goal", deliveredWithTurnId: "turn-1" },
+				{ turnId: "report", deliveredWithTurnId: "turn-1" },
+				{ turnId: "steered", deliveredWithTurnId: "turn-1", steerActivityId: "steer-1" },
+			],
+		};
+		const pages = new Map([["orch", snapshot as never]]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "steered" }), pages)).toEqual([]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "another-goal" }), pages, ["report"])).toEqual([]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "goal" }), pages).map(({ activity }) => activity.id)).toEqual(["first", "retry"]);
+	});
+
+	it("counts the goal session's question that names no turn for the turn that last started before it", () => {
+		const started = [
+			{ id: "turn-0", startedAt: "2026-12-24T19:59:00Z" },
+			{ id: "turn-1", startedAt: "2026-12-24T20:00:10Z" },
+			{ id: "turn-3", startedAt: "2026-12-24T20:05:00Z" },
+			{ id: "turn-4", startedAt: null },
+		];
+		const asked = (id: string, createdAt: string, status = "pending") => activity(id, undefined as never, { createdAt, status });
+		const found = pendingSwarmQuestions(
+			swarm(),
+			new Map([
+				[
+					"orch",
+					{
+						activities: [
+							asked("before", "2026-12-24T20:00:09Z"),
+							asked("same-second-as-its-start", "2026-12-24T20:00:10Z"),
+							asked("answered", "2026-12-24T20:01:00Z", "resolved"),
+							asked("during", "2026-12-24T20:01:00Z"),
+							asked("same-second-as-the-next-start", "2026-12-24T20:05:00Z"),
+							asked("later-turn", "2026-12-24T20:05:01Z"),
+						],
+						turns: started,
+						messages: [],
+					} as never,
+				],
+			]),
+		);
+		expect(found.map((question) => question.activity.id)).toEqual(["during"]);
+	});
+
+	it("claims a question from the second a turn started in for no goal when an earlier turn could have asked it", () => {
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const next = { id: "turn-3", startedAt: "2026-12-24T20:05:00Z" };
+		const claimedOn = (hasMoreBefore: boolean, createdAt: string, turnId: string, ...started: unknown[]) =>
+			pendingSwarmQuestions(
+				swarm({ turnId }),
+				new Map([["orch", { activities: [activity("a", undefined as never, { createdAt })], turns: started, messages: [], hasMoreBefore } as never]]),
+			).length;
+		const claimed = (createdAt: string, turnId: string, ...started: unknown[]) => claimedOn(false, createdAt, turnId, ...started);
+		// The goal's question, and the next goal starts within the second.
+		expect(claimed(next.startedAt, "turn-1", goal, next)).toBe(0);
+		expect(claimed(next.startedAt, "turn-3", goal, next)).toBe(0);
+		// Whichever of two that started in one second asked.
+		expect(claimed(goal.startedAt, "turn-1", goal, { ...next, startedAt: goal.startedAt })).toBe(0);
+		expect(claimed(goal.startedAt, "turn-1", before, goal)).toBe(0);
+		// An earlier turn may be on an older page of the chat.
+		expect(claimedOn(true, goal.startedAt, "turn-1", goal, next)).toBe(0);
+		// No earlier turn could have asked it.
+		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
+	});
+
+	it("keeps a local question's display hint out of the waiting count", () => {
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const question = activity("ao-ask-goal", undefined as never, { createdAt: goal.startedAt, detail: { askedInTurnId: goal.id } });
+		const waiting = (turns: typeof goal[]) =>
+			pendingSwarmQuestions(swarm(), new Map([["orch", { activities: [question], turns, messages: [] } as never]]));
+		expect(waiting([before, goal])).toHaveLength(0);
+		expect(waiting([goal])).toHaveLength(1);
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {

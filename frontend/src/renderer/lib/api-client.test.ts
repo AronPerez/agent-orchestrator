@@ -48,19 +48,32 @@ describe("remote daemon reporting fetch", () => {
 		expect(captureMock).not.toHaveBeenCalled();
 	});
 
+	const missingRoute = (code: string) => new Response(JSON.stringify({ code, message: "no such route" }), { status: 404 });
+
 	it.each(["", "/box-1"])("does not report a service that is too old to say what this app may do (%s)", async (host) => {
-		const answer = () => new Response(JSON.stringify({ code: "ROUTE_NOT_FOUND", message: "no such route" }), { status: 404 });
-		vi.spyOn(globalThis, "fetch").mockImplementation(async () => answer());
-		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/access/check`, { method: "POST" }));
+		const fetch = vi.spyOn(globalThis, "fetch");
+		for (const code of ["ROUTE_NOT_FOUND", "CHECK_ROUTE_NOT_FOUND"]) {
+			fetch.mockResolvedValueOnce(missingRoute(code));
+			await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/access/check`, { method: "POST" }));
+		}
 		expect(captureMock).not.toHaveBeenCalled();
+		expect(sentryCaptureMock).not.toHaveBeenCalled();
+		fetch.mockResolvedValueOnce(missingRoute("ROUTE_NOT_FOUND"));
 		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/sessions/tax/manager`, { method: "PUT" }));
 		expect(captureMock).toHaveBeenCalledOnce();
+		expect(sentryCaptureMock).toHaveBeenCalledOnce();
 	});
 
 	it.each(["", "/box-1"])("does not report a service that is too old to say what it can do (%s)", async (host) => {
-		vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(JSON.stringify({ code: "ROUTE_NOT_FOUND", message: "no such route" }), { status: 404 }));
-		await reportingFetch(new Request(`http://127.0.0.1:4123${host}/api/v1/coordination/capabilities`));
+		const url = `http://127.0.0.1:4123${host}/api/v1/coordination/capabilities`;
+		const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(missingRoute("ROUTE_NOT_FOUND"));
+		await reportingFetch(new Request(url));
 		expect(captureMock).not.toHaveBeenCalled();
+		expect(sentryCaptureMock).not.toHaveBeenCalled();
+		fetch.mockResolvedValueOnce(missingRoute("CHECK_ROUTE_NOT_FOUND"));
+		await reportingFetch(new Request(url));
+		expect(captureMock).toHaveBeenCalledOnce();
+		expect(sentryCaptureMock).toHaveBeenCalledOnce();
 	});
 
 	// The hover card's expected outcome for a page or PR its host would not
@@ -362,6 +375,9 @@ describe("normalizeApiOperation", () => {
 		);
 		expect(normalizeApiOperation("DELETE", "/api/v1/shell-terminals/shellterm-60e83cc6a8c245d9")).toBe("DELETE /api/v1/shell-terminals/:id");
 		expect(normalizeApiOperation("GET", "/api/v1/health")).toBe("GET /api/v1/health");
+		expect(normalizeApiOperation("PUT", "/abcdefabcdefabcdefabcdefabcdefab/api/v1/received-skills/fedcba9876543210fedcba9876543210/acme-deploy")).toBe(
+			"PUT /:id/api/v1/received-skills/:id/:id",
+		);
 	});
 	it("replaces identifier segments after resource collections", () => {
 		expect(normalizeApiOperation("get", "/api/v1/projects/my project id")).toBe("GET /api/v1/projects/:id");

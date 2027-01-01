@@ -273,6 +273,10 @@ func (s *Store) AcknowledgeReportBatch(ctx context.Context, projectID domain.Pro
 		if turnID == "" || len(rows) == 0 {
 			return nil
 		}
+		if withdrawn, err := s.returnReportsOfWithdrawnTurn(ctx, q, turnID, at); err != nil || withdrawn {
+			acknowledged = 0
+			return err
+		}
 		ids := make([]string, len(rows))
 		for i, row := range rows {
 			ids[i] = row.ID
@@ -503,6 +507,9 @@ func reportFromGen(r gen.Report) domain.ReportRecord {
 		DeliveredTurnID: r.DeliveredTurnID, MovedAt: timeFromNull(r.MovedAt),
 		FilterDecision: domain.ReportFilterDecision(r.FilterDecision.String), FilterReason: r.FilterReason.String,
 		FollowUpID: r.FollowUpID, WakeKey: r.WakeKey.String,
+	}
+	if rec.DeliveryState != domain.ReportAcknowledged {
+		rec.DeliveredTurnID = "" // In a message the agent may still not get.
 	}
 	if r.VerificationState != "" {
 		rec.Verification = &domain.ReportVerification{
@@ -794,6 +801,58 @@ func (s *Store) SubagentOutcomes(ctx context.Context, id domain.SessionID) ([]do
 	return out, nil
 }
 
+const sessionsAwaitingUserSQL = `
+SELECT s.id FROM json_each(?) AS wanted
+CROSS JOIN sessions s ON s.id = wanted.value AND s.session_mode = 'chat'
+CROSS JOIN conversations c ON c.id = (
+    SELECT id FROM conversations WHERE current_session_id = s.id
+    ORDER BY scope = 'project' DESC, created_at DESC, id DESC LIMIT 1)
+WHERE EXISTS (
+  SELECT 1 FROM conversation_activities a
+  WHERE a.conversation_id = c.id
+    AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
+    AND (NOT ? OR a.kind = 'user_input' AND a.request_id GLOB 'ao-decision:*')
+    AND NOT EXISTS (SELECT 1 FROM conversation_turns t WHERE t.id = a.turn_id AND t.rolled_back_at IS NOT NULL))
+  AND (s.activity_state <> 'waiting_input' OR json_extract(c.account_json, '$.reauthRequiredAt') IS NULL)`
+
+// ListSessionsAwaitingUser finds open chat requests that can affect the display.
+// A recorded sign-in wait is independent of the pending chat request.
+func (s *Store) ListSessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return s.sessionsAwaitingUser(ctx, ids, false)
+}
+
+// ListSessionsAwaitingDecision is ListSessionsAwaitingUser for decision cards alone.
+func (s *Store) ListSessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return s.sessionsAwaitingUser(ctx, ids, true)
+}
+
+func (s *Store) sessionsAwaitingUser(ctx context.Context, ids []domain.SessionID, decisionsOnly bool) (map[domain.SessionID]bool, error) {
+	out := make(map[domain.SessionID]bool)
+	if len(ids) == 0 {
+		return out, nil
+	}
+	encoded, err := json.Marshal(ids)
+	if err != nil {
+		return nil, errors.Errorf("marshal session ids: %w", err)
+	}
+	rows, err := s.readDB.QueryContext(ctx, sessionsAwaitingUserSQL, string(encoded), decisionsOnly)
+	if err != nil {
+		return nil, errors.Errorf("list sessions awaiting the user: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, errors.Errorf("list sessions awaiting the user: %w", err)
+		}
+		out[domain.SessionID(id)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, errors.Errorf("list sessions awaiting the user: %w", err)
+	}
+	return out, nil
+}
+
 // PendingInteractions lists the approvals and questions a chat waits on.
 func (s *Store) PendingInteractions(ctx context.Context, id domain.SessionID) ([]domain.PendingInteraction, error) {
 	rows, err := s.qr.ListPendingInteractions(ctx, &id)
@@ -802,7 +861,7 @@ func (s *Store) PendingInteractions(ctx context.Context, id domain.SessionID) ([
 	}
 	out := make([]domain.PendingInteraction, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, domain.PendingInteraction{ID: row.ID, Kind: row.Kind, Summary: row.Summary})
+		out = append(out, domain.PendingInteraction{ID: row.ID, Kind: row.Kind, Summary: row.Summary, Detail: json.RawMessage(row.DetailJson)})
 	}
 	return out, nil
 }

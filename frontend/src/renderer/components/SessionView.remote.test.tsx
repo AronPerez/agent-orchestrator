@@ -112,7 +112,7 @@ it("keeps equal local, Box A, and Box B session IDs isolated through chat sends"
 	expect(queryClient.getQueryData(conversationQueryKey("session-1"))).toBe("local-sentinel");
 	expect(queryClient.getQueryData(conversationQueryKey("session-1", "box-a"))).toBeDefined();
 	expect(queryClient.getQueryData(conversationQueryKey("session-1", "box-b"))).toBeDefined();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 	boxB.unmount();
 	await waitFor(() => expect(views).toEqual(expect.arrayContaining([
@@ -123,7 +123,7 @@ it("keeps equal local, Box A, and Box B session IDs isolated through chat sends"
 	])));
 });
 
-const HOST_AWAY = "Host is offline. You can send when it connects.";
+const HOST_AWAY = "Not connected to the host. Your message stays here; send it once the host reconnects.";
 
 it("says why Send is held in Swarm mode while the chat's host is away", async () => {
 	localGet.mockReset();
@@ -185,7 +185,7 @@ it("keeps a remote chat readable and open for typing while its host is away, and
 	await typeInLexicalEditor(field, "typed while away");
 	expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
 	fireEvent.keyDown(field, { key: "Enter" });
-	expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	expect(await screen.findByRole("alert")).toHaveTextContent(HOST_AWAY);
 	// The refused read of the outage must not take the chat away while the first read after it runs.
 	await act(async () => { await queryClient.refetchQueries({ queryKey: remoteWorkspaceQueryKey("box-a") }); });
 	expect(queryClient.getQueryState(remoteWorkspaceQueryKey("box-a"))?.status).toBe("error");
@@ -196,7 +196,7 @@ it("keeps a remote chat readable and open for typing while its host is away, and
 	expect(posts).toEqual([]);
 	await userEvent.click(screen.getByRole("button", { name: "Send message" }));
 	await waitFor(() => expect(posts).toEqual(["http://127.0.0.1:4000/api/v1/sessions/session-1/conversation/messages"]));
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -279,7 +279,7 @@ it.each(["disconnected", "upstream unavailable"])("pauses provider polling while
 	await waitFor(() => expect(screen.queryByText(HOST_AWAY)).not.toBeInTheDocument());
 	await waitFor(() => expect(catalogReads).toBeGreaterThan(readsBeforePoll));
 	expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -329,11 +329,20 @@ it("shows the host as offline above the chat while it is away, with Retry", asyn
 	expect(await screen.findByText("Saved answer")).toBeInTheDocument();
 	expect(screen.queryByTestId("host-offline")).not.toBeInTheDocument();
 	await act(async () => { await disconnectHost("box-a"); });
-	expect(await screen.findByTestId("host-offline")).toHaveTextContent("Offline");
+	expect(await screen.findByTestId("host-offline")).toHaveTextContent("Connecting to Box A…");
 	await userEvent.click(screen.getByRole("button", { name: "Retry Box A" }));
 	expect(retryRemoteHosts).toHaveBeenCalledOnce();
 	await act(async () => { await connectHost("http://box-a:3001"); });
 	await waitFor(() => expect(screen.queryByTestId("host-offline")).not.toBeInTheDocument());
+});
+
+it("says access was rejected and offers to pair again once a refusing host's sessions are forgotten", async () => {
+	const shell = { remoteHosts: [{ hostId: "box-a", label: "Box A", url: "http://box-a:3001", status: "offline", failureReason: "unauthorized" }], retryRemoteHosts: vi.fn() } as unknown as ShellContextValue;
+	render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+		<ShellProvider value={shell}><TooltipProvider><SessionTopbarProvider><PageTopbarSurface notifications><SessionView hostId="box-a" sessionId="session-1" /></PageTopbarSurface></SessionTopbarProvider></TooltipProvider></ShellProvider>
+	</QueryClientProvider>);
+	expect(await screen.findByRole("status")).toHaveTextContent("Access rejected");
+	expect(screen.getByRole("button", { name: "Pair again" })).toBeInTheDocument();
 });
 
 it("resumes an exited remote agent on its own host when the chat opens, without the stopped banner", async () => {
@@ -718,14 +727,14 @@ it("locks the last saved chat when the upstream daemon fails but its proxy remai
 	expect(await screen.findByText(HOST_AWAY)).toBeInTheDocument();
 	expect(screen.getByTestId("session-detail")).toBeInTheDocument();
 	expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
 it.each([
 	[401, { error: "unauthorized", code: "BAD_PASSWORD" }, "The host rejected this device"],
 	[426, { error: "incompatible", code: "HOST_API_INCOMPATIBLE" }, "Orchestrator versions are incompatible"],
-	[502, { error: "unavailable", code: "HOST_IDENTITY_UNVERIFIED", message: "Host identity changed" }, "Host is offline"],
+	[502, { error: "unavailable", code: "HOST_IDENTITY_UNVERIFIED", message: "Host identity changed" }, "Can't reach this host"],
 ])("explains remote session HTTP %i failures while its proxy is still connected", async (status, body, message) => {
 	remoteConnect.mockResolvedValue({ hostId: "box-a", label: "Box A", url: "http://box-a:3001", base: "http://127.0.0.1:4000" });
 	vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
@@ -778,7 +787,7 @@ it("resolves an approval and interrupts Box B despite equal IDs on Box A and loc
 	await waitFor(() => expect(posts).toContain("http://127.0.0.1:4001/api/v1/sessions/session-1/conversation/interrupt"));
 	expect(posts.every((url) => url.startsWith("http://127.0.0.1:4001/"))).toBe(true);
 	expect(queryClient.getQueryData(conversationQueryKey("session-1"))).toBe("local-sentinel");
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -838,7 +847,7 @@ it("shows a normal inspector and reads its changed files from the remote host on
 	expect(requests).toContain("http://127.0.0.1:4000/api/v1/sessions/session-1/workspace/manifest");
 	expect(requests).toContain("http://127.0.0.1:4000/api/v1/sessions/session-1/workspace/diffs");
 	await waitFor(() => expect(requests.some((url) => url.startsWith("http://127.0.0.1:4000/api/v1/sessions/session-1/workspace/file?path="))).toBe(true));
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	await userEvent.click(screen.getByRole("button", { name: "Close inspector panel" }));
 	expect(screen.getByTestId("panel-inspector")).toHaveAttribute("data-state", "collapsed");
 	await userEvent.click(screen.getByRole("button", { name: "Open inspector panel" }));
@@ -883,7 +892,7 @@ it("opens the frontend file from an absolute remote turn diff without a cwd", as
 	await userEvent.click(await screen.findByRole("button", { name: "Open src/index.ts in Files" }));
 	await waitFor(() => expect(fileRequests).toContain(expectedPath));
 	expect(fileRequests.every((path) => path === expectedPath)).toBe(true);
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 });
 
 it.each([
@@ -932,7 +941,7 @@ it.each([
 	}
 	expect(resolveRequests).toEqual(["/other-repo/README.md"]);
 	expect(fileRequests).toEqual([]);
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 });
 
 it("baselines previews separately when the same session ID is viewed on another host", async () => {
@@ -984,7 +993,8 @@ it("automatically reveals a remote preview after session data finishes loading",
 		return { viewId, url, title: "Orchestrator preview", canGoBack: false, canGoForward: false, isLoading: false };
 	});
 	vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-		const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
+		const { pathname: path, searchParams } = new URL(input instanceof Request ? input.url : String(input));
+		if (searchParams.get("kind") === "subagent") return Response.json({ sessions: [] });
 		if (path.endsWith("/projects")) return Response.json({ projects: [{ id: "project-1", name: "Remote", path: "/remote" }] });
 		if (path.endsWith("/sessions")) {
 			sessionReads++;
@@ -1062,7 +1072,7 @@ it("opens a TUI host file in a shared center tab and renames on that host", asyn
 	await userEvent.type(rename, "Remote worker");
 	fireEvent.blur(rename);
 	await waitFor(() => expect(requests).toContainEqual({ url: "http://127.0.0.1:4000/api/v1/sessions/session-1", method: "PATCH" }));
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 });
 
 it("loads older remote history once while refreshing only the latest page", async () => {
@@ -1109,7 +1119,7 @@ it("loads older remote history once while refreshing only the latest page", asyn
 	expect(screen.getByText("Sliding window edge")).toBeInTheDocument();
 	expect(screen.getByText("Earlier work")).toBeInTheDocument();
 	expect(conversationReads.filter((url) => url.searchParams.has("beforeSequence"))).toHaveLength(1);
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 });
 
 it("keeps accepted remote sends accepted when the follow-up read fails", async () => {
@@ -1209,7 +1219,7 @@ it.each([
 		"http://127.0.0.1:4000/api/v1/sessions/session-1/conversation/messages",
 		"http://127.0.0.1:4002/api/v1/sessions/session-1/conversation/messages",
 	]);
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -1252,7 +1262,7 @@ it("refreshes a remote approval after an already-answered 409", async () => {
 	}]));
 	await waitFor(() => expect(screen.queryByRole("group", { name: "Do you want to run this command?" })).not.toBeInTheDocument());
 	expect(localPost).not.toHaveBeenCalled();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 });
 
 it("retries reviewer Chat on Box B with the same delivery ID", async () => {
@@ -1307,7 +1317,7 @@ it("retries reviewer Chat on Box B with the same delivery ID", async () => {
 	expect(queryClient.getQueryData(reviewerConversationQueryKey("review-1"))).toBe("local-sentinel");
 	expect(queryClient.getQueryData(reviewerConversationQueryKey("review-1", "box-a"))).toBe("box-a-sentinel");
 	expect(queryClient.getQueryData(reviewerConversationQueryKey("review-1", "box-b"))).toBeDefined();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -1440,7 +1450,7 @@ it("opens a shell tab on Box B without attaching a local or Box A terminal", asy
 	expect(within(shellPane).getByTestId("remote-terminal-base")).toHaveAttribute("data-terminal-handle", "shared-handle");
 	expect(queryClient.getQueryData(shellTerminalsQueryKey)).toBe("local-sentinel");
 	expect(queryClient.getQueryData(shellTerminalsQueryKeyForHost("box-a"))).toBe("box-a-sentinel");
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 
@@ -1475,7 +1485,7 @@ it("switches a remote Terminal session through its host and leaves the terminal 
 	await waitFor(() => expect(posts).toEqual([{ url: "http://127.0.0.1:4000/api/v1/sessions/session-1/interface-transition", body: { targetMode: "chat", policy: "drain", historyPolicy: "strict" } }]));
 	await waitFor(() => expect(terminal).not.toBeInTheDocument());
 	expect(await screen.findByRole("combobox", { name: "Message the agent" })).toBeInTheDocument();
-	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board")).toEqual([]);
+	expect(localGet.mock.calls.filter(([path]) => path !== "/api/v1/decisions/board" && path !== "/api/v1/dictation")).toEqual([]);
 	expect(localPost).not.toHaveBeenCalled();
 });
 

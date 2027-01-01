@@ -46,7 +46,7 @@ func TestUserStartedV2WorkerAnswersTheUser(t *testing.T) {
 	}
 	cfg.StartedByUser = true
 	mine := buildSystemPromptText(cfg)
-	for _, want := range []string{"give results and questions to them in your reply", "ao report --done --note", "only when the user asks you to", "tell the user."} {
+	for _, want := range []string{"give results to them in your reply", "ao report --done --note", "only when the user asks you to", "tell the user."} {
 		if !strings.Contains(mine, want) {
 			t.Errorf("user-started worker prompt lacks %q", want)
 		}
@@ -55,7 +55,7 @@ func TestUserStartedV2WorkerAnswersTheUser(t *testing.T) {
 		t.Error("a user-started worker is told its reports wake the orchestrator")
 	}
 	cfg.OrchestratorSessionID = ""
-	if alone := buildSystemPromptText(cfg); !strings.Contains(alone, "ao report --done --note") || !strings.Contains(alone, "give results and questions to them in your reply") {
+	if alone := buildSystemPromptText(cfg); !strings.Contains(alone, "ao report --done --note") || !strings.Contains(alone, "give results to them in your reply") {
 		t.Error("a user-started V2 worker without a running orchestrator is not told to save its reports")
 	}
 	cfg.StartedByUser = false

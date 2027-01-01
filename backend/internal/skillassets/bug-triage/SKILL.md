@@ -96,9 +96,15 @@ Collect only what helps explain this symptom:
 | Persisted state mismatch | Relevant rows and schema from a read-only SQLite query |
 | Harness install, login/auth, or models | Harness Health diagnostics and that harness's cached readiness, install job, and advisory (below) |
 
-Locate logs for the affected process rather than assuming `~/.ao/daemon.log` is current.
-The daemon logs to `$AO_DATA_DIR/daemon.log`; that older file only covers keep-alive
-launches. Record missing evidence instead of enabling logging just to create it.
+Locate logs for the affected process. The structured daemon log is `$AO_DATA_DIR/daemon.log`,
+or `$AO_DATA_DIR/daemon-structured.log` when the data directory is the app state root
+(`~/.ao`) or an alias to it. Desktop keep-alive captures raw stdout and stderr in
+`~/.ao/desktop-daemon.log` and `~/.ao/desktop-daemon.log.1`, with a 16 MiB cap per file
+on filesystems that support locking.
+The pair is shared by desktop instances in the same app state directory. Collect excerpts
+from it manually only when you can attribute them to the affected instance.
+An older `~/.ao/daemon.log` may still be present as upgrade history.
+Record missing evidence instead of enabling logging just to create it.
 
 ### Harness, login, auth, install, and model problems
 
@@ -131,7 +137,7 @@ if [ -n "$port" ]; then
   api="http://127.0.0.1:$port/api/v1/agents"
   curl -fsS "$api/readiness" | jq --arg h "$h" '.agents[] | select(.id == $h)
     | del(.authentication.account.email, .authentication.account.name,
-          .authentication.account.organization)'
+          .authentication.account.organization, .authentication.account.usage)'
   curl -fsS "$api/install-jobs" | jq --arg h "$h" '.jobs[] | select(.target == $h)'
   curl -fsS "$api/installers" | jq --arg h "$h" '.agents[] | select(.agentId == $h)'
   curl -fsS "$api/$h/update-advisory"
@@ -209,7 +215,7 @@ stores. Running `--version` on the executable reported above is fine when the ad
 has no version. If a fresh check would help, ask the reporter to press **Check again**
 on the Health tab, and note when.
 
-`authentication.account` can hold the account email, name, and organization; the
+`authentication.account` can hold the account email, name, organization, and usage; the
 readiness filter above drops them so they never enter the evidence, matching the
 Health-tab copy, and keeps `method`, `sourceKind`, and `provider`. `source` paths and
 installer output can include usernames and home directories. Keep the source kind and

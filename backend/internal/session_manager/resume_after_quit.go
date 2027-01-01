@@ -131,10 +131,15 @@ const interruptedFor = 24 * time.Hour
 // sweep gives up on: one over interruptedFor old, or one tried for
 // resumeAfterQuitFor since the later of its writing and this launch. A marker
 // keeps the quit's time, so relaunching again and again does not keep it alive.
-func (m *Manager) markerExpired(written time.Time) bool {
+// The hour does not count while only a computer restart can bring it back, nor
+// does the day for one written to wait for that.
+func (m *Manager) markerExpired(id domain.SessionID, written time.Time, waits bool) bool {
 	now := m.clock()
-	if now.Sub(written) > interruptedFor {
+	if !waits && now.Sub(written) > interruptedFor {
 		return true
+	}
+	if m.needsComputerRestart(id) {
+		return false
 	}
 	since := written
 	if at := m.launchedAt.Load(); at != 0 && time.Unix(0, at).After(since) {
@@ -242,7 +247,7 @@ func (m *Manager) ResumeAfterQuit(ctx context.Context) error {
 		if entry.IsDir() || m.resumeAfterQuitPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime(), false) {
 			m.logResume("skipped: session not resumed within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearResumeAfterQuit(id)
 			continue
@@ -270,6 +275,9 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 	}
 	switch rec.Activity.State {
 	case domain.ActivityExited:
+		if m.needsComputerRestart(id) {
+			return nil
+		}
 		// A move to AO Cloud that is still pending is a person's to finish or
 		// roll back; resuming here would end it.
 		if rec.MoveStarted != "" {
@@ -290,6 +298,9 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 		// conversation: without one the agent would start over from its first
 		// prompt, which nobody asked for, so that session is left to a person.
 		if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
+			if restartHistoryMismatch(ctx, err) {
+				return m.stopRestartForHistoryMismatch(ctx, id, err)
+			}
 			if errors.Is(err, ports.ErrNativeHistoryUnavailable) || errors.Is(err, ErrNotResumable) || errors.Is(err, ports.ErrChatUsageLimited) {
 				m.logResume("skipped: interrupted turn not resumed", "sessionID", id, "reason", err)
 				m.clearResumeAfterQuit(id)
@@ -322,6 +333,35 @@ func (m *Manager) resumeAfterQuitSession(ctx context.Context, id domain.SessionI
 	}
 }
 
+func restartHistoryMismatch(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ports.ErrChatRecoveryInconclusive) &&
+		!errors.Is(err, ports.ErrChatHistoryLoadFailed) && len(ports.ChatHistoryMismatchDimensions(err)) > 0
+}
+
+func (m *Manager) stopRestartForHistoryMismatch(ctx context.Context, id domain.SessionID, cause error) error {
+	if err := m.cancelRestart(id); err != nil {
+		return errors.Join(cause, err)
+	}
+	m.logResume("automatic resume stopped: conversation history mismatch", "sessionID", id, "reason", cause)
+	store, ok := m.store.(interface {
+		conversationSettingsStore
+		UpsertActivity(context.Context, string, string, domain.ConversationActivity, time.Time) error
+	})
+	if !ok {
+		return cause
+	}
+	conversation, readErr := store.ConversationForSession(ctx, id)
+	if readErr != nil {
+		return errors.Join(cause, readErr)
+	}
+	key := m.newLaunchID()
+	return errors.Join(cause, store.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+		ID: key, ProviderItemID: "restart-failed:" + key,
+		Kind: domain.ActivityKindError, Status: domain.ActivityStatusFailed,
+		Summary: "Orchestrator stopped trying to resume this chat because the agent’s history didn’t match the saved conversation. Your saved messages are still here.",
+	}, m.clock()))
+}
+
 // startOrchestratorsAfterRestart starts each orchestrator the daemon's last
 // run left running and finds stopped now, so coordination resumes on its own.
 // It is not asked anything: it was not mid-turn, or the interrupted-turn
@@ -346,7 +386,7 @@ func (m *Manager) startOrchestratorsAfterRestart(ctx context.Context) error {
 		if entry.IsDir() || m.startAfterRestartPath(id) == "" {
 			continue
 		}
-		if info, err := entry.Info(); err == nil && m.markerExpired(info.ModTime()) {
+		if info, err := entry.Info(); err == nil && m.markerExpired(id, info.ModTime(), info.Size() > 0) {
 			m.logResume("skipped: orchestrator not started within an hour of this launch, or stopped over a day ago", "sessionID", id, "stoppedAt", info.ModTime())
 			m.clearStartAfterRestart(id)
 			continue
@@ -390,8 +430,13 @@ func (m *Manager) startOrchestratorAfterRestart(ctx context.Context, id domain.S
 		m.logResume("skipped: orchestrator asleep; a message wakes it", "sessionID", id)
 		m.clearStartAfterRestart(id)
 		return nil
+	case m.needsComputerRestart(id):
+		return nil
 	}
 	if _, err := m.resumeAgentWithMode(ctx, id, true, nil); err != nil {
+		if restartHistoryMismatch(ctx, err) {
+			return m.stopRestartForHistoryMismatch(ctx, id, err)
+		}
 		if errors.Is(err, ports.ErrNativeHistoryUnavailable) || errors.Is(err, ErrNotResumable) || errors.Is(err, ports.ErrChatUsageLimited) {
 			m.logResume("skipped: orchestrator not started", "sessionID", id, "reason", err)
 			m.clearStartAfterRestart(id)

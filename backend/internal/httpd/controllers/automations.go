@@ -14,6 +14,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/apispec"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/envelope"
+	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/requestscope"
 	automationsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/automation"
 	"github.com/aoagents/agent-orchestrator/backend/internal/webhook"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/hookcall"
@@ -175,7 +176,7 @@ func (c *AutomationsController) get(w http.ResponseWriter, r *http.Request) {
 		envelope.WriteError(w, r, err)
 		return
 	}
-	envelope.WriteJSON(w, http.StatusOK, AutomationEnvelope{Automation: automationResponse(rec)})
+	envelope.WriteJSON(w, http.StatusOK, AutomationEnvelope{Automation: readAutomationResponse(r, rec)})
 }
 
 func (c *AutomationsController) list(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +209,7 @@ func (c *AutomationsController) list(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]AutomationResponse, 0, len(page.Items))
 	for _, rec := range page.Items {
-		items = append(items, automationResponse(rec))
+		items = append(items, readAutomationResponse(r, rec))
 	}
 	next := ""
 	if offset+int64(len(items)) < page.Total {
@@ -306,6 +307,13 @@ func (c *AutomationsController) runNow(w http.ResponseWriter, r *http.Request) {
 	envelope.WriteJSON(w, http.StatusAccepted, AutomationRunEnvelope{Run: automationRunResponse(run)})
 }
 
+func readAutomationResponse(r *http.Request, rec domain.Automation) AutomationResponse {
+	if requestscope.CredentialFrom(r.Context()).ViewOnly {
+		rec.HookKey = ""
+	}
+	return automationResponse(rec)
+}
+
 func automationResponse(rec domain.Automation) AutomationResponse {
 	var latest *AutomationRunSummaryResponse
 	if rec.LatestRun != nil {
@@ -324,6 +332,9 @@ func automationRunSummaryResponse(run domain.AutomationRun) AutomationRunSummary
 	response := AutomationRunSummaryResponse{ID: string(run.ID), Status: string(run.Status), ScheduledFor: run.ScheduledFor, ErrorMessage: run.ErrorMessage, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt, Manual: run.Manual}
 	if run.SessionID != nil {
 		response.SessionID = string(*run.SessionID)
+	}
+	if run.Closing() {
+		response.ClosingSince = run.LeaseExpiresAt
 	}
 	return response
 }

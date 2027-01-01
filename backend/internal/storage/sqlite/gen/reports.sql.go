@@ -215,7 +215,7 @@ func (q *Queries) AssignPendingReportsToBatch(ctx context.Context, arg AssignPen
 const awaitsSubagents = `-- name: AwaitsSubagents :one
 SELECT EXISTS (
     SELECT 1 FROM sessions child
-    WHERE child.parent_session_id = ?1 AND child.parent_host_id = '' AND child.kind = 'subagent' AND child.is_terminated = 0
+    WHERE child.parent_session_id = ?1 AND child.parent_host_id = '' AND child.kind = 'subagent' AND child.is_terminated = 0 AND child.started_by_user = 0
       AND NOT EXISTS (
           SELECT 1 FROM reports r
           WHERE r.session_id = child.id AND r.id IN ('subagent:start:' || child.id, 'subagent:' || (
@@ -247,7 +247,7 @@ const claimPendingReportsByBatch = `-- name: ClaimPendingReportsByBatch :many
 UPDATE reports
 SET delivery_state = 'claimed', claim_token = ?1,
     claimed_at = ?2, delivery_attempts = delivery_attempts + 1,
-    last_error = ''
+    last_error = '', delivered_turn_id = ''
 WHERE project_id = ?3 AND delivery_state = 'pending'
   AND delivery_batch_id = ?4
 RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
@@ -327,7 +327,7 @@ const claimReport = `-- name: ClaimReport :one
 UPDATE reports
 SET delivery_state = 'claimed', claim_token = ?1,
     claimed_at = ?2, delivery_attempts = delivery_attempts + 1,
-    last_error = ''
+    last_error = '', delivered_turn_id = ''
 WHERE id = ?3 AND delivery_state = 'pending' AND available_at <= ?2
 RETURNING id, session_id, project_id, state, note, message, created_at, delivery_state, available_at, settlement_deadline, repeat_count, claim_token, claimed_at, delivery_attempts, acknowledged_at, last_error, delivery_batch_id, verification_state, verification_evidence, verification_started_at, verification_completed_at, verification_workspace_revision, verification_interaction_at, unacknowledged_attempts, target_session_id, delivered_turn_id, filter_decision, filter_reason, follow_up_id, wake_key, waiting_on_session_id, moves_to_session_id, maybe_sent, moved_at
 `
@@ -1929,19 +1929,23 @@ func (q *Queries) ListWaitsBySessions(ctx context.Context, jsonEach interface{})
 
 const moveReportsToTurn = `-- name: MoveReportsToTurn :many
 UPDATE reports
-SET delivered_turn_id = ?1
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?2
+SET delivery_state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, ?1),
+    claim_token = CASE claim_token WHEN '' THEN delivered_turn_id ELSE claim_token END,
+    claimed_at = COALESCE(claimed_at, ?1), delivered_turn_id = ?2
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?3
 RETURNING id
 `
 
 type MoveReportsToTurnParams struct {
+	MovedAt    sql.NullTime
 	ToTurnID   string
 	FromTurnID string
 }
 
 // A queued message cancelled before it was sent handed its reports to another.
+// One not acknowledged yet is with this, so the late acknowledgement finds nothing.
 func (q *Queries) MoveReportsToTurn(ctx context.Context, arg MoveReportsToTurnParams) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, moveReportsToTurn, arg.ToTurnID, arg.FromTurnID)
+	rows, err := q.db.QueryContext(ctx, moveReportsToTurn, arg.MovedAt, arg.ToTurnID, arg.FromTurnID)
 	if err != nil {
 		return nil, err
 	}
@@ -1961,6 +1965,25 @@ func (q *Queries) MoveReportsToTurn(ctx context.Context, arg MoveReportsToTurnPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const noteReportsCarriedByTurn = `-- name: NoteReportsCarriedByTurn :exec
+UPDATE reports
+SET delivered_turn_id = ?1
+WHERE delivery_state = 'claimed' AND claim_token = ?2
+`
+
+type NoteReportsCarriedByTurnParams struct {
+	TurnID     string
+	ClaimToken string
+}
+
+// Written with the message that carries the claimed reports, before they are
+// acknowledged. It stays on a report that goes back to pending, since the message
+// is in the chat all the same, until the next claim.
+func (q *Queries) NoteReportsCarriedByTurn(ctx context.Context, arg NoteReportsCarriedByTurnParams) error {
+	_, err := q.db.ExecContext(ctx, noteReportsCarriedByTurn, arg.TurnID, arg.ClaimToken)
+	return err
 }
 
 const putReportInterrupt = `-- name: PutReportInterrupt :exec
@@ -2143,7 +2166,7 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = ?1
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = ?1
 `
 
 // A message that never reached its agent took these reports with it. The batch

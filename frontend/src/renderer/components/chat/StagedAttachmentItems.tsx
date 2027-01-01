@@ -1,13 +1,15 @@
-import { useEffect, useRef, type ComponentProps } from "react";
+import { originalAttachmentName } from "../../lib/chat-attachment-names";
+import { sessionUiKey } from "../../lib/hosts";
+import { useContext, useEffect, useRef, type ComponentProps } from "react";
 import { X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useEdgeFade } from "../../hooks/useEdgeFade";
-import { readAttachmentNames } from "../../lib/chat-attachment-names";
-import { useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
+import { sentAttachmentIdentity, useSentAttachmentPreview } from "../../lib/sent-attachment-previews";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { ChatImage, ChatImageAttachmentRow } from "./ChatImage";
 import { AttachmentFilePreview } from "./AttachmentFilePreview";
+import { ChatHostId } from "./ChatTimelineItems";
 import { ATTACHMENT_TILE_CLASS, ATTACHMENT_TILE_PILL_CLASS, attachmentName, attachmentPreviewKind, attachmentTypeLabel, attachmentURL, formatAttachmentSize, IMAGE_ATTACHMENT_PATH } from "./messageAttachments";
 
 /**
@@ -67,6 +69,7 @@ export function AttachmentFileCard({ name, bytes }: { name: string; bytes?: numb
  */
 export function StagedAttachmentItems({
 	paths,
+	names,
 	sessionId,
 	apiBaseUrl,
 	ariaLabel,
@@ -74,6 +77,7 @@ export function StagedAttachmentItems({
 	onRemove,
 }: {
 	paths: string[];
+	names?: Readonly<Record<string, string>>;
 	sessionId: string;
 	apiBaseUrl: string | null;
 	ariaLabel: string;
@@ -81,17 +85,24 @@ export function StagedAttachmentItems({
 	/** Offered on files only: an edit always resends the original image data. */
 	onRemove?: (path: string) => void;
 }) {
+	const chat = sessionUiKey(sessionId, useContext(ChatHostId));
 	if (paths.length === 0) return null;
 	const images = paths.filter((path) => IMAGE_ATTACHMENT_PATH.test(path));
-	const originalNames = readAttachmentNames();
+	const keys = new Set<string>();
+	const tileKey = (path: string) => {
+		const identity = sentAttachmentIdentity(path, sessionId);
+		const key = identity && !keys.has(identity) ? identity : path;
+		keys.add(key);
+		return key;
+	};
 	return (
 		<ChatImageAttachmentRow>
 			<ul aria-label={ariaLabel} className={cn("flex max-w-full flex-wrap gap-2", className)}>
 				{paths.map((path) => (
 					<StagedAttachmentItem
-						key={path}
+						key={tileKey(path)}
 						path={path}
-						name={originalNames[path] ?? attachmentName(path)}
+						name={names?.[path] ?? originalAttachmentName(path, chat) ?? attachmentName(path)}
 						imageIndex={images.indexOf(path)}
 						sessionId={sessionId}
 						apiBaseUrl={apiBaseUrl}

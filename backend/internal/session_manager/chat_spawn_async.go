@@ -117,7 +117,14 @@ func (m *Manager) beginAsyncChatSpawn(ctx context.Context, in asyncChatSpawn) (d
 	m.asyncChatSpawnsMu.Lock()
 	m.asyncChatSpawns[id] = run
 	m.asyncChatSpawnsMu.Unlock()
+	var releaseSpace func()
+	if retain := in.cfg.RetainAttachmentSpace; retain != nil {
+		releaseSpace = retain()
+	}
 	m.runInBackground(func() {
+		if releaseSpace != nil {
+			defer releaseSpace()
+		}
 		if in.retry {
 			defer m.endAgentResume(id)
 		}
@@ -603,7 +610,7 @@ func (m *Manager) retryFailedChatSpawn(ctx context.Context, rec domain.SessionRe
 	// A retry decides attribution again, before its prompt is written, and
 	// carries the decision to its workspace setup.
 	attribution := spawnAttribution{coAuthor: m.recordSpawnAttributionFor(ctx, project, rec.ID), decided: true}
-	systemPrompt, err := m.buildSystemPrompt(ctx, rec.Kind, rec.ProjectID, rec.ID, rec.RequestedOutput, true)
+	systemPrompt, err := m.buildSystemPrompt(withPromptHarness(ctx, rec.Harness), rec.Kind, rec.ProjectID, rec.ID, rec.RequestedOutput, true)
 	if err != nil {
 		return RestoreResult{}, false, err
 	}
@@ -619,7 +626,6 @@ func (m *Manager) retryFailedChatSpawn(ctx context.Context, rec domain.SessionRe
 		ProjectID: rec.ProjectID, IssueID: rec.IssueID, Kind: rec.Kind,
 		Harness: rec.Harness, RequestedMode: domain.SessionModeChat,
 		AgentConfig: config, AgentConfigResolved: true, Async: true,
-		Walled: rec.CloudOrigin != nil && rec.CloudOrigin.Walled,
 	}
 	if m.forkRetry != nil && m.isSessionFork(ctx, rec.ID) {
 		// A fork that failed to start is copied again from its original;
@@ -723,9 +729,10 @@ func (m *Manager) setProvisionStateCause(
 	return rec, err
 }
 
-// FailInterruptedProvisioning marks sessions whose background start did not
-// survive a daemon restart. Without this a row left mid-start reads as
-// "starting" forever: nothing is running that could ever finish it.
+// FailInterruptedProvisioning settles sessions whose background start did not
+// survive a daemon restart (settleInterruptedStart). Without this a row left
+// mid-start reads as "starting" forever: nothing is running that could ever
+// finish it.
 func (m *Manager) FailInterruptedProvisioning(ctx context.Context) error {
 	recs, err := m.store.ListAllSessions(ctx)
 	if err != nil {
@@ -742,8 +749,7 @@ func (m *Manager) failInterruptedProvisioningRecords(ctx context.Context, recs [
 		if rec.IsTerminated || rec.IsTaskPreparation || !rec.ProvisionState.IsProvisioning() {
 			continue
 		}
-		if _, err := m.setProvisionState(ctx, rec.ID, domain.SessionProvisionFailed,
-			"Orchestrator restarted before this session finished starting"); err != nil {
+		if err := m.settleInterruptedStart(ctx, rec); err != nil {
 			failures = append(failures, errors.Errorf("session %s: %w", rec.ID, err))
 			retries = append(retries, rec)
 		}

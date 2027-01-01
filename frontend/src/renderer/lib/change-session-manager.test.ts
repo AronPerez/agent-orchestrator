@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { remoteSessionsQueryKey, remoteWorkspaceQueryKey, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
 import { useUiStore } from "../stores/ui-store";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
@@ -39,9 +39,13 @@ describe("changeSessionManager", () => {
 	});
 
 	it("sends the manager, draws the answer at once and says who it moved to, with Undo for 8 seconds", async () => {
+		const cached = workspace();
+		cached.sessions[0]!.reportsTo = { sessionId: "old" };
+		queryClient.setQueryData(workspaceQueryKey, [cached]);
 		api.PUT.mockResolvedValue(answers("release", null));
 		await changeSessionManager(session, toRelease);
-		expect(api.PUT).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/manager", { params: { path: { sessionId: "audit" } }, body: { managerSessionId: "release" } });
+		expect(queryClient.getQueryData<WorkspaceSummary[]>(workspaceQueryKey)![0]!.sessions[0]!.reportsTo).toBeUndefined();
+		expect(api.PUT).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/manager", { params: { path: { sessionId: "audit" } }, body: { managerSessionId: "release" }, signal: expect.any(AbortSignal) });
 		expect(listed()).toEqual([["audit", "release"], ["tax", undefined]]);
 		expect(toasts()).toEqual([expect.objectContaining({ title: "Moved to Checkout release", body: undefined, durationMs: 8_000, action: expect.objectContaining({ label: "Undo" }) })]);
 		expect(useManagerChange.getState().change).toEqual({ sessionId: "audit", hostId: undefined, managerSessionId: "release" });
@@ -64,7 +68,7 @@ describe("changeSessionManager", () => {
 
 	it("draws it on the computer the session runs on, in both of its lists", async () => {
 		queryClient.setQueryData(remoteWorkspaceQueryKey("box"), [workspace()]);
-		queryClient.setQueryData(remoteSessionsQueryKey("box"), [{ id: "audit" }, { id: "tax" }]);
+		queryClient.setQueryData(remoteSessionsQueryKey("box"), [{ id: "audit", reportsTo: { sessionId: "old" } }, { id: "tax" }]);
 		api.PUT.mockResolvedValue(answers("release", null));
 		await changeSessionManager({ ...session, hostId: "box" }, toRelease);
 		expect(api.hosts).toEqual(["box"]);
@@ -112,6 +116,72 @@ describe("changeSessionManager", () => {
 		expect(api.GET).not.toHaveBeenCalled();
 	});
 
+	describe.each([{ hostId: undefined }, { hostId: "box" }])("when the service stops answering ($hostId)", ({ hostId }) => {
+		const stall = (_: string, { signal }: { signal?: AbortSignal }) =>
+			new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+			vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+				const controller = new AbortController();
+				setTimeout(() => controller.abort(), ms);
+				return controller.signal;
+			});
+		});
+		afterEach(() => {
+			vi.restoreAllMocks();
+			vi.useRealTimers();
+			api.PUT.mockReset();
+			api.GET.mockReset();
+		});
+
+		it.each(["release", "search"])("checks after 15 seconds and finds %s", async (managerSessionId) => {
+			api.PUT.mockImplementationOnce(stall);
+			api.GET.mockResolvedValueOnce({ data: { session: { managerSessionId } } });
+			const change = changeSessionManager({ id: managerSessionId + "-worker", hostId }, toRelease);
+			await vi.advanceTimersByTimeAsync(14_999);
+			expect(api.GET).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			expect(api.GET).toHaveBeenCalledOnce();
+			expect(api.hosts).toEqual([hostId, hostId]);
+			expect(toasts()).toEqual([managerSessionId === "release"
+				? expect.objectContaining({ title: "Moved to Checkout release", action: expect.objectContaining({ label: "Undo" }) })
+				: unconfirmed]);
+			await change;
+			expect(useManagerChange.getState().changing.size).toBe(0);
+		});
+
+		it("gives a stalled read its own 15 seconds, then releases the next change", async () => {
+			const worker = { ...session, hostId };
+			api.PUT.mockImplementationOnce(stall).mockResolvedValueOnce(answers("search", null));
+			api.GET.mockImplementationOnce(stall);
+			const first = changeSessionManager(worker, toRelease);
+			const second = changeSessionManager(worker, { managerSessionId: "search" });
+			await vi.advanceTimersByTimeAsync(29_999);
+			expect(api.GET).toHaveBeenCalledOnce();
+			expect(api.PUT).toHaveBeenCalledOnce();
+			expect(toasts()).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(toasts()).toEqual([unconfirmed]);
+			expect(api.PUT).toHaveBeenCalledTimes(2);
+			await Promise.all([first, second]);
+			expect(useManagerChange.getState().changing.size).toBe(0);
+		});
+
+		it("also stops waiting when only the headers arrive", async () => {
+			api.PUT.mockImplementationOnce((_, { signal }) => new Response(new ReadableStream({
+				start(controller) { signal?.addEventListener("abort", () => controller.error(signal.reason)); },
+			})).json());
+			api.GET.mockResolvedValueOnce({ data: { session: {} } });
+			const change = changeSessionManager({ id: "headers", hostId }, toRelease);
+			await vi.advanceTimersByTimeAsync(14_999);
+			expect(toasts()).toEqual([]);
+			await vi.advanceTimersByTimeAsync(1);
+			expect(toasts()).toEqual([unconfirmed]);
+			await change;
+		});
+	});
+
 	describe.each([
 		["no answer comes", () => Promise.reject(new TypeError("Failed to fetch"))],
 		["the service fails", () => Promise.resolve({ error: { code: "INTERNAL_ERROR", message: "Internal words" }, response: { status: 500 } })],
@@ -126,7 +196,7 @@ describe("changeSessionManager", () => {
 			api.PUT.mockImplementationOnce(lose).mockResolvedValueOnce(answers("search", "release"));
 			api.GET.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
 			const change = changeSessionManager({ ...session, managerSessionId: "search" }, toRelease);
-			await vi.waitFor(() => expect(api.GET).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}", { params: { path: { sessionId: "audit" } } }));
+			await vi.waitFor(() => expect(api.GET).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}", { params: { path: { sessionId: "audit" } }, signal: expect.any(AbortSignal) }));
 			expect(toasts()).toEqual([]);
 			expect([...useManagerChange.getState().changing]).toEqual(["audit"]);
 			answer(stored("release"));
@@ -138,12 +208,16 @@ describe("changeSessionManager", () => {
 			await vi.waitFor(() => expect(api.PUT).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ body: { managerSessionId: "search" } })));
 		});
 
-		it("says it could not when the session shows that it did not move", async () => {
+		it("never says that nothing moved while the session shows the old manager: the change can still arrive", async () => {
 			api.PUT.mockImplementation(lose);
 			api.GET.mockResolvedValue(stored());
 			await changeSessionManager(session, toRelease);
-			expect(toasts()).toEqual([failed]);
+			expect(toasts()).toEqual([unconfirmed]);
 			expect([...useManagerChange.getState().changing]).toEqual([]);
+			expect(listed()[0]).toEqual(["audit", undefined]);
+			await queryClient.fetchQuery({ queryKey: workspaceQueryKey, staleTime: 0, queryFn: () => [workspace("release")] });
+			expect(listed()[0]).toEqual(["audit", "release"]);
+			expect(toasts()).toEqual([unconfirmed]);
 		});
 
 		it.each([
@@ -173,24 +247,58 @@ describe("changeSessionManager", () => {
 			expect(toasts().map(({ title }) => title)).not.toContain("Could not change the manager. Nothing moved.");
 		});
 
-		it("says so when Undo did not arrive", async () => {
+		it("says the same when the session does not show Undo", async () => {
 			api.PUT.mockResolvedValueOnce(answers("release", null)).mockImplementationOnce(lose);
 			api.GET.mockResolvedValue(stored("release"));
 			await changeSessionManager(session, toRelease);
 			undo();
-			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(failed));
+			await vi.waitFor(() => expect(toasts().at(-1)).toEqual(unconfirmed));
 			expect(listed()[0]).toEqual(["audit", "release"]);
 		});
 	});
 
+	it("ignores an old Undo while the next change is waiting for its answer", async () => {
+		let finish!: (answer: unknown) => void;
+		api.PUT.mockResolvedValueOnce(answers("release", null))
+			.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+			.mockResolvedValue(answers(null, "search"));
+		await changeSessionManager(session, toRelease);
+		const previous = toasts().at(-1)!.action!;
+		const next = changeSessionManager(session, { managerSessionId: "search", name: "Search team" });
+		await vi.waitFor(() => expect(api.PUT).toHaveBeenCalledTimes(2));
+		expect.soft(toasts()).toEqual([]);
+		previous.run();
+		finish(answers("search", "release"));
+		await next;
+		await vi.waitFor(() => expect(useManagerChange.getState().changing.size).toBe(0));
+		expect(api.PUT).toHaveBeenCalledTimes(2);
+		expect(listed()[0]).toEqual(["audit", "search"]);
+	});
+
+	it("retires only the matching Undo even if the new move is refused", async () => {
+		api.PUT.mockResolvedValue(answers("release", null));
+		await changeSessionManager({ ...session, hostId: "box" }, toRelease);
+		const remote = toasts()[0];
+		await changeSessionManager(session, toRelease);
+		api.PUT.mockResolvedValueOnce(refuses);
+		await changeSessionManager(session, { managerSessionId: "search", name: "Search team" });
+		expect(toasts()).toEqual([remote, failed]);
+	});
+
 	it("sends two changes of one session in order, and only the last one can be undone", async () => {
 		let answerFirst!: (value: unknown) => void;
-		api.PUT.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; })).mockResolvedValueOnce(answers("search", "release"));
+		let answerSecond!: (value: unknown) => void;
+		api.PUT.mockImplementationOnce(() => new Promise((resolve) => { answerFirst = resolve; }))
+			.mockImplementationOnce(() => new Promise((resolve) => { answerSecond = resolve; }));
 		const first = changeSessionManager(session, toRelease);
 		const second = changeSessionManager(session, { managerSessionId: "search", name: "Search team" });
 		await vi.waitFor(() => expect(api.PUT).toHaveBeenCalledTimes(1));
 		answerFirst(answers("release", null));
-		await Promise.all([first, second]);
+		await first;
+		await vi.waitFor(() => expect(api.PUT).toHaveBeenCalledTimes(2));
+		expect.soft(toasts()).toEqual([]);
+		answerSecond(answers("search", "release"));
+		await second;
 		expect(listed()[0]).toEqual(["audit", "search"]);
 		expect(toasts().map(({ title }) => title)).toEqual(["Moved to Search team"]);
 	});

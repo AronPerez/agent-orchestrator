@@ -2,7 +2,9 @@ package chat
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -253,6 +255,10 @@ func (s *Service) SteerOrSend(
 	result, err := controller.SteerOrSend(ctx, msg, recoverOnly)
 	if err == nil {
 		heard("")
+		// Words steered into a turn, or sent before, start no new message.
+		if !result.Steered && !result.Duplicate {
+			s.followPersonsRelay(ctx, id, msg, result.Turn)
+		}
 	}
 	return result, err
 }
@@ -361,8 +367,8 @@ func (c *Controller) PromoteQueuedTurn(
 }
 
 func (c *Controller) promoteQueuedTurnLocked(ctx context.Context, turnID, note string) (PromoteQueuedTurnResult, error) {
-	if c.handoffActive() {
-		return PromoteQueuedTurnResult{}, ErrControllerHandoff
+	if err := c.handoffErr(); err != nil {
+		return PromoteQueuedTurnResult{}, err
 	}
 
 	source, err := c.store.TurnByID(ctx, turnID)
@@ -446,8 +452,9 @@ func (c *Controller) promoteQueuedTurnLocked(ctx context.Context, turnID, note s
 	}
 	providerMessage := c.withSharedSkillInstructions(ctx, msg)
 	providerMessage.Text = reportsvc.AppendNoteToUserMessage(providerMessage.Text, note)
+	providerMessage = c.providerImages(excerptDeliveryMessage(providerMessage))
 	sentAt := c.now()
-	ref, err := steerer.Steer(ctx, target, excerptDeliveryMessage(providerMessage))
+	ref, err := steerer.Steer(ctx, target, providerMessage)
 	if err != nil {
 		classified := classify(err)
 		switch {
@@ -521,7 +528,7 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 		if _, invalid := invalidBatchTurn(err); !invalid {
 			return PromoteQueuedTurnResult{}, err
 		}
-		if settleErr := c.store.SettleTurnByID(ctx, turnID, domain.TurnStateFailed, err.Error(), c.now()); settleErr != nil {
+		if settleErr := c.store.FailUnsentTurn(ctx, turnID, err.Error(), c.now()); settleErr != nil {
 			return PromoteQueuedTurnResult{}, settleErr
 		}
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s: %w", ErrTurnNotQueued, turnID, err)
@@ -671,11 +678,14 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 	if err := hydrateExcerptReferences(ctx, c, &msg); err != nil {
 		return SteerResult{}, err
 	}
-	if c.handoffActive() {
+	if err := c.handoffErr(); err != nil {
+		if errors.Is(err, ErrNoController) {
+			return SteerResult{}, ErrNoController
+		}
 		return c.rejectSteerBeforeDispatch(ctx, msg.ClientMessageID, requestJSON,
 			durableSteerRefusal{
 				kind:           domain.ConversationSteerRejectedInterfaceTransition,
-				cause:          ErrControllerHandoff,
+				cause:          err,
 				reserveContext: "reserve interface-transition refusal",
 				persistContext: "persist interface-transition refusal",
 			})
@@ -703,6 +713,16 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 				reserveContext: "reserve refusal",
 				persistContext: "persist no-active-turn refusal",
 			})
+	}
+	// Only provider dispatch can give an unrecorded steer ownership of
+	// staged files. A failed look-up or reservation must leave them releasable.
+	keepFiles := false
+	if msg.UploadedFiles {
+		settle, holdErr := holdMessageAttachments(ctx, c.store, c.log, c.sessionID, []string{msg.Text})
+		if holdErr != nil {
+			return SteerResult{}, holdErr
+		}
+		defer func() { settle(keepFiles) }()
 	}
 	if msg.ClientMessageID != "" {
 		delivery, created, reserveErr := c.store.ReserveSteerDelivery(
@@ -752,9 +772,11 @@ func (c *Controller) steerLocked(ctx context.Context, msg ports.ChatUserMessage)
 	}
 
 	ref, err := steerer.Steer(ctx, turn, providerMessage)
+	keepFiles = true
 	if err != nil {
 		kind, definitive, refused := classifySteerRejection(err)
 		if definitive {
+			keepFiles = false
 			if len(batch) > 0 {
 				if releaseErr := c.store.ReleaseQueuedBatch(context.WithoutCancel(ctx), c.conversation.ID, queuedBatchIDs(batch)); releaseErr != nil {
 					return SteerResult{}, errors.Errorf("%w: release refused batch: %w", ErrSteerDeliveryUncertain, releaseErr)
@@ -874,9 +896,14 @@ func (c *Controller) SteerOrSend(
 	}
 
 	if !domain.UserSentMessage(normalizeOrigin(msg.Origin), msg.SenderSessionID, msg.AuthoredByUser) {
-		if held, err := c.queueHeld(ctx); err != nil {
+		held, err := c.queueHeld(ctx)
+		if err == nil && !held {
+			held, err = c.parksBehindPerson(ctx, msg)
+		}
+		if err != nil {
 			return SteerOrSendResult{}, err
-		} else if held || c.userWaits(ctx) {
+		}
+		if held || c.userWaits(ctx) {
 			turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
 			return SteerOrSendResult{Turn: turn}, err
 		}
@@ -889,6 +916,16 @@ func (c *Controller) SteerOrSend(
 		}
 		if !errors.Is(err, ErrNoActiveTurn) {
 			return SteerOrSendResult{}, err
+		}
+		// The turn is over, and how it ended is not read yet. Until then a message
+		// nobody typed must not send the person's queued ones.
+		if !sentByUser(msg) {
+			if queued, err := personsMessageQueued(ctx, c.store, c.conversation.ID); err != nil {
+				return SteerOrSendResult{}, err
+			} else if queued {
+				turn, err := c.sendLocked(ctx, msg, true, nil, nil, nil)
+				return SteerOrSendResult{Turn: turn}, err
+			}
 		}
 	}
 	// A turn AO holds no record of cannot be steered, and the batch below would
@@ -979,7 +1016,7 @@ func (c *Controller) SendIfIdle(ctx context.Context, msg ports.ChatUserMessage) 
 			return false, ErrSteerDeliveryUncertain
 		}
 		c.setSendingTurn(turn.ID)
-		retried, retryErr := c.dispatch(ctx, turn.ID, msg, turn.RequestedAt, false, nil, []string{msg.ClientMessageID})
+		retried, retryErr := c.dispatch(ctx, turn.ID, msg, turn.RequestedAt, false, nil, []string{msg.ClientMessageID}, nil)
 		if retryErr != nil {
 			c.clearSendingTurn(turn.ID)
 			return false, retryErr
@@ -1058,6 +1095,12 @@ func encodeSteerDeliveryRequest(msg ports.ChatUserMessage) (string, error) {
 	})
 	if err != nil {
 		return "", errors.Errorf("encode steer delivery request: %w", err)
+	}
+	if msg.UploadedFiles {
+		// Reservation is not acceptance. Store only the replay identity so
+		// the draft trigger doesn't commit files before provider dispatch.
+		// The steer activity itself retains the message and its previews.
+		return fmt.Sprintf(`{"uploadSHA256":"%x"}`, sha256.Sum256(encoded)), nil
 	}
 	return string(encoded), nil
 }

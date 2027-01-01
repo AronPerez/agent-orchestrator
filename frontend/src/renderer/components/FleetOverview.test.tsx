@@ -1,6 +1,7 @@
 import { fleetProjectKey, fleetSessionKey } from "@aoagents/product-ui";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../../api/schema";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
@@ -1709,6 +1710,191 @@ describe("FleetOverview", () => {
 				fold(card("alpha team"));
 				areBeside("alpha team", "beta team");
 				areBeside("beta worker 0", "beta worker 1");
+			});
+
+			describe("a manager of managers while Fleet stays open", () => {
+				const tiers = (alpha: number, own = 0, ...ended: string[]) => [workspace("project", "Project", [
+					session("lead", "Lead", "working", { kind: "orchestrator" }),
+					session("top", "Top manager", "working", { parentSessionId: "lead" }),
+					...([["alpha", alpha], ["beta", 4]] as const).flatMap(([team, workers]) => [
+						session(team, `${team} team`, "working", { parentSessionId: "top" }),
+						...Array.from({ length: workers }, (_, index) => session(`${team}-${index}`, `${team} worker ${index}`, "working", { parentSessionId: team })),
+					]),
+					...Array.from({ length: own }, (_, index) => session(`own-${index}`, `Own worker ${index}`, "working", { parentSessionId: "top" })),
+				].map((item) => ended.includes(item.id) ? { ...item, status: "terminated" as const, isTerminated: true } : item))];
+				/** Opened by the person, so it stays open whatever its size. */
+				const openTop = () => {
+					if (card("Top manager").getAttribute("aria-expanded") === "true") fold(card("Top manager"));
+					unfold(card("Top manager"));
+				};
+				const show = (fleet: WorkspaceSummary[], loaded = true) => {
+					Object.assign(room, { width: 1190, height: 841 });
+					const view = render(<FleetOverview localWorkspaces={fleet} localWorkspacesLoaded={loaded} onOpen={vi.fn()} />);
+					openTop();
+					return { ...view, change: (next: WorkspaceSummary[]) => view.rerender(<FleetOverview localWorkspaces={next} onOpen={vi.fn()} />) };
+				};
+				const isBeside = (one: string, other: string) => drawnAt(card(one)).top === drawnAt(card(other)).top;
+				const areBeside = () => ({ teams: isBeside("alpha team", "beta team"), workers: isBeside("beta worker 0", "beta worker 1") });
+				const SIDE_BY_SIDE = { teams: true, workers: true };
+				const BELOW = { teams: false, workers: false };
+
+				it("keeps its teams side by side when one of them drops to a single worker, to none, and ends", () => {
+					const { change } = show(tiers(2));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha worker 0/ })).not.toBeInTheDocument();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 0, "alpha-0", "alpha-1"));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					change(tiers(2, 1, "alpha-0", "alpha-1", "alpha"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha/ })).not.toBeInTheDocument();
+					expect(isBeside("beta worker 0", "beta worker 1")).toBe(true);
+				});
+
+				it.each([0, 1])("sets a team of one beside a larger one when it has %s workers of its own", async (own) => {
+					const { change, unmount } = show(tiers(1, own));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					for (const count of [2, 3, 2, own]) {
+						change(tiers(1, count));
+						expect(areBeside(), `${count}`).toEqual(SIDE_BY_SIDE);
+					}
+					unmount();
+					show(tiers(2, own, "alpha-0"));
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					await showArchived();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("still counts a team whose workers have all ended", () => {
+					show(tiers(1, 0, "alpha-0"));
+					expect(screen.queryByRole("treeitem", { name: /^alpha worker/ })).not.toBeInTheDocument();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("keeps its teams under each other when one of them gets its second worker", () => {
+					const { change } = show(tiers(1, 2));
+					expect(areBeside()).toEqual(BELOW);
+					change(tiers(2, 2));
+					expect(card("alpha worker 1")).toBeInTheDocument();
+					expect(areBeside()).toEqual(BELOW);
+				});
+
+				it("does not hold what was saved from a machine until it has answered", () => {
+					const { rerender } = show(tiers(1, 2), false);
+					expect(areBeside()).toEqual(BELOW);
+					rerender(<FleetOverview localWorkspaces={tiers(2, 2)} localWorkspacesLoaded onOpen={vi.fn()} />);
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				describe("with one of its teams on another computer", () => {
+					type Props = Partial<ComponentProps<typeof FleetOverview>>;
+					const remote = (id: string, title: string, parentSessionId: string) => session(id, title, "working", { hostId: "mini", parentSessionId, ...(parentSessionId === "top" ? { parentHostId: "h_local" } : {}) });
+					const ownWorkers = (count: number) => Array.from({ length: count }, (_, index) => remote(`far-${index}`, `Far worker ${index}`, "top"));
+					const onMini = (...sessions: WorkspaceSession[]) => [workspace("project", "Project", sessions, { hostId: "mini" })];
+					const local = (alpha: number, own = 0) => tiers(alpha, own, "beta", "beta-0", "beta-1", "beta-2", "beta-3");
+					const gamma = workspace("project", "Project", [remote("gamma", "gamma team", "top"), remote("gamma-0", "gamma worker 0", "gamma"), remote("gamma-1", "gamma worker 1", "gamma")], { hostId: "mini" });
+					const arrived: Props = { localHostId: "h_local", remoteHosts: [host("mini", "Mini", "connected")], remoteWorkspaces: [gamma], remoteLoadedProjectHostIds: ["mini"], remoteLoadedSessionHostIds: ["mini"] };
+					const offline: Props = { remoteHosts: [host("mini", "Mini", "offline")], remoteWorkspaces: [], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] };
+					const waiting: Props = { ...offline, remoteHosts: [host("mini", "Mini", "connected")] };
+					const draw = (alpha: number, props: Props, own = 0) => <FleetOverview localWorkspaces={local(alpha, own)} onOpen={vi.fn()} {...props} />;
+					beforeEach(() => {
+						Object.assign(room, { width: 1190, height: 841 });
+					});
+
+					it.each<[string, Props]>([
+						["the list of computers is read last", { remoteHosts: [], remoteHostsLoaded: false, remoteWorkspaces: [] }],
+						["that computer connects last", { remoteHosts: [host("mini", "Mini", "connecting")], remoteWorkspaces: [], remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] }],
+						["its sessions are read last", { remoteWorkspaces: [], remoteLoadedSessionHostIds: [] }],
+						["the ID it knows this computer by is read last", { localHostId: undefined }],
+					])("sets them side by side when %s", (_, before) => {
+						const { rerender } = render(draw(2, { ...arrived, ...before }));
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						rerender(draw(2, arrived));
+						expect(card("gamma team")).toHaveAttribute("aria-level", card("alpha team").getAttribute("aria-level")!);
+						expect(isBeside("alpha team", "gamma team")).toBe(true);
+					});
+
+					it.each<[string, Props]>([
+						["has answered", arrived],
+						["is offline", { ...arrived, remoteHosts: [host("mini", "Mini", "offline")] }],
+					])("keeps them under each other when one gets its second worker and that computer %s", (_, props) => {
+						const { rerender } = render(draw(1, props, 2));
+						openTop();
+						expect(isBeside("alpha team", "gamma team")).toBe(false);
+						rerender(draw(2, props, 2));
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						expect(isBeside("alpha team", "gamma team")).toBe(false);
+					});
+
+					it.each([[0, 1190], [2, 1700]])("sets them side by side when that computer was offline and comes back, with %s workers of its own", (own, width) => {
+						Object.assign(room, { width });
+						const { rerender } = render(draw(2, { ...arrived, ...offline }, own));
+						openTop();
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						rerender(draw(2, { ...arrived, ...waiting }, own));
+						rerender(draw(2, arrived, own));
+						expect(isBeside("alpha team", "gamma team")).toBe(true);
+						// From then on it is held again.
+						rerender(draw(2, { ...arrived, remoteWorkspaces: onMini(...gamma.sessions, ...ownWorkers(4)) }, own));
+						expect(isBeside("alpha team", "gamma team")).toBe(true);
+					});
+
+					it("moves no team when that computer comes back without a session under their manager, nor when it starts one later", () => {
+						const both = (alpha: number, props: Props) => <FleetOverview localWorkspaces={tiers(alpha, 2)} onOpen={vi.fn()} {...arrived} {...props} />;
+						const { rerender } = render(both(1, offline));
+						openTop();
+						expect(areBeside()).toEqual(BELOW);
+						rerender(both(2, offline));
+						for (const [far, props] of [[0, waiting], [0, {}], [1, {}]] as const) {
+							rerender(both(2, { remoteWorkspaces: onMini(...ownWorkers(far)), ...props }));
+							expect(areBeside(), `${far}`).toEqual(BELOW);
+						}
+						expect(card("Far worker 0")).toBeInTheDocument();
+					});
+
+					it("moves no team when one gets its second worker and that computer has not answered", () => {
+						const both = (alpha: number) => <FleetOverview localWorkspaces={tiers(alpha)} onOpen={vi.fn()} {...arrived} {...waiting} />;
+						const { rerender } = render(both(1));
+						openTop();
+						expect(areBeside()).toEqual(SIDE_BY_SIDE);
+						rerender(both(2));
+						expect(card("alpha worker 1")).toBeInTheDocument();
+						expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					});
+
+					it("draws the same whether that computer's workers arrive first or last", () => {
+						const props: Props = { ...arrived, remoteWorkspaces: onMini(...ownWorkers(2)) };
+						const both = (more: Props) => <FleetOverview localWorkspaces={tiers(1)} onOpen={vi.fn()} {...props} {...more} />;
+						const { rerender, unmount } = render(both(waiting));
+						openTop();
+						rerender(both({}));
+						const last = areBeside();
+						unmount();
+						render(both({}));
+						openTop();
+						expect(last).toEqual(areBeside());
+						expect(last).toEqual(BELOW);
+					});
+				});
+
+				it("comes back from By status as it was", async () => {
+					const { change } = show(tiers(2));
+					change(tiers(2, 0, "alpha-0"));
+					await chooseGrouping("By status");
+					await chooseGrouping("By manager");
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+				});
+
+				it("decides again when Fleet is opened again, and when the person changes what is shown", async () => {
+					const { change, unmount } = show(tiers(1, 2));
+					change(tiers(2, 2));
+					expect(areBeside()).toEqual(BELOW);
+					await showArchived();
+					expect(areBeside()).toEqual(SIDE_BY_SIDE);
+					unmount();
+					show(tiers(1, 2));
+					expect(areBeside()).toEqual(BELOW);
+				});
 			});
 
 			it.each([1430, 1190])("cuts no card at the sides when the middle one is closed and opened again, map %i", (width) => {

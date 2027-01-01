@@ -131,7 +131,7 @@ func (c *commandContext) executeImport(ctx context.Context, cfg config.Config, o
 	}
 	defer func() { _ = lock.Release() }()
 
-	store, err := sqlite.OpenWithSchemaPolicy(cfg.DataDir, cfg.AllowNewerSchema)
+	store, err := sqlite.OpenWithDataDirLock(cfg.DataDir, cfg.AllowNewerSchema, lock)
 	if err != nil {
 		return legacyimport.Report{}, fmt.Errorf("open store: %w", err)
 	}

@@ -24,8 +24,10 @@ const openExternalMock = vi.hoisted(() => vi.fn());
 const writeTextMock = vi.hoisted(() => vi.fn());
 const restoreMock = vi.hoisted(() => vi.fn());
 const workspaceSubscriptionMock = vi.hoisted(() => vi.fn());
-const cloudSearchMock = vi.hoisted(() => vi.fn());
+const sessionHostMock = vi.hoisted(() => vi.fn());
 const cloudChatSearchMock = vi.hoisted(() => vi.fn());
+const cloudMeMock = vi.hoisted(() => vi.fn());
+const cloudUser = vi.hoisted(() => ({ id: "user-1", baseUrl: "https://cloud.example.test" }));
 const createProjectFlowMock = vi.hoisted(() => ({
 	props: null as null | {
 		existingProjectPaths?: readonly string[];
@@ -141,10 +143,10 @@ vi.mock("@tanstack/react-router", () => ({
 
 vi.mock("../hooks/useCloudCp", () => ({
 	useCloudCp: () => ({
-		client: { searchWorkspaceReview: cloudSearchMock, searchChats: cloudChatSearchMock },
+		client: { searchChats: cloudChatSearchMock, me: cloudMeMock },
 		ready: true,
-		baseUrl: "https://cloud.example.test",
-		userId: "user-1",
+		baseUrl: cloudUser.baseUrl,
+		userId: cloudUser.id,
 	}),
 }));
 
@@ -207,7 +209,10 @@ vi.mock("../hooks/useRemoteMachineSearch", () => ({
 }));
 
 vi.mock("../lib/host-clients", () => ({
-	clientForSessionHost: () => ({ GET: getMock, POST: postMock }),
+	clientForSessionHost: (hostId?: string) => {
+		sessionHostMock(hostId);
+		return { GET: getMock, POST: postMock };
+	},
 	clientForHost: () => ({ GET: getMock, POST: postMock }),
 	// The session menu's hooks read the connected hosts.
 	subscribeConnectedHosts: () => () => {},
@@ -248,8 +253,7 @@ import { QuitConfirmDialog } from "./QuitConfirmDialog";
 import { onDedicatedShortcut } from "../hooks/useAppShortcut";
 import { appShortcutBus } from "../test/app-shortcut-bus";
 
-function renderPalette() {
-	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderPalette(queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
 	const wrap = () => (
 		<QueryClientProvider client={queryClient}>
 			<CommandPalette />
@@ -342,8 +346,11 @@ beforeEach(() => {
 	writeTextMock.mockReset();
 	restoreMock.mockReset();
 	workspaceSubscriptionMock.mockReset();
-	cloudSearchMock.mockReset();
+	sessionHostMock.mockReset();
 	cloudChatSearchMock.mockReset().mockResolvedValue({ results: [] });
+	cloudMeMock.mockReset().mockResolvedValue({ user: { id: "cp-user" }, organizations: [{ id: "org-member" }] });
+	cloudUser.id = "user-1";
+	cloudUser.baseUrl = "https://cloud.example.test";
 	createProjectFlowMock.props = null;
 	createProjectFlowMock.lastOpenSignal = 0;
 	restoreMock.mockResolvedValue({ status: "success" });
@@ -464,15 +471,15 @@ describe("CommandPalette gating", () => {
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		const input = await screen.findByPlaceholderText(/search sessions/i);
 		// Nothing typed lists no artifacts.
-		expect(screen.queryByText(rowTitle("pricing-analysis.html"))).toBeNull();
+		expect(screen.queryByText(rowTitle("Pricing analysis"))).toBeNull();
 
 		fireEvent.change(input, { target: { value: "pricing" } });
-		const row = await screen.findByText(rowTitle("pricing-analysis.html"));
+		const row = await screen.findByText(rowTitle("Pricing analysis"));
 		expect(artifactGroups.enabled.at(-1)).toBe(true);
 		// A bundle opens on the Artifacts page, so it is offered here though it can't be attached.
-		expect(screen.getByText(rowTitle("pricing-site"))).toBeTruthy();
+		expect(screen.getByText(rowTitle("Pricing site"))).toBeTruthy();
 		expect(screen.getByText("Artifacts")).toBeTruthy();
-		expect(screen.queryByText(rowTitle("notes.md"))).toBeNull();
+		expect(screen.queryByText(rowTitle("Notes"))).toBeNull();
 
 		fireEvent.click(row);
 		await waitFor(() => expect(useUiStore.getState().isCommandPaletteOpen).toBe(false));
@@ -483,7 +490,7 @@ describe("CommandPalette gating", () => {
 		// A session title matches too, inside a word, and a remote host's row names its machine.
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "uarterl" } });
-		expect(await screen.findByText(rowTitle("report.md"))).toBeTruthy();
+		expect(await screen.findByText(rowTitle("Report"))).toBeTruthy();
 		expect(screen.getByText("studio")).toBeTruthy();
 		artifactGroups.current = [];
 	});
@@ -684,24 +691,16 @@ describe("CommandPalette workspace file search", () => {
 		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
 		ctx.workspaces[0].kind = "cloud";
 		ctx.workspaces[0].sessions[1]!.cloud = { orgId: "org-1" };
-		cloudSearchMock.mockResolvedValue({
-			query: "cloud",
-			results: [{ path: "src/cloud.ts", status: "added", size: 10, binary: false, fileFingerprint: "v1" }],
-			truncated: false,
-		});
+		getMock.mockImplementation(async (path: string) => path.endsWith("/workspace/search")
+			? { data: { query: "cloud", results: [{ path: "src/cloud.ts", status: "added", size: 10, binary: false, fileFingerprint: "v1" }], truncated: false } }
+			: { data: { results: [] } });
 		renderPalette();
 		act(() => appShortcutBus.emit({ id: "quick-open-file" }));
 		const input = await screen.findByPlaceholderText("Search files");
 		fireEvent.change(input, { target: { value: "cloud" } });
 
 		expect(await screen.findByText(rowTitle("cloud.ts"), {}, { timeout: 2_000 })).toBeInTheDocument();
-		expect(cloudSearchMock).toHaveBeenCalledWith(
-			"org-1",
-			"w-fix",
-			{ query: "cloud", limit: 20 },
-			expect.objectContaining({ signal: expect.any(AbortSignal) }),
-		);
-		expect(getMock).not.toHaveBeenCalledWith(expect.stringContaining("/workspace/search"), expect.anything());
+		expect(sessionHostMock).toHaveBeenCalledWith("cloud:org-1");
 	});
 
 	it("goes quiet and stops asking while Cloud chat search is rate limited", async () => {
@@ -920,6 +919,22 @@ describe("CommandPalette shortcuts", () => {
 });
 
 describe("CommandPalette drill-in + Enter", () => {
+	it("heads the open session's actions with its red alert when its start failed", async () => {
+		const failed = ctx.workspaces[0].sessions.find(({ id }) => id === "w-fix")!;
+		Object.assign(failed, { status: "idle", provisionState: "failed" });
+		ctx.params = { projectId: "proj-1", sessionId: "w-fix" };
+		try {
+			renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			await screen.findByPlaceholderText(/search sessions/i);
+			const headings = [...document.querySelectorAll("[cmdk-group-heading]")];
+			const heading = headings.find((item) => item.textContent === "fix flake");
+			expect(heading?.querySelector("[data-session-marker]")).toHaveAttribute("data-session-marker", "attention");
+		} finally {
+			Object.assign(failed, { status: "working", provisionState: undefined });
+		}
+	});
+
 	it("jumps straight to a session on Enter", async () => {
 		ctx.params = {};
 		renderPalette();
@@ -1431,6 +1446,283 @@ describe("CommandPalette PR and review actions", () => {
 		await waitFor(() => expect(paletteInput()).toBeNull());
 	});
 
+	it("puts a chat that names the PR above past sessions that only hold the number", async () => {
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") {
+				return { data: { results: [{ messageId: "chat-1", sessionId: "w-fix", projectId: "proj-1", title: "Release chat", text: "merged #\x0213300\x03 today" }] } };
+			}
+			if (path === "/api/v1/search/sessions") {
+				return { data: { results: [
+					{ sessionId: "w-archived", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m1", seq: 1, snippet: "took 13300 ms", highlights: [{ start: 5, end: 10 }], sessionName: "timing run", rank: 1, createdAt: "2026-06-10T00:00:00Z" },
+					{ sessionId: "w-fix", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m2", seq: 2, snippet: "line 13300", highlights: [{ start: 5, end: 10 }], sessionName: "fix flake", rank: 2, createdAt: "2026-06-10T00:00:00Z" },
+				], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		await openPaletteWithQuery("#13300");
+		await screen.findByText(rowTitle("timing run"), {}, { timeout: 2_000 });
+		await waitFor(() => {
+			const titles = [...document.querySelectorAll('[data-slot="command-item-title"]')].map((node) => node.textContent);
+			expect(titles).toEqual(["Release chat", "timing run"]);
+		});
+	});
+
+	it("opens the PR's worker on Enter before and after late transcript matches land", async () => {
+		const archived = ctx.workspaces[0].sessions[2];
+		archived.prs = [{ ...openPr, number: 13300, state: "merged", url: "https://github.com/o/r/pull/13300" }];
+		let answer = () => {};
+		const late = new Promise<void>((resolve) => { answer = resolve; });
+		getMock.mockImplementation(async (path: string) => {
+			if (path !== "/api/v1/conversations/search" && path !== "/api/v1/search/sessions") return { data: undefined };
+			await late;
+			return path === "/api/v1/conversations/search"
+				? { data: { results: [{ messageId: "chat-1", sessionId: "w-fix", projectId: "proj-1", title: "Release chat", text: "merged #\x0213300\x03 today" }] } }
+				: { data: { results: [{ sessionId: "w-merge", projectId: "proj-1", harness: "codex", kind: "tool", messageId: "m1", seq: 1, snippet: "took 13300 ms", highlights: [{ start: 5, end: 10 }], sessionName: "timing run", rank: 1, createdAt: "2026-06-10T00:00:00Z" }], total: 1, sort: "relevance", coverage: { state: "ready" } } };
+		});
+		const worker = { to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "w-archived" } };
+		try {
+			const input = await openPaletteWithQuery("#13300");
+			fireEvent.keyDown(input, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith(worker);
+			await waitFor(() => expect(paletteInput()).toBeNull());
+			navigateMock.mockClear();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			const reopened = await screen.findByPlaceholderText(/search sessions/i);
+			fireEvent.change(reopened, { target: { value: "#13300" } });
+			await waitFor(() => expect(getMock.mock.calls.some(([path]) => path === "/api/v1/conversations/search")).toBe(true), { timeout: 2_000 });
+			await act(async () => answer());
+			await screen.findByText(rowTitle("timing run"), {}, { timeout: 2_000 });
+			await screen.findByText(rowTitle("Release chat"), {}, { timeout: 2_000 });
+			fireEvent.keyDown(reopened, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith(worker);
+			expect(restoreMock).not.toHaveBeenCalled();
+		} finally {
+			archived.prs = [];
+		}
+	});
+
+	it("reads the current state of an archived worker's PR once it is named, and opening the worker only navigates", async () => {
+		const archived = ctx.workspaces[0].sessions[2];
+		archived.prs = [{ ...openPr, number: 88, url: "https://github.com/o/r/pull/88" }];
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/pr-preview" ? { data: { state: "merged" } } : { data: undefined });
+		try {
+			await openPaletteWithQuery("#88");
+			expect(await screen.findByText("Merged · Archived", {}, { timeout: 2_000 })).toBeInTheDocument();
+			fireEvent.keyDown(await screen.findByPlaceholderText(/search sessions/i), { key: "Enter" });
+			expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "proj-1", sessionId: "w-archived" } });
+			expect(restoreMock).not.toHaveBeenCalled();
+			expect(postMock).not.toHaveBeenCalled();
+		} finally {
+			archived.prs = [];
+		}
+	});
+
+	const chatHit = (sessionId: string, title: string) => ({ messageId: `chat-${sessionId}`, sessionId, projectId: "proj-1", title, text: "the \x02needle\x03 here" });
+	const pastHit = (sessionId: string, sessionName: string) => ({ sessionId, projectId: "proj-1", harness: "codex", kind: "tool", messageId: `m-${sessionId}`, seq: 1, snippet: "a needle", highlights: [{ start: 2, end: 8 }], sessionName, rank: 1, createdAt: "2026-06-10T00:00:00Z" });
+	const selectedTitle = () => document.querySelector("[cmdk-item][aria-selected='true'] [data-slot='command-item-title']")?.textContent;
+
+	it("keeps a PR owner's chat match when its past-session row matched nothing itself", async () => {
+		ctx.workspaces[0].sessions[1].prs = [{ ...openPr, number: 13300, url: "https://github.com/o/r/pull/13300" }];
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") return { data: { results: [chatHit("w-fix", "Release chat")] } };
+			if (path === "/api/v1/search/sessions") {
+				return { data: { results: [{ ...pastHit("w-fix", "past fix"), messageId: "", kind: "session", snippet: "", highlights: [] }, pastHit("w-archived", "other run")], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		try {
+			await openPaletteWithQuery("https://github.com/o/r/pull/13300");
+			await screen.findByText(rowTitle("other run"), {}, { timeout: 2_000 });
+			expect(await screen.findByText(rowTitle("Release chat"))).toBeInTheDocument();
+			expect(screen.queryByText(rowTitle("past fix"))).toBeNull();
+		} finally {
+			ctx.workspaces[0].sessions[1].prs = [];
+		}
+	});
+
+	it("keeps an owner's past-session row when the list is too full to show its PR row", async () => {
+		const project = ctx.workspaces[0];
+		const kept = project.sessions;
+		project.sessions = [...kept, ...Array.from({ length: 21 }, (_, index) => ({
+			...kept[2], id: `w-old-${index}`, title: `old ${index}`,
+			prs: [{ ...openPr, number: 13300, state: "merged" as const, url: `https://github.com/o/r${index}/pull/13300` }],
+		}))];
+		const past = (index: number) => ({ ...pastHit(`w-old-${index}`, `past ${index}`), messageId: "", kind: "session", snippet: "", highlights: [] });
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/search/sessions"
+			? { data: { results: [past(0), past(20)], total: 2, sort: "relevance", coverage: { state: "ready" } } }
+			: { data: undefined });
+		try {
+			await openPaletteWithQuery("#13300");
+			expect(await screen.findByText(rowTitle("past 20"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(screen.queryByText(rowTitle("past 0"))).toBeNull();
+		} finally {
+			project.sessions = kept;
+		}
+	});
+
+	it.each([
+		["the row chosen with the arrow keys", "arrow", "Second chat", "past fix"],
+		["the row chosen with the pointer", "pointer", "Second chat", "past fix"],
+		["the row highlighted on its own", "none", "First chat", "First chat"],
+	])("keeps %s when past sessions arrive after chats", async (_name, choose, before, after) => {
+		let answerPast = () => {};
+		const past = new Promise<void>((resolve) => { answerPast = resolve; });
+		getMock.mockImplementation(async (path: string) => {
+			if (path === "/api/v1/conversations/search") return { data: { results: [chatHit("w-merge", "First chat"), chatHit("w-fix", "Second chat")] } };
+			if (path === "/api/v1/search/sessions") {
+				await past;
+				return { data: { results: [pastHit("w-archived", "unrelated run"), pastHit("w-fix", "past fix")], total: 2, sort: "relevance", coverage: { state: "ready" } } };
+			}
+			return { data: undefined };
+		});
+		const input = await openPaletteWithQuery("needle");
+		await screen.findByText(rowTitle("Second chat"), {}, { timeout: 2_000 });
+		if (choose === "arrow") fireEvent.keyDown(input, { key: "ArrowDown" });
+		if (choose === "pointer") fireEvent.pointerMove(screen.getByText(rowTitle("Second chat")).closest("[cmdk-item]")!);
+		await waitFor(() => expect(selectedTitle()).toBe(before));
+		expect(input).toHaveAttribute("aria-activedescendant", document.querySelector("[cmdk-item][aria-selected='true']")?.id);
+		await act(async () => answerPast());
+		await screen.findByText(rowTitle("unrelated run"), {}, { timeout: 2_000 });
+		expect(selectedTitle()).toBe(after);
+	});
+
+	it("says so when Cloud chats could not be searched", async () => {
+		ctx.workspaces[1].kind = "cloud";
+		ctx.workspaces[1].cloudOrgId = "org-a";
+		cloudChatSearchMock.mockRejectedValue(new Error("offline"));
+		getMock.mockImplementation(async (path: string) => path === "/api/v1/conversations/search" ? { data: { results: [] } } : { data: { results: [], total: 0, coverage: { state: "ready" } } });
+		try {
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Unable to search chats."), { timeout: 3_000 });
+		} finally {
+			delete ctx.workspaces[1].cloudOrgId;
+		}
+	});
+
+	describe("chats of Cloud organizations", () => {
+		const cloudWorkspace = (id: string, orgId: string, shared: boolean): WorkspaceSummary => ({
+			id, name: id, path: "", kind: "cloud", cloudOrgId: orgId,
+			...(shared ? { shared: { byName: "Sam", sessions: {} } } : {}),
+			sessions: [{ ...ctx.workspaces[0].sessions[1]!, id: `${id}-worker`, workspaceId: id, workspaceName: id, title: `${id} chat`, cloud: { orgId, ...(shared ? { shared: true } : {}) }, prs: [] }],
+		});
+		const cloudHit = (workspaceId: string) => ({ sessionId: `${workspaceId}-worker`, sessionTitle: `${workspaceId} chat`, projectId: workspaceId, sequence: 3, role: "user", snippet: "the needle here", createdAt: "2026-06-10T00:00:00Z" });
+		const searchedOrgs = () => [...new Set(cloudChatSearchMock.mock.calls.map(([orgId]) => orgId))].sort();
+		const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 700)); });
+		let kept: WorkspaceSummary[];
+		beforeEach(() => {
+			kept = ctx.workspaces;
+			getMock.mockImplementation(async (path: string) => path === "/api/v1/conversations/search"
+				? { data: { results: [chatHit("w-fix", "Local chat")] } }
+				: { data: { results: [], total: 0, coverage: { state: "ready" } } });
+		});
+		afterEach(() => { ctx.workspaces = kept; });
+
+		it("never asks an organization that only shared a project, and still opens local and shared results from the keyboard", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("guest", "org-guest", true)];
+			const input = await openPaletteWithQuery("needle");
+			await screen.findByText(rowTitle("Local chat"), {}, { timeout: 2_000 });
+			await settle();
+			expect(cloudChatSearchMock).not.toHaveBeenCalled();
+			expect(screen.queryByRole("alert")).toBeNull();
+			fireEvent.change(input, { target: { value: "guest chat" } });
+			await waitFor(() => expect(selectedTitle()).toBe("guest chat"));
+			fireEvent.keyDown(input, { key: "Enter" });
+			expect(navigateMock).toHaveBeenLastCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "guest", sessionId: "guest-worker" } });
+		});
+
+		it("searches the organizations this person belongs to, shared project or not, beside one that only shared", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false), cloudWorkspace("joined", "org-member", true), cloudWorkspace("guest", "org-guest", true)];
+			cloudChatSearchMock.mockImplementation(async (orgId: string) => ({ results: [cloudHit(orgId === "org-own" ? "own" : "joined")] }));
+			await openPaletteWithQuery("needle");
+			expect(await screen.findByText(rowTitle("own chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(searchedOrgs()).toEqual(["org-member", "org-own"]);
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("still says so when a member organization's search fails beside one that only shared", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false), cloudWorkspace("guest", "org-guest", true)];
+			cloudChatSearchMock.mockRejectedValue(new Error("offline"));
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Unable to search chats."), { timeout: 3_000 });
+			expect(searchedOrgs()).toEqual(["org-own"]);
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("stays quiet when access ends before the membership list says so", async () => {
+			const { CloudCpError } = await import("../lib/cloud-cp/errors");
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false)];
+			cloudChatSearchMock.mockRejectedValue(new CloudCpError("You do not have access to this organization.", { status: 403, code: "forbidden" }));
+			await openPaletteWithQuery("needle");
+			await waitFor(() => expect(cloudChatSearchMock).toHaveBeenCalled(), { timeout: 2_000 });
+			await settle();
+			expect(screen.queryByRole("alert")).toBeNull();
+		});
+
+		it("drops an organization's matches once this person no longer belongs to it", async () => {
+			const { cloudMeQueryKey } = await import("../lib/cloud-offering");
+			ctx.workspaces = [...kept, cloudWorkspace("joined", "org-member", true)];
+			cloudChatSearchMock.mockResolvedValue({ results: [cloudHit("joined")] });
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			renderPalette(queryClient);
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 });
+			act(() => queryClient.setQueryData([...cloudMeQueryKey, "https://cloud.example.test", "user-1"], { user: { id: "cp-user" }, organizations: [] }));
+			await waitFor(() => expect(screen.queryByText(rowTitle("joined chat"))).toBeNull());
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("drops one control plane's matches when the app moves to another", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("own", "org-own", false)];
+			cloudChatSearchMock.mockResolvedValue({ results: [cloudHit("own")] });
+			const { rerenderPalette } = renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("own chat"), {}, { timeout: 2_000 });
+			cloudChatSearchMock.mockReturnValue(new Promise(() => {}));
+			cloudUser.baseUrl = "https://other.example.test";
+			rerenderPalette();
+			await waitFor(() => expect(screen.queryByText(rowTitle("own chat"))).toBeNull());
+			expect(screen.getByText(rowTitle("Local chat"))).toBeInTheDocument();
+		});
+
+		it("asks again for the next account, with its own memberships and without the last account's matches", async () => {
+			ctx.workspaces = [...kept, cloudWorkspace("joined", "org-member", true), cloudWorkspace("other", "org-other", true)];
+			cloudChatSearchMock.mockImplementation(async (orgId: string) => ({ results: [cloudHit(orgId === "org-member" ? "joined" : "other")] }));
+			const { rerenderPalette } = renderPalette();
+			act(() => useUiStore.getState().setCommandPaletteOpen(true));
+			fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "needle" } });
+			await screen.findByText(rowTitle("joined chat"), {}, { timeout: 2_000 });
+			expect(searchedOrgs()).toEqual(["org-member"]);
+			cloudChatSearchMock.mockClear();
+			cloudMeMock.mockResolvedValue({ user: { id: "cp-user" }, organizations: [{ id: "org-other" }] });
+			cloudUser.id = "user-2";
+			rerenderPalette();
+			await waitFor(() => expect(screen.queryByText(rowTitle("joined chat"))).toBeNull());
+			expect(await screen.findByText(rowTitle("other chat"), {}, { timeout: 2_000 })).toBeInTheDocument();
+			expect(searchedOrgs()).toEqual(["org-other"]);
+		});
+	});
+
+	it("shows an open session's PR commands once", async () => {
+		ctx.params = { projectId: "proj-1", sessionId: "w-merge" };
+		await openPaletteWithQuery("#7");
+		expect(await screen.findAllByText(rowTitle("Open PR #7"))).toHaveLength(1);
+		expect(screen.getAllByText(rowTitle("Copy PR URL #7"))).toHaveLength(1);
+	});
+
+	it("starts a local project's new task on this machine while a remote session is open", async () => {
+		ctx.params = { hostId: "host-b", projectId: "remote-project", sessionId: "remote-session" };
+		const requestNewTask = vi.spyOn(useUiStore.getState(), "requestNewTask");
+		const input = await openPaletteWithQuery("lib");
+		await screen.findByText(rowTitle("lib"));
+		fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+		fireEvent.click(await screen.findByText(rowTitle("New task")));
+		await waitFor(() => expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ to: "/new", search: expect.objectContaining({ project: "proj-2" }) })));
+		expect(requestNewTask).not.toHaveBeenCalled();
+	});
+
 	it("does not post when the review item is not eligible to run", async () => {
 		await openPaletteWithQuery("review");
 		expect(await screen.findByText("Not eligible for review")).toBeInTheDocument();
@@ -1680,6 +1972,34 @@ describe("CommandPalette focus", () => {
 		pressEscape();
 		await waitFor(() => expect(opener).toHaveFocus());
 		opener.remove();
+	});
+
+	it.each([
+		{ page: "stays", focused: true },
+		{ page: "goes", focused: false },
+	])("after two quick closes, gives focus back only while its page is there (page $page)", async ({ page, focused }) => {
+		const opener = document.body.appendChild(document.createElement("button"));
+		opener.focus();
+		const palette = renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		vi.useFakeTimers();
+		try {
+			// New project closes Search, and so does the project picked there.
+			fireEvent.click(screen.getByText(rowTitle("New project")));
+			act(() => void vi.advanceTimersByTime(50));
+			act(() => void createProjectFlowMock.props?.onOpenExistingProject?.("/repos/lib"));
+			expect(navigateMock).toHaveBeenCalledTimes(1);
+			if (page === "goes") palette.unmount();
+			// Past the dialog's own hand-back, which is at once, so only the palette's later one is watched.
+			act(() => void vi.advanceTimersByTime(20));
+			opener.blur();
+			act(() => void vi.advanceTimersByTime(300));
+			expect(document.activeElement === opener).toBe(focused);
+		} finally {
+			vi.useRealTimers();
+			opener.remove();
+		}
 	});
 
 	it("opens a session's actions with Right at the end of the query, but not with a modifier held", async () => {
@@ -2586,5 +2906,79 @@ describe("CommandPalette swarms", () => {
 		await waitFor(() => expect(daemon.calls.length).toBeGreaterThan(0));
 		await screen.findByText(/Notifications/);
 		expect(screen.queryByText("Recent swarms")).not.toBeInTheDocument();
+	});
+});
+
+describe("CommandPalette double-click", () => {
+	// Every test presses the same spot, so the pointer leaves it in between.
+	afterEach(() => void fireEvent.pointerMove(document.body, { clientX: 900, clientY: 900 }));
+
+	/** A press as the browser sends it; the second of a double-click has a count of 2. */
+	function press(target: Element, count: number, at = 100) {
+		const spot = { button: 0, clientX: at, clientY: at };
+		fireEvent.pointerDown(target, spot);
+		fireEvent.mouseDown(target, { ...spot, detail: count });
+		fireEvent.pointerUp(target, spot);
+		fireEvent.mouseUp(target, { ...spot, detail: count });
+		fireEvent.click(target, { ...spot, detail: count });
+	}
+
+	async function openWith(words: string) {
+		renderPalette();
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: words } });
+	}
+
+	it("keeps the second press off the page the first one opened", async () => {
+		const pressed = vi.fn();
+		render(<button onClick={pressed} onPointerDown={pressed} type="button">On the page</button>);
+		await openWith("lib");
+		press(await screen.findByText(rowTitle("lib")), 1);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId", params: { projectId: "proj-2" } });
+		await waitFor(() => expect(paletteInput()).toBeNull());
+
+		press(screen.getByText("On the page"), 2);
+		expect(pressed).not.toHaveBeenCalled();
+	});
+
+	it.each(["Go to session", "Go to project"])("opens the list of %s on a double-click, and picks from it with a slower click", async (title) => {
+		await openWith(title);
+		press(await screen.findByText(rowTitle(new RegExp(`^${title}`))), 1);
+		const row = await screen.findByText(rowTitle(title === "Go to session" ? "ship banner" : "lib"));
+		press(row, 2);
+		expect(navigateMock).not.toHaveBeenCalled();
+
+		const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600);
+		press(row, 1);
+		later.mockRestore();
+		expect(navigateMock).toHaveBeenCalledTimes(1);
+	});
+
+	it("picks from that list at once with a click on another spot, or with Enter", async () => {
+		await openWith("Go to session");
+		press(await screen.findByText(rowTitle(/^Go to session/)), 1);
+		const row = await screen.findByText(rowTitle("ship banner"));
+		fireEvent.pointerMove(row, { clientX: 160, clientY: 100 });
+		press(row, 1, 160);
+		expect(navigateMock).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(paletteInput()).toBeNull());
+
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		const input = await screen.findByPlaceholderText(/search sessions/i);
+		fireEvent.change(input, { target: { value: "Go to session" } });
+		press(await screen.findByText(rowTitle(/^Go to session/)), 1);
+		await screen.findByText(rowTitle("ship banner"));
+		fireEvent.keyDown(document.querySelector("[data-slot='command-input']")!, { key: "Enter" });
+		expect(navigateMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("leaves a switch that stays in Search to both presses", async () => {
+		const before = useUiStore.getState().projectAvatars;
+		await openWith("Repository avatars");
+		const row = await screen.findByText(rowTitle("Repository avatars"));
+		press(row, 1);
+		expect(useUiStore.getState().projectAvatars).toBe(!before);
+		press(screen.getByText(rowTitle("Repository avatars")), 2);
+		expect(useUiStore.getState().projectAvatars).toBe(before);
 	});
 });

@@ -63,6 +63,18 @@ async function choose(menu: RegExp, choice: string) {
 	await userEvent.click(within(await screen.findByRole("menu", { name: menu })).getByRole("menuitemradio", { name: choice }));
 }
 
+/** All that is drawn and read out about a session: its card, its details, and its entry in both lists. */
+async function everythingSaid(name: string) {
+	const spokenCard = card(name).getAttribute("aria-label");
+	const details = await inspect(name);
+	await choose(/^Group sessions/, "By status");
+	await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+	const status = { text: result(name).textContent, spoken: result(name).getAttribute("aria-label") };
+	await choose(/^Group sessions/, "Team list");
+	const team = result(name).textContent;
+	return { details, status, team, all: [spokenCard, ...details, status.text, status.spoken, team].join("\n") };
+}
+
 describe("Fleet follows the reports", () => {
 	beforeEach(() => window.localStorage.clear());
 
@@ -125,6 +137,47 @@ describe("Fleet follows the reports", () => {
 			expect(outline().slice(1)).toEqual(["  store-9", "    Checkout release", "      Confirm tax rounding", "      Update receipt copy", "      Audit the footer"]);
 		});
 
+		it("uses the service's receiver without moving the worker, including while reports wait", async () => {
+			const managed = { ...audit, managerSessionId: release.id };
+			const update = show([old, current, release, { ...managed, reportsTo: { sessionId: current.id } }]);
+			expect(outline().slice(-2)).toEqual(["    Checkout release", "      Audit the footer"]);
+			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator");
+			expect(await inspect("Audit the footer")).toContain("Reports to Orchestrator · store-9");
+			update([old, current, release, { ...managed, reportsTo: {} }]);
+			expect(lines().join()).not.toContain("Reports to");
+			expect(card("Checkout release")).not.toHaveTextContent("Reports go to");
+			update([old, current, release, managed]);
+			expect(lines()).toContain("Reports to Checkout release");
+		});
+
+		it("groups waiting workers by the starter in each heading after their manager is removed", async () => {
+			const missing = { managerSessionId: "gone", reportsTo: {} };
+			show([{ ...tax, ...missing }, { ...audit, ...missing }, session("other", "Other", missing)]);
+			await choose(/^Group sessions/, "Team list");
+			for (const name of ["Spawned by This computer/release", "Spawned by This computer/store-9", "No manager"]) {
+				expect(screen.getByRole("heading", { name: `${name} · 1` })).toBeInTheDocument();
+			}
+		});
+
+		it("keeps a temporarily missing worker's place but appends one that leaves and rejoins", async () => {
+			const team = [current, { ...release, parentSessionId: current.id }, tax, { ...audit, managerSessionId: release.id }];
+			const update = show(team);
+			update(team.filter((item) => item !== tax));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Confirm tax rounding", "      Audit the footer"]);
+			update(team.map((item) => item.id === release.id ? { ...item, ...closed } : item));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Confirm tax rounding", "      Audit the footer"]);
+			update(team.map((item) => item === tax ? { ...tax, managerSessionId: current.id } : item));
+			update(team);
+			expect(outline().slice(-2)).toEqual(["      Audit the footer", "      Confirm tax rounding"]);
+			await choose(/^Group sessions/, "Team list");
+			expect(result("Audit the footer").compareDocumentPosition(result("Confirm tax rounding"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+			update(team.map((item) => item.id === audit.id ? { ...item, managerSessionId: undefined } : item));
+			update(team);
+			expect(result("Confirm tax rounding").compareDocumentPosition(result("Audit the footer"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+		});
+
 		it("moves only its line in My layout", async () => {
 			vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
 			vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(700);
@@ -138,6 +191,8 @@ describe("Fleet follows the reports", () => {
 			update(team.map((item) => item.id === "audit" ? { ...item, managerSessionId: "release" } : item));
 			expect(places()).toEqual(before);
 			expect(card("Audit the footer")).toHaveAttribute("aria-level", "4");
+			update(team);
+			expect(places()).toEqual(before);
 			vi.restoreAllMocks();
 		});
 
@@ -179,6 +234,15 @@ describe("Fleet follows the reports", () => {
 	});
 
 	describe("who gets the reports", () => {
+		it.each([false, true])("keeps the live receiver on the card, in details and in Team list with Show archived %s", async (archived) => {
+			show([old, current, release, { ...tax, reportsTo: { sessionId: current.id } }, { ...audit, managerSessionId: release.id, ...closed }]);
+			if (archived) await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+			expect(card("Checkout release")).toHaveTextContent("Reports go to Orchestrator");
+			expect(await inspect("Checkout release")).toContain("Reports go to Orchestrator · store-9");
+			await choose(/^Group sessions/, "Team list");
+			expect(result("Checkout release")).toHaveTextContent("Reports go to Orchestrator · store-9");
+		});
+
 		it.each([
 			["a closed manager", closed, "Manager · Terminated · Reports go to Orchestrator · store-9 · Archived"],
 			["a manager that exited", exited, "Manager · Working · Reports go to Orchestrator · store-9"],
@@ -190,6 +254,30 @@ describe("Fleet follows the reports", () => {
 			await choose(/^Group sessions/, "Team list");
 			expect(within(result("Checkout release")).getByText(line)).toBeInTheDocument();
 			expect(result("Checkout release")).not.toHaveTextContent("Reports to");
+		});
+
+		it.each([
+			["the one who gets them", "store-9", "Spawned by Orchestrator · store-9"],
+			["somebody else", "store-1", "Spawned by Orchestrator · store-1 · Archived"],
+		])("of a closed manager's team is all that is said, never who it reported to itself, with who started it: %s", async (_, parentSessionId, spawnedBy) => {
+			show([old, current, { ...release, parentSessionId, ...closed }, tax]);
+			const { details, status, team, all } = await everythingSaid("Checkout release");
+			expect(all).not.toContain("Reports to");
+			expect(details).toEqual(expect.arrayContaining([spawnedBy, "Reports go to Orchestrator · store-9"]));
+			expect(status.spoken).toBe("Checkout release, Manager, Terminated, Archived");
+			expect(status.text).toContain("Manager");
+			expect(team).toContain("Manager · Terminated · Reports go to Orchestrator · store-9 · Archived");
+		});
+
+		it.each([
+			["a manager that exited", "Checkout release", [{ ...release, ...exited }, tax]],
+			["a closed worker", "Confirm tax rounding", [release, { ...tax, ...closed, managerSessionId: "store-9" }, session("copy", "Update receipt copy", from("release"))]],
+		])("does not hide who %s reports to", async (_, name, team) => {
+			show([old, current, ...team]);
+			if (name === "Confirm tax rounding") await userEvent.click(within(await openMenu()).getByRole("menuitemcheckbox", { name: "Show archived" }));
+			expect(await inspect(name)).toContain("Reports to Orchestrator · store-9");
+			await choose(/^Group sessions/, "By status");
+			expect(result(name)).toHaveAccessibleName(/, Reports to Orchestrator · store-9, /);
 		});
 
 		it("is said on the card of an older orchestrator that is still open, telling two of one name apart", () => {
@@ -265,6 +353,18 @@ describe("Fleet follows the reports", () => {
 				expect(await inspect("Sweep the crumbs")).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by Bakery release · Archived"]));
 			});
 
+			it.each([
+				["two", [crumbs], [oven]],
+				["one on another computer", [crumbs], []],
+			])("leaves the closed manager without either line when its workers report to %s", async (_, here, away) => {
+				showBoth(here, away);
+				const { details, status, team, all } = await everythingSaid("Bakery release");
+				expect(all).not.toMatch(/Reports (go )?to/);
+				expect(details).toContain("Spawned by Box lead");
+				expect(status.spoken).toBe("Bakery release, Manager, Terminated, Storefront, Build box, Archived");
+				expect(team).toContain("Manager · Terminated · Archived");
+			});
+
 			it("is left to the workers' own details when they report to two", async () => {
 				showBoth([crumbs], [oven]);
 				expect(card("Bakery release")).not.toHaveAccessibleName(/Reports go to/);
@@ -283,16 +383,22 @@ describe("Fleet follows the reports", () => {
 			expect(said.join()).not.toContain("Checkout release");
 		});
 
-		it("is not a manager Fleet cannot find", async () => {
-			show([current, session("lost", "Lost worker", from("gone"))]);
+		it("is not a manager Fleet cannot find: the orchestrator is, once there is one", async () => {
+			const lost = session("lost", "Lost worker", from("gone"));
+			const redraw = show([lost]);
 			const said = await inspect("Lost worker");
-			expect(said).toContain("Spawned by This computer/gone");
-			expect(said).toContain("Parent unavailable");
+			expect(said).toEqual(expect.arrayContaining(["Spawned by This computer/gone", "Parent unavailable"]));
 			expect(said.join()).not.toContain("Reports to");
 			await choose(/^Group sessions/, "Team list");
 			expect(screen.getByRole("heading", { name: "Spawned by This computer/gone · 1" })).toBeInTheDocument();
 			await choose(/^Group sessions/, "By status");
 			expect(result("Lost worker")).toHaveAccessibleName("Lost worker, Worker, Working, Parent unavailable");
+
+			redraw([current, lost]);
+			expect(lines()).toEqual(expect.arrayContaining(["Reports to Orchestrator · store-9", "Spawned by This computer/gone", "Parent unavailable"]));
+			expect(result("Lost worker")).toHaveAccessibleName("Lost worker, Reports to Orchestrator · store-9, Working, Parent unavailable");
+			await choose(/^Group sessions/, "Team list");
+			expect(screen.getByRole("heading", { name: "Reports to Orchestrator · store-9 · 1" })).toBeInTheDocument();
 		});
 	});
 

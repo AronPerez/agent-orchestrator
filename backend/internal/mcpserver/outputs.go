@@ -19,10 +19,11 @@ var (
 
 	sessionFields = map[string]any{
 		"id": textOut, "displayName": textOut, "status": textOut, "statusReadiness": textOut, "activity": textOut,
-		"kind": textOut, "harness": textOut, "mode": textOut, "model": textOut, "projectId": textOut, "branch": textOut,
+		"kind": textOut, "harness": textOut, "mode": textOut, "model": textOut, "modelPending": boolOut, "effort": textOut, "projectId": textOut, "branch": textOut,
 		"isTerminated": boolOut, "provisionState": textOut, "provisionError": textOut, "lastTurnError": textOut, "lastEventAt": textOut,
 	}
-	sessionOut = object(sessionFields)
+	sessionOut  = object(sessionFields)
+	decisionOut = object(map[string]any{"id": textOut, "link": textOut, "title": textOut, "state": textOut, "note": textOut})
 )
 
 func withField(fields map[string]any, name string, schema map[string]any) map[string]any {
@@ -75,25 +76,30 @@ var toolOutputs = map[string]map[string]any{
 	"automation_list":   object(map[string]any{"automations": anyOut, "nextCursor": textOut}),
 	"automation_runs":   object(map[string]any{"runs": anyOut, "nextCursor": textOut}),
 	"session_spawn":     object(withField(sessionFields, "managerSessionId", textOut)),
-	"subagent_start":    object(map[string]any{"id": textOut, "title": textOut, "harness": textOut, "model": textOut, "status": textOut, "next": textOut}),
+	"subagent_start":    object(map[string]any{"id": textOut, "title": textOut, "harness": textOut, "model": textOut, "modelPending": boolOut, "effort": textOut, "status": textOut, "next": textOut}),
 	"session_send":      object(map[string]any{"ok": boolOut, "sessionId": textOut, "message": textOut}),
 	"session_interrupt": object(map[string]any{"ok": boolOut}),
 	"session_stop": object(map[string]any{
 		"ok": boolOut, "sessionId": textOut, "freed": boolOut, "cleanupPending": boolOut, "artifactsDeleted": boolOut,
 	}),
-	"session_restore":   object(map[string]any{"ok": boolOut, "sessionId": textOut, "restoreMode": textOut, "session": sessionOut}),
-	"session_rename":    object(map[string]any{"ok": boolOut, "sessionId": textOut, "displayName": textOut}),
-	"session_fork":      object(map[string]any{"sessionId": textOut, "displayName": textOut}),
-	"session_switch":    object(map[string]any{"status": textOut, "warnings": listOut, "settingsUpdated": boolOut, "stoppedTurn": boolOut}),
-	"pending_respond":   object(map[string]any{"ok": boolOut}),
-	"pr_claim":          object(map[string]any{"ok": boolOut, "sessionId": textOut, "branchChanged": boolOut, "takenOverFrom": listOut}),
-	"pr_watch":          object(map[string]any{"prUrl": textOut, "prNumber": intOut, "prState": textOut, "watch": anyOut, "replaced": boolOut}),
-	"session_move":      object(map[string]any{"state": textOut}),
-	"review_trigger":    object(map[string]any{"created": boolOut, "reviews": listOut, "runs": listOut}),
-	"review_cancel":     object(map[string]any{"reviews": listOut}),
-	"automation_create": object(map[string]any{"automation": anyOut}),
-	"automation_update": object(map[string]any{"automation": anyOut}),
-	"report":            object(map[string]any{"id": textOut}),
+	"session_restore":     object(map[string]any{"ok": boolOut, "sessionId": textOut, "restoreMode": textOut, "session": sessionOut}),
+	"session_rename":      object(map[string]any{"ok": boolOut, "sessionId": textOut, "displayName": textOut}),
+	"session_fork":        object(map[string]any{"sessionId": textOut, "displayName": textOut}),
+	"session_switch":      object(map[string]any{"status": textOut, "warnings": listOut, "settingsUpdated": boolOut, "stoppedTurn": boolOut}),
+	"pending_respond":     object(map[string]any{"ok": boolOut}),
+	"pr_claim":            object(map[string]any{"ok": boolOut, "sessionId": textOut, "branchChanged": boolOut, "takenOverFrom": listOut}),
+	"pr_watch":            object(map[string]any{"prUrl": textOut, "prNumber": intOut, "prState": textOut, "watch": anyOut, "replaced": boolOut}),
+	"pr_subscribe":        object(map[string]any{"subscription": anyOut, "currentState": anyOut, "next": textOut}),
+	"pr_subscribe_list":   object(map[string]any{"subscriptions": listOut}),
+	"pr_subscribe_cancel": object(map[string]any{"subscription": anyOut}),
+	"session_move":        object(map[string]any{"state": textOut}),
+	"review_trigger":      object(map[string]any{"created": boolOut, "reviews": listOut, "runs": listOut}),
+	"review_cancel":       object(map[string]any{"reviews": listOut}),
+	"automation_create":   object(map[string]any{"automation": anyOut}),
+	"automation_update":   object(map[string]any{"automation": anyOut}),
+	"decision_search":     object(map[string]any{"calls": listOf(decisionOut)}),
+	"decision_raise":      decisionOut,
+	"report":              object(map[string]any{"id": textOut, "reminder": textOut}),
 	"connector_list": object(map[string]any{
 		"connectors": listOf(object(map[string]any{
 			"key": textOut, "name": textOut, "transport": textOut, "status": textOut, "enabled": boolOut, "projectId": textOut, "inThisSession": boolOut,

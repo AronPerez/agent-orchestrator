@@ -18,6 +18,8 @@ type Store interface {
 	ListWorkspaceRepos(ctx context.Context, projectID string) ([]domain.WorkspaceRepoRecord, error)
 	UpdateProjectSettingsAt(ctx context.Context, id, displayName, baseRevision string, config domain.ProjectConfig) (domain.ProjectRecord, bool, error)
 	SetProjectPermissions(ctx context.Context, id string, permissions domain.PermissionMode) (domain.ProjectRecord, bool, error)
+	SetProjectReviews(ctx context.Context, id string, reviewer *domain.ReviewerConfig, ask bool, prURLs []string, now time.Time) (domain.ProjectRecord, bool, error)
+	HasWorkerReviewerPermissions(ctx context.Context, id domain.ProjectID, prURLs []string) (bool, error)
 	SetProjectInstructions(ctx context.Context, id string, agentRules, orchestratorRules *string) (domain.ProjectRecord, bool, error)
 	ArchiveProject(ctx context.Context, id string, at time.Time) (bool, error)
 	OwnProjectRoot(ctx context.Context, change domain.OwnedRootChange) error
@@ -31,4 +33,7 @@ type Store interface {
 	ListRepositoryRenames(ctx context.Context) ([]domain.RepositoryRename, error)
 	// GetSession tells a project's orchestrator from other agents.
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
+	AddMoveCloneFolder(ctx context.Context, path string, at time.Time) error
+	RemoveMoveCloneFolder(ctx context.Context, path string) error
+	ListMoveCloneFolders(ctx context.Context) ([]string, error)
 }

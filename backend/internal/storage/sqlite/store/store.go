@@ -9,9 +9,11 @@ import (
 	"log/slog"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/attachmentstore"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
@@ -25,7 +27,8 @@ import (
 // CDC is captured by DB triggers (migration 0001), NOT by this layer: the store
 // never writes change_log, it only reads it for the CDC poller.
 type Store struct {
-	moves *reportMoves
+	moves       *reportMoves
+	attachments *attachmentstore.Store
 
 	decisionWait *decisionWaitState
 
@@ -36,11 +39,17 @@ type Store struct {
 	qw                    *gen.Queries // bound to the single writer connection
 	qr                    *gen.Queries // bound to the reader pool
 	writeMu               *contextMutex
+	autoResumeProbes      map[autoResumeProbe]int
 	usageTelemetryAllowed func() bool
 	// onUndelivered is told of closes that left messages undelivered; guarded by writeMu.
 	onUndelivered func(domain.SessionID, time.Time)
-	// onNotesDropped is told of deleted and stopped queued messages; guarded by writeMu.
+	// onNotesDropped is told of queued messages dropped before their agent got them; guarded by writeMu.
 	onNotesDropped func(turnID, movedTo string)
+	// notesDropping holds what an open transaction dropped; guarded by writeMu.
+	notesDropping map[*gen.Queries]droppedNotes
+	// neverArrived are the messages whose send failed before the agent got any of
+	// it. Their row does not say so, and only a send still being accepted asks.
+	neverArrived *sync.Map
 	// The session search index lives in its own file, search.db
 	// (storage/sqlite/search_db.go), and is optional: nothing outside search
 	// touches it. searchDB is its single writer; searchReadDB is a separate
@@ -52,6 +61,12 @@ type Store struct {
 	searchReset func(context.Context) error
 	// searchErr is why the index could not be opened, when it could not.
 	searchErr error
+}
+
+// SetAttachmentStore installs the store that holds the attachment copies a
+// deleted preparation leaves behind.
+func (s *Store) SetAttachmentStore(attachments *attachmentstore.Store) {
+	s.attachments = attachments
 }
 
 // SetSearchIndex installs the session search database's writer, its attached
@@ -228,14 +243,16 @@ func (s *Store) conversationReader(ctx context.Context) *gen.Queries {
 // NewStore wraps an opened writer + reader *sql.DB (see Open) as a Store.
 func NewStore(writeDB, readDB *sql.DB) *Store {
 	return &Store{
-		moves: &reportMoves{},
+		moves:        &reportMoves{},
+		neverArrived: &sync.Map{},
 
-		decisionWait: newDecisionWaitState(),
-		writeDB:      writeDB,
-		readDB:       readDB,
-		qw:           gen.New(utcTimes{writeDB}),
-		qr:           gen.New(utcTimes{readDB}),
-		writeMu:      newContextMutex(),
+		decisionWait:     newDecisionWaitState(),
+		writeDB:          writeDB,
+		readDB:           readDB,
+		qw:               gen.New(utcTimes{writeDB}),
+		qr:               gen.New(utcTimes{readDB}),
+		writeMu:          newContextMutex(),
+		autoResumeProbes: make(map[autoResumeProbe]int),
 	}
 }
 
@@ -313,6 +330,7 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 	s.beginDecisionWaitTransaction(q)
 	defer s.endDecisionWaitTransaction(q, false)
 	defer s.moves.end(q, false)
+	defer s.endNotesDropping(q, false)
 	if err := fn(q, utcTimes{tx}); err != nil {
 		return errors.Errorf("%s: %w", what, err)
 	}
@@ -322,5 +340,6 @@ func (s *Store) inTxDB(ctx context.Context, what string, fn func(*gen.Queries, g
 	}
 	s.endDecisionWaitTransaction(q, true)
 	s.moves.end(q, true)
+	s.endNotesDropping(q, true)
 	return nil
 }

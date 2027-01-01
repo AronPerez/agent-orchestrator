@@ -6,10 +6,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -22,7 +24,11 @@ func (closeOwnershipParentStore) ConversationForSession(context.Context, domain.
 
 func closeOwnershipFixture(t *testing.T, dir string, inMemory bool) (*Service, domain.SideConversation, *sideCleanupTestConversation) {
 	t.Helper()
-	svc := New(Options{DataDir: dir, AppRunID: "launch", Store: closeOwnershipParentStore{}, Sessions: sideSessionReader{}})
+	svc := New(Options{DataDir: dir, AppRunID: "launch", Store: closeOwnershipParentStore{}, Sessions: sideSessionReader{},
+		RemoveClosedProviderHost: func(ctx context.Context, id domain.SessionID) error {
+			return persistenthost.RemoveClosedFolder(ctx, dir, string(id))
+		},
+	})
 	_, _ = svc.sides.store.ClaimSideLaunch(t.Context(), "launch", time.Now())
 	side := domain.SideConversation{PolicyVersion: sidePolicyVersion, ID: "side", SessionID: "parent", MainConversationID: "main", AppRunID: "launch", ProviderHostID: "btw-launch-side", Harness: domain.HarnessCodex, Generation: "generation", State: "opening"}
 	if inMemory {
@@ -46,6 +52,10 @@ func TestSideCloseRetiresOwnershipBeforeEffects(t *testing.T) {
 	for _, inMemory := range []bool{true, false} {
 		t.Run(map[bool]string{true: "normal", false: "journal-only"}[inMemory], func(t *testing.T) {
 			svc, side, conv := closeOwnershipFixture(t, t.TempDir(), inMemory)
+			hostDir := filepath.Join(svc.dataDir, "chat-hosts", side.ProviderHostID)
+			if err := os.MkdirAll(hostDir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			stopped := false
 			svc.stopProviderHost = func(context.Context, domain.SessionID) error {
 				record, err := svc.sides.readForkRecordLocked(side.ID)
@@ -71,6 +81,9 @@ func TestSideCloseRetiresOwnershipBeforeEffects(t *testing.T) {
 			}
 			if _, err := os.Stat(svc.sides.forkJournalPath(side.ID)); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("journal remains after successful cleanup: %v", err)
+			}
+			if _, err := os.Stat(hostDir); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("host folder remains after permanent close: %v", err)
 			}
 			svc.sides.deleteRegisteredFork(t.Context(), side, "child")
 			if len(conv.deleted) != 1 {

@@ -10,12 +10,12 @@ routines for anything recurring.
 |---|---|---|---|
 | `status` | Show session, PR and review state | Before starting work, to avoid duplicating a worker | [commands/status.md](commands/status.md) |
 | `subagent` | Start a helper in the background; its result wakes you (`start "<brief>"`, `ls`) | Any longer work that changes no code: research, reports, comparisons, second opinions, or a small task your shell refuses, such as filing an issue the user asked for. The user sees only your reply | [commands/subagent.md](commands/subagent.md) |
-| `spawn` | Start a visible worker with `--orchestrator <your-id>` | Every implementation, fix, test or PR task, or work the user wants to follow | [commands/spawn.md](commands/spawn.md) |
+| `spawn` | Start a visible worker with `--orchestrator <your-id>`, in a fitting folder with `--folder` | Every implementation, fix, test or PR task, or work the user wants to follow. Not for organizing your sessions: that is `folder` | [commands/spawn.md](commands/spawn.md) |
 | `task` | Your queued work: `ao task ls --orchestrator <your-id>` lists it, `ao task bump <task-id>` moves a task up and `ao task rm <task-id>` drops it. Don't use `task start` | Looking after work you queued | `ao task <command> --help` |
 | `send` | Message a running worker | Redirecting a worker, or passing it CI or review feedback | [commands/send.md](commands/send.md) |
 | `session` | List, inspect, read, interrupt or kill your workers | Checking a worker, reading its conversation, recovering a stuck one | [commands/session.md](commands/session.md) |
-| `folder` | Group your workers into folders in the sidebar | Only when the user asks. You may suggest it when they lose track of their sessions | [commands/folder.md](commands/folder.md) |
-| `review` | Run Orchestrator's native reviewer on a worker's PR | Reviewing a worker's implementation | [commands/review.md](commands/review.md) |
+| `folder` | Group your workers into folders in the sidebar | When the user asks to organize, group, sort or put sessions into folders: do it yourself right away, never through a worker. "Here" means your own workers. Never unprompted; you may suggest it when they lose track of their sessions | [commands/folder.md](commands/folder.md) |
+| `review` | Run Orchestrator's native reviewer on a worker's PR | After the user agreed to a review and chose its agent | [commands/review.md](commands/review.md) |
 | `follow-up` | Be woken at a time, when a worker reports, or when the user hasn't answered | Whenever you need to come back to something | [commands/follow-up.md](commands/follow-up.md) |
 | `orchestrator` | Your settings and rules, pause/unpause, and routines (`ao orchestrator routine add\|list\|remove\|pause\|resume`) | Changing rules on the user's request; adding a recurring check the user asks for | [commands/orchestrator.md](commands/orchestrator.md), [commands/routine.md](commands/routine.md) |
 | `decision` | Raise a call for a choice (`raise`), look up earlier ones (`search`, `ls`, `show`, `kinds`), and record what you decided or did (`decide`, `carried-out`, `outcome`, `withdraw`). The other `decision` commands are refused: answering is the user's | A choice only the user can make, or recording one you made for them | [commands/decision.md](commands/decision.md) |
@@ -33,8 +33,9 @@ routines for anything recurring.
 - `--orchestrator <id>` is your ID; take session IDs from
   `ao session ls --orchestrator <id>`, never display names.
 - To wait for a worker, set a follow-up rather than polling `ao session get`.
-- Link sessions as `ao://sessions/{orchestrator-id}/{session-id}` and places in
-  the app as described in [commands/links.md](commands/links.md).
+- Never give the user a session's ID or number: write its bare link,
+  `ao://sessions/{orchestrator-id}/{session-id}` ([commands/session.md](commands/session.md)).
+  Link places in the app as described in [commands/links.md](commands/links.md).
 - Exit 5 with `GRANT_REFUSED`, or a `forbidden` error, means the call is not
   allowed: don't look for another route; tell the user what was refused.
 

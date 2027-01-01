@@ -33,6 +33,8 @@ import {
 	markChatComposerDeliveryAccepted,
 	parkChatComposerDelivery,
 	prepareChatComposerDelivery,
+	heldPictureKey,
+	newChatDraftScope,
 	readChatSessionDraft,
 	writeChatComposerText,
 	writeChatAttachments,
@@ -608,7 +610,13 @@ describe("send keys", () => {
 		expect(document.activeElement).toBe(field);
 	});
 
-	it("refocuses the message field when returning to the chat window", () => {
+	async function settleWindowFocus() {
+		await act(async () => {
+			await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+		});
+	}
+
+	it("refocuses the message field when returning to the chat window", async () => {
 		const { field } = renderComposer({ autoFocusKey: "session-1" });
 		field.blur();
 		expect(document.activeElement).not.toBe(field);
@@ -617,6 +625,7 @@ describe("send keys", () => {
 			window.dispatchEvent(new Event("focus"));
 		});
 
+		await settleWindowFocus();
 		expect(document.activeElement).toBe(field);
 	});
 	describe("window focus next to an artifact reader", () => {
@@ -627,7 +636,31 @@ describe("send keys", () => {
 			const unregister = registerArtifactFindRoot(element);
 			return { element, dispose: () => { unregister(); element.remove(); } };
 		}
-		it("does not recover composer focus during an artifact frame's Find handoff", () => {
+		it("leaves typing in the artifact comment textarea when focus returns from its iframe", async () => {
+			const { field } = renderComposer({ autoFocusKey: "session-1" });
+			const { element, dispose } = reader();
+			try {
+				const frame = document.createElement("iframe");
+				const comment = document.createElement("textarea");
+				element.append(frame, comment);
+				frame.focus();
+				expect(frame).toHaveFocus();
+				frame.blur();
+				expect(document.body).toHaveFocus();
+
+				act(() => window.dispatchEvent(new Event("focus")));
+				expect(field).not.toHaveFocus();
+				comment.focus();
+				await settleWindowFocus();
+
+				await userEvent.keyboard("test123");
+				expect(comment).toHaveValue("test123");
+				expect(field).toHaveTextContent(/^$/);
+			} finally {
+				dispose();
+			}
+		});
+		it("does not recover composer focus during an artifact frame's Find handoff", async () => {
 			const { field } = renderComposer({ autoFocusKey: "session-1" });
 			const { element, dispose } = reader();
 			try {
@@ -635,25 +668,28 @@ describe("send keys", () => {
 				frame.focus(); claimArtifactFind(element);
 				expect(document.activeElement).toBe(frame);
 				act(() => window.dispatchEvent(new Event("focus")));
+				await settleWindowFocus();
 				expect(document.activeElement).not.toBe(field);
 			} finally { dispose(); }
 		});
-		it("does not recover composer focus while the artifact Find bar is open", () => {
+		it("does not recover composer focus while the artifact Find bar is open", async () => {
 			const { field } = renderComposer({ autoFocusKey: "session-1" });
 			const { element, dispose } = reader();
 			try {
 				const bar = document.createElement("div"); bar.setAttribute("role", "search"); element.append(bar);
 				field.blur(); claimArtifactFind(element);
 				act(() => window.dispatchEvent(new Event("focus")));
+				await settleWindowFocus();
 				expect(document.activeElement).not.toBe(field);
 			} finally { dispose(); }
 		});
-		it("recovers composer focus after the reader was only clicked", () => {
+		it("recovers composer focus after the reader was only clicked", async () => {
 			const { field } = renderComposer({ autoFocusKey: "session-1" });
 			const { element, dispose } = reader();
 			try {
 				field.blur(); claimArtifactFind(element);
 				act(() => window.dispatchEvent(new Event("focus")));
+				await settleWindowFocus();
 				expect(document.activeElement).toBe(field);
 			} finally { dispose(); }
 		});
@@ -668,19 +704,23 @@ describe("send keys", () => {
   expect(document.activeElement).not.toBe(field);host.remove();
  });
 
- it.each(["focus", "visibilitychange"])("preserves a native shadow selection on passive %s", event => {
+ it.each(["focus", "visibilitychange"])("preserves a native shadow selection on passive %s", async event => {
   const {field} = renderComposer({autoFocusKey:"session-1"});field.blur();
   const host=document.createElement("diffs-container");const root=host.shadowRoot??host.attachShadow({mode:"open"});
   root.textContent="selected file text";document.body.append(host);
   Object.assign(root,{getSelection:()=>({isCollapsed:true,anchorNode:root.firstChild,anchorOffset:0,focusNode:root.firstChild,focusOffset:8})});
   act(()=>{if(event==="focus")window.dispatchEvent(new Event(event));else document.dispatchEvent(new Event(event));});
+  await settleWindowFocus();
   expect(document.activeElement).not.toBe(field);host.remove();
  });
- it("preserves selected transcript text when the window regains focus", () => {
-  const {field}=renderComposer({autoFocusKey:"session-1"});field.blur();
+ it("preserves selected transcript text when the window regains focus", async () => {
+  const {field}=renderComposer({autoFocusKey:"session-1"});
+  await settleWindowFocus();
+  field.blur();
   const text=document.createElement("p");text.textContent="selected transcript";document.body.append(text);
   const range=document.createRange();range.selectNodeContents(text);window.getSelection()!.addRange(range);
   act(()=>window.dispatchEvent(new Event("focus")));
+  await settleWindowFocus();
   expect(document.activeElement).not.toBe(field);expect(window.getSelection()!.toString()).toBe("selected transcript");
   window.getSelection()!.removeAllRanges();text.remove();
  });
@@ -693,7 +733,7 @@ describe("send keys", () => {
 			div.setAttribute("contenteditable", "true");
 			return div;
 		}],
-	])("leaves focus in %s when the window regains focus", (_, makeField) => {
+	])("leaves focus in %s when the window regains focus", async (_, makeField) => {
 		const { field } = renderComposer({ autoFocusKey: "session-1" });
 		const other = makeField();
 		document.body.append(other);
@@ -705,12 +745,13 @@ describe("send keys", () => {
 			document.dispatchEvent(new Event("visibilitychange"));
 		});
 
+		await settleWindowFocus();
 		expect(document.activeElement).toBe(other);
 		expect(document.activeElement).not.toBe(field);
 		other.remove();
 	});
 
-	it("still refocuses the message field when a button held focus", () => {
+	it("still refocuses the message field when a button held focus", async () => {
 		const { field } = renderComposer({ autoFocusKey: "session-1" });
 		const button = document.createElement("button");
 		document.body.append(button);
@@ -720,6 +761,7 @@ describe("send keys", () => {
 			window.dispatchEvent(new Event("focus"));
 		});
 
+		await settleWindowFocus();
 		expect(document.activeElement).toBe(field);
 		button.remove();
 	});
@@ -1008,8 +1050,9 @@ describe("send keys", () => {
 	it("persists a trailing-whitespace edit made after restoring a session draft", async () => {
 		const sessionId = "composer-trailing-whitespace";
 		writeChatComposerText(sessionId, "restored draft");
+		const onDraftInput = vi.fn();
 		const firstView = render(
-			<ChatComposer onSend={vi.fn()} draftSessionId={sessionId} />,
+			<ChatComposer onSend={vi.fn()} onDraftInput={onDraftInput} draftSessionId={sessionId} />,
 		);
 		const field = screen.getByLabelText("Message the agent");
 		await waitFor(() => expect(composerWireText(field)).toBe("restored draft"));
@@ -1018,6 +1061,7 @@ describe("send keys", () => {
 		await waitFor(() =>
 			expect(readChatSessionDraft(sessionId).composer.text).toBe("restored draft "),
 		);
+		expect(onDraftInput).toHaveBeenCalledWith("restored draft ", expect.anything(), true);
 		firstView.unmount();
 
 		render(<ChatComposer onSend={vi.fn()} draftSessionId={sessionId} />);
@@ -1558,6 +1602,30 @@ describe("send keys", () => {
 		await waitFor(() => expect(getChatDraftBoundaries(sessionId)).toEqual([]));
 	});
 
+	// New task holds a send while its page loads. Going to another New task page meanwhile hands it back unsent.
+	it.each([
+		{ outcome: "was handed back unsent", code: "TASK_CREATE_FAILED", unconfirmed: false },
+		{ outcome: "got no answer", code: undefined, unconfirmed: true },
+	])("a box opened during another's send says it is unconfirmed only if it may have gone out: $outcome", async ({ code, unconfirmed }) => {
+		const sessionId = `composer-replaced-during-send-${unconfirmed}`;
+		let fail!: (error: Error) => void;
+		const onSend = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+		const box = () => render(<ChatComposer parkUnsentSends={false} onSend={onSend} draftSessionId={sessionId} />);
+		const first = box();
+		await typeInComposer(screen.getByLabelText("Message the agent"), "Add a size filter");
+		fireEvent.keyDown(screen.getByLabelText("Message the agent"), { key: "Enter" });
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		first.unmount();
+		box();
+		await act(async () => { fail(Object.assign(new Error("Not sent"), code ? { code } : {})); });
+
+		await waitFor(() => expect(screen.getByLabelText("Message the agent")).toHaveTextContent("Add a size filter"));
+		if (unconfirmed) expect(screen.getByRole("alert")).toHaveTextContent("Message delivery wasn’t confirmed before Chat restarted");
+		else expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(readChatSessionDraft(sessionId).composer.delivery?.state).toBe(unconfirmed ? "dispatching" : undefined);
+		expect(onSend).toHaveBeenCalledOnce();
+	});
+
 	// Signed out, nothing can be sent: a restored delivery waits for the login
 	// rather than offering a retry whose send would be dropped.
 	it.each([
@@ -1792,11 +1860,12 @@ describe("send keys", () => {
 		expect(field).toHaveFocus();
 	});
 
-	it("keeps focus on a Cloud error disclosure when the window regains focus", () => {
+	it("keeps focus on a Cloud error disclosure when the window regains focus", async () => {
 		const { field } = renderComposer({ autoFocus: true, commandError: "Cloud failed", commandErrorDetail: "raw request: req-1" });
 		const summary = screen.getByText("Details");
 		summary.focus();
 		act(() => window.dispatchEvent(new Event("focus")));
+		await settleWindowFocus();
 		expect(summary).toHaveFocus();
 		expect(field).not.toHaveFocus();
 	});
@@ -2208,6 +2277,21 @@ describe("sent message recall", () => {
 		await screen.findByText("The turn finished before this landed.");
 		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
 		expect(field).not.toHaveTextContent(".ao/attachments");
+	});
+
+	it("puts an image pasted right after typing inline, before the typed text is published", async () => {
+		const path = ".ao/attachments/attachment-fast-paste.png";
+		const { field } = renderComposer({ onStageAttachments: vi.fn().mockResolvedValue([path]) });
+		await act(async () => {
+			field.focus();
+			(field as HTMLElement & { __lexicalEditor?: LexicalEditor }).__lexicalEditor?.dispatchCommand(
+				CONTROLLED_TEXT_INSERTION_COMMAND,
+				"compare",
+			);
+		});
+		fireEvent.paste(field, { clipboardData: clipboardData([png("fast.png")]) });
+		await waitFor(() => expect(field.querySelector('[data-composer-token="image"]')).not.toBeNull());
+		expect(composerWireText(field)).toBe(`compare ${path} `);
 	});
 
 	it("waits for a pasted image to finish staging before recalling, so its chip survives", async () => {
@@ -2679,11 +2763,23 @@ describe("slash commands", () => {
 		expect(field.textContent).toBe("/");
 	});
 
-	it("leaves canvas and computer use out of the tree unless they are turned on", async () => {
+	it("offers canvas on local sessions and leaves computer use out unless turned on", async () => {
 		const { field } = renderComposer({ skills: SKILLS });
 		await typeInComposer(field, "/");
-		expect(screen.queryByRole("option", { name: /^Canvas/ })).toBeNull();
+		expect(screen.getByRole("option", { name: /^Canvas/ })).toBeInTheDocument();
 		expect(screen.queryByRole("option", { name: /^Computer use/ })).toBeNull();
+	});
+
+	it("leaves canvas out of the tree on remote sessions", async () => {
+		const { field } = renderComposer({ skills: SKILLS, remoteHost: true });
+		await typeInComposer(field, "/");
+		expect(screen.queryByRole("option", { name: /^Canvas/ })).toBeNull();
+	});
+
+	it("leaves canvas out of the tree on Cloud sessions", async () => {
+		const { field } = renderComposer({ skills: SKILLS, cloud: true });
+		await typeInComposer(field, "/");
+		expect(screen.queryByRole("option", { name: /^Canvas/ })).toBeNull();
 	});
 
 	it("labels no row with where it came from", async () => {
@@ -3285,6 +3381,42 @@ describe("attachments", () => {
 		]);
 	});
 
+	it.each([
+		["Cloud", "Match PICTURE this", "Match this"],
+		["Cloud", "Match PICTURE", "Match"],
+		["Cloud", "PICTURE", ""],
+		["local", "Match PICTURE this", "Match .ao/attachments/attachment-1.png this"],
+	])("names a held picture in a %s task's brief only where the service gives it that name: %s", async (target, words, brief) => {
+		const scope = newChatDraftScope(`${target}-${words}`);
+		const composer = createRef<ChatComposerHandle>();
+		const { onSend, field } = renderComposer({
+			focusRef: composer, draftSessionId: scope.sessionId, draftSessionIncarnation: scope.incarnation, holdAttachments: true,
+			...(target === "Cloud" ? { cloudAttachments: { maxBytes: 25 * 1024 * 1024 } } : {}),
+		});
+		fireEvent.paste(field, { clipboardData: clipboardData([png("a.png")]) });
+		await screen.findByLabelText("Remove a.png");
+		// The place it had in a workspace that is gone.
+		const key = heldPictureKey(readChatSessionDraft(scope).composer.attachments[0]!.id);
+		act(() => composer.current!.setDraft(words.replace("PICTURE", key)));
+		await userEvent.click(field);
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+		expect(onSend.mock.calls[0]?.[0]).toBe(brief);
+		expect(onSend.mock.calls[0]?.[1]).toEqual([{ mimeType: "image/png", data: expect.any(String), name: "a.png" }]);
+	});
+
+	it.each([
+		["a follow-up chat", {}],
+		["New task", { draftSessionId: newChatDraftScope("pasted").sessionId, draftSessionIncarnation: newChatDraftScope("pasted").incarnation, holdAttachments: true }],
+	])("pastes a real file's path into %s as it is, and a held picture's name not at all", async (_box, props) => {
+		const { field } = renderComposer(props);
+		const real = "See .ao/attachments/attachment-3f2a.png and .ao/attachments/image-a1b2c3d4.png or .ao/attachments/image-2.png";
+		fireEvent.paste(field, { clipboardData: textClipboard(real) });
+		await waitFor(() => expect(composerWireText(field)).toBe(real));
+		fireEvent.paste(field, { clipboardData: textClipboard(`, then ${heldPictureKey(crypto.randomUUID())} this`) });
+		await waitFor(() => expect(composerWireText(field)).toBe(`${real}, then this`));
+	});
+
 	// A draft keeps its files when it moves to a chat that cannot take them (a
 	// new task's Cloud standalone agent): they stay as chips with that chat's
 	// reason, and nothing is sent until they are removed.
@@ -3612,6 +3744,13 @@ describe("attachments", () => {
 		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
 		expect(onSend.mock.calls[0]?.[0]).toContain(".ao/attachments/large.png");
 		expect(onSend.mock.calls[0]?.[1]).toBeUndefined();
+	});
+
+	it("counts dragged text as pasted, before the editor takes it, so a shared draft hides it", () => {
+		const onDraftPaste = vi.fn();
+		const { field } = renderComposer({ onDraftPaste });
+		fireEvent.drop(field, { dataTransfer: { files: [], items: [], types: ["text/plain"], getData: (type: string) => type === "text/plain" ? "sk-12345" : "" } });
+		expect(onDraftPaste).toHaveBeenCalledWith("sk-12345");
 	});
 
 	it("stages non-images by path without sending them as native image blocks", async () => {
@@ -4709,6 +4848,23 @@ describe("unsent message strip", () => {
 		return { onSend, view, field: screen.getByLabelText("Message the agent") };
 	}
 
+	it("draws a restored message's picture in its words, and still sends its path", async () => {
+		const path = ".ao/attachments/attachment-menu.png";
+		const text = `The prices in ${path} are last year's.`;
+		prepareChatComposerDelivery("unsent-picture", {
+			kind: "send", composerText: text, requestText: text, clientMessageId: "unsent-picture-old",
+			attachments: [{ id: "menu", path, name: "menu.png", mimeType: "image/png", bytes: 4 }],
+		});
+		const onSend = vi.fn().mockResolvedValue(undefined);
+		render(<ChatComposer draftSessionId="unsent-picture" onSend={onSend} />);
+		const strip = await screen.findByTestId("unsent-message-strip");
+		expect(strip.querySelector("img")).toHaveAttribute("src", attachmentURL(getApiBaseUrl(), "unsent-picture", path));
+		expect(strip).not.toHaveTextContent(path);
+		await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+		expect(onSend.mock.calls[0]?.[0]).toBe(text);
+	});
+
 	it("frees the box and sends new text beside a restored unsent message", async () => {
 		const { onSend, field } = restoreUnsent("unsent-free-box");
 		const strip = await screen.findByTestId("unsent-message-strip");
@@ -5029,6 +5185,27 @@ describe("sending a dictated message", () => {
 			useUiStore.setState({ developerMode: previous.developerMode, dictation: previous.dictation });
 		}
 	});
+	it("dictates into a remote session's draft without sending it, unless dictation is off", async () => {
+		const listeners = new Set<(event: DictationEvent) => void>();
+		const subscription = vi.spyOn(dictationClient, "onEvent").mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
+		const start = vi.spyOn(dictationClient, "start").mockResolvedValue();
+		const previousDictation = useUiStore.getState().dictation;
+		const onSend = vi.fn();
+		useUiStore.setState({ dictation: true });
+		const view = render(<ChatComposer onSend={onSend} remoteHost />);
+		const emit = (event: DictationEvent) => act(() => { for (const listener of listeners) listener(event); });
+		try {
+			await userEvent.click(screen.getByRole("button", { name: /^Dictate$/ }));
+			emit({ type: "listening" });
+			emit({ type: "end", text: "Fix the remote build." });
+			expect(composerWireText(screen.getByLabelText("Message the agent"))).toBe("Fix the remote build.");
+			expect(onSend).not.toHaveBeenCalled();
+			act(() => useUiStore.setState({ dictation: false }));
+			expect(screen.queryByRole("button", { name: /^Dictate$/ })).toBeNull();
+		} finally {
+			view.unmount(); subscription.mockRestore(); start.mockRestore(); useUiStore.setState({ dictation: previousDictation });
+		}
+	});
 	it("streams dictated words and keeps each recording's words in order across restarts", async () => {
 		const listeners = new Set<(event: DictationEvent) => void>();
 		const subscription = vi.spyOn(dictationClient, "onEvent").mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
@@ -5091,6 +5268,8 @@ describe("sending a dictated message", () => {
 		const view = render(<ChatComposer onSend={vi.fn()} />);
 		try {
 			await userEvent.click(screen.getByRole("button", { name: /^Dictate$/ }));
+			expect(screen.getByText("Starting…")).toBeInTheDocument();
+			expect(screen.queryByText("Start speaking")).not.toBeInTheDocument();
 			act(() => { for (const listener of listeners) listener({ type: "listening" }); });
 			expect(screen.getByText("Start speaking")).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Stop dictation" }));
@@ -5466,10 +5645,13 @@ describe("queue hint while a send waits for its turn", () => {
 
 describe("fresh sessions", () => {
 	it("stages /clear, permits cancellation, and keeps the reset on its next delivery", async () => {
-		const { field, onSend } = renderComposer({ freshSessionEnabled: true, draftSessionId: "clear-composer", promptSuggestion: { id: "old-context", text: "Remember the old secret" } });
+		const onDraftInput = vi.fn();
+		const { field, onSend } = renderComposer({ onDraftInput, freshSessionEnabled: true, draftSessionId: "clear-composer", promptSuggestion: { id: "old-context", text: "Remember the old secret" } });
 		await typeInComposer(field, "/clear");
+		fireEvent.keyDown(field, { key: "Escape" });
 		fireEvent.keyDown(field, { key: "Enter" });
 		await screen.findByText("Your next message starts a fresh session.");
+		expect(onDraftInput).toHaveBeenLastCalledWith("", 0);
 		expect(onSend).not.toHaveBeenCalled();
 		expect(screen.queryByText("Remember the old secret")).not.toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Keep the current session" }));
@@ -6106,7 +6288,7 @@ describe("post-paint snapshot deferral", () => {
 				vi.advanceTimersByTime(0);
 			});
 			expect(onDraftInput).toHaveBeenCalledTimes(1);
-			expect(onDraftInput).toHaveBeenCalledWith("hi", 2);
+			expect(onDraftInput).toHaveBeenCalledWith("hi", 2, false);
 		} finally {
 			rafSpy.mockRestore();
 			cancelSpy.mockRestore();
@@ -6136,7 +6318,7 @@ describe("post-paint snapshot deferral", () => {
 			await act(async () => {
 				fireEvent.keyDown(field, { key: "Enter" });
 			});
-			expect(onDraftInput).toHaveBeenCalledWith("instant send", "instant send".length);
+			expect(onDraftInput).toHaveBeenCalledWith("instant send", "instant send".length, false);
 			expect(onSend).toHaveBeenCalledTimes(1);
 			expect(onSend.mock.calls[0]?.[0]).toBe("instant send");
 		} finally {

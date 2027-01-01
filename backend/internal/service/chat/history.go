@@ -177,7 +177,7 @@ func (s *Service) EditMessage(
 	id domain.SessionID,
 	turnID string,
 	msg ports.ChatUserMessage,
-) (EditMessageResult, error) {
+) (edited EditMessageResult, err error) {
 	requestJSON, err := encodeEditDeliveryRequest(turnID, msg)
 	if err != nil {
 		return EditMessageResult{}, err
@@ -214,7 +214,8 @@ func (s *Service) EditMessage(
 		return EditMessageResult{}, err
 	}
 	defer gate.unlock()
-	if _, err := s.requireChatSession(ctx, id); err != nil {
+	record, err := s.requireChatSession(ctx, id)
+	if err != nil {
 		return EditMessageResult{}, err
 	}
 	source, err := s.Controller(id)
@@ -251,12 +252,25 @@ func (s *Service) EditMessage(
 		}
 	}
 	msg.Content = withoutInternalReplayContent(content)
+	gaveBack, left, err := source.gaveReportsBack(ctx, turnID)
+	if err != nil {
+		return reject(EditMessageResult{}, err)
+	}
+	if gaveBack {
+		msg.Text = editWithoutReports(msg.Text, anchor.OriginalText, left)
+		defer func() {
+			if err == nil {
+				s.sendStoppedReports(ctx, id, edited.Turn)
+			}
+		}()
+	}
 	// The block the chat hides goes with the replacement, once, so an edit does
 	// not lose the worker reports the message carried. The desktop sends it back
 	// itself, so a request already ending in one is left alone.
-	if domain.TypedText(msg.Text) == msg.Text {
-		msg.Text += anchor.OriginalText[len(domain.TypedText(anchor.OriginalText)):]
+	if !gaveBack && domain.TypedText(msg.Text) == msg.Text {
+		msg.Text += hiddenBlock(anchor.OriginalText)
 	}
+	defer func() { s.heardEdit(ctx, record, turnID, msg.Text, edited) }()
 	if anchor.RetryActiveBranch {
 		if msg.ClientMessageID != "" {
 			if err := s.store.BeginEditProviderWork(ctx, source.conversation.ID, msg.ClientMessageID, source.generation); err != nil {
@@ -458,10 +472,12 @@ func (s *Service) EditMessage(
 	// reads the replacement's, so give it the ones chosen since (#6759).
 	conversation.Settings = source.Settings()
 	conversation.ActiveBranchID = branchID
-	replacement := newController(id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
+	replacement := newController(id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.onInterrupt, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
 	replacement.artifactDir, replacement.dataDir = source.artifactDir, source.dataDir
+	replacement.artifactTurns = source.artifactTurns
 	replacement.workspaceDir = source.workspaceDir
 	replacement.turnsDispatched = source.turnsDispatched
+	replacement.queuedDeliveryCheck = source.queuedDeliveryCheck
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished
@@ -681,6 +697,7 @@ func (s *Service) sendEditedMessage(
 		SourceBranchID: sourceBranchID,
 		ActiveBranchID: activeBranchID,
 		Turn:           turn,
+		neverSent:      controller.neverSent(turn, sendErr),
 	}
 	if turn.ID == "" {
 		// Nothing durable was created, so the provider was never dispatched. This
@@ -727,6 +744,7 @@ type EditMessageResult struct {
 	SourceBranchID string
 	ActiveBranchID string
 	Turn           domain.ConversationTurn
+	neverSent      bool // the agent got none of it
 }
 
 type editDeliveryRequest struct {
@@ -993,10 +1011,12 @@ func (s *Service) activateBranchLocked(ctx context.Context, id domain.SessionID,
 	conversation := source.conversation
 	conversation.Settings = source.Settings() // as for an edit: the live settings
 	conversation.ActiveBranchID = branch.ID
-	replacement := newController(id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
+	replacement := newController(id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.onInterrupt, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
 	replacement.artifactDir, replacement.dataDir = source.artifactDir, source.dataDir
+	replacement.artifactTurns = source.artifactTurns
 	replacement.workspaceDir = source.workspaceDir
 	replacement.turnsDispatched = source.turnsDispatched
+	replacement.queuedDeliveryCheck = source.queuedDeliveryCheck
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished
@@ -1125,10 +1145,12 @@ func (s *Service) restoreClosedSourceController(
 	generation := s.newID()
 	conversation.ActiveBranchID = branch.ID
 	replacement := newController(
-		id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
+		id, source.owner(), conversation, generation, source.harness, source.workspacePath, provider, s.store, s.activity, s.log, s.newID, s.now, s.onAccountChanged, s.recheckAccount, s.prChanged, s.onInterrupt, s.prCreated, s.onCodexCapacityChanged, s.runQueuedSwitch, s.reader)
 	replacement.artifactDir, replacement.dataDir = source.artifactDir, source.dataDir
+	replacement.artifactTurns = source.artifactTurns
 	replacement.workspaceDir = source.workspaceDir
 	replacement.turnsDispatched = source.turnsDispatched
+	replacement.queuedDeliveryCheck = source.queuedDeliveryCheck
 	replacement.telemetry = source.telemetry
 	replacement.onUsageLimitResetMissing = source.onUsageLimitResetMissing
 	replacement.onTurnFinished = source.onTurnFinished

@@ -78,6 +78,12 @@ func TestEveryToolRouteIsACatalogAction(t *testing.T) {
 	routes := map[string][2]string{}
 	for _, tool := range catalog {
 		if tool.route != nil {
+			if tool.route.path == "decisions" {
+				if _, exposed := access.ActionForRoute(tool.route.method, "/api/v1/decisions"); exposed || !tool.session {
+					t.Errorf("%s must remain session-only", tool.name)
+				}
+				continue
+			}
 			routes[tool.name] = [2]string{tool.route.method, tool.route.path}
 		}
 	}
@@ -91,6 +97,7 @@ func TestEveryToolRouteIsACatalogAction(t *testing.T) {
 		"pending_respond (input)":    {http.MethodPost, "sessions/{sessionId}/conversation/inputs/{requestId}/resolve"},
 		"session_spawn":              {http.MethodPost, "sessions"},
 		"session_fork":               {http.MethodPost, "sessions/{sessionId}/fork"},
+		"session_switch":             {http.MethodPost, "sessions/{sessionId}/provider-switch"},
 		"session_restore (read)":     {http.MethodGet, "sessions/{sessionId}"},
 		"session_restore":            {http.MethodPost, "sessions/{sessionId}/restore"},
 		"session_restore (resume)":   {http.MethodPost, "sessions/{sessionId}/resume-agent"},

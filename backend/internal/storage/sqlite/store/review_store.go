@@ -148,6 +148,32 @@ func (s *Store) ListLiveReviewerHandles(ctx context.Context) ([]domain.ReviewerH
 	return out, nil
 }
 
+// ClearStoppedReviewerHandle removes only the handle of the confirmed stopped generation.
+func (s *Store) ClearStoppedReviewerHandle(ctx context.Context, review domain.Review, at time.Time) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	n, err := s.qw.ClearStoppedReviewerHandle(ctx, gen.ClearStoppedReviewerHandleParams{
+		ID: review.ID, HandleID: review.ReviewerHandleID, LaunchID: review.ReviewerLaunchID,
+		Generation: review.ControllerGeneration, ProviderID: review.ProviderConversationID, StoppedAt: at,
+		IdleStoppedAt: nullTime(at),
+	})
+	return n != 0, err
+}
+
+// ReviewerTurnSettlement reports the newest completed turn time and whether all reviewer turns settled.
+func (s *Store) ReviewerTurnSettlement(ctx context.Context, reviewID, conversationID string) (time.Time, bool, error) {
+	row, err := s.qr.SelectReviewerTurnSettlement(ctx, gen.SelectReviewerTurnSettlementParams{
+		ConversationID: conversationID, ReviewID: nullableString(reviewID),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, true, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return row.CompletedAt.Time, row.State.Terminal() && row.CompletedAt.Valid, nil
+}
+
 // ClaimReviewChatController records ownership of a reviewer chat controller.
 func (s *Store) ClaimReviewChatController(ctx context.Context, id, providerID, generation string, now time.Time) (bool, error) {
 	s.writeMu.Lock()
@@ -193,16 +219,17 @@ func (s *Store) ListRecoverableChatReviews(ctx context.Context) ([]domain.Review
 	return out, nil
 }
 
-// ReviewPassLastActivity returns when a Chat reviewer last wrote a reply,
-// activity or provider event on the turn answering clientMessageID. It is zero
-// when that turn has none, or no current turn answers the message.
-func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMessageID string) (time.Time, error) {
+// ReviewPassProgress returns the last activity time and whether the review turn is queued.
+func (s *Store) ReviewPassProgress(ctx context.Context, reviewID, clientMessageID string) (time.Time, bool, error) {
 	turn, err := s.qr.SelectReviewPassTurn(ctx, gen.SelectReviewPassTurnParams{ReviewID: reviewID, ClientMessageID: clientMessageID})
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	if err != nil {
-		return time.Time{}, errors.Errorf("find review pass turn: %w", err)
+		return time.Time{}, false, errors.Errorf("find review pass turn: %w", err)
+	}
+	if turn.State == domain.TurnStateQueued {
+		return time.Time{}, true, nil
 	}
 	var latest time.Time
 	// newest keeps the later of latest and one source, which may have no row.
@@ -219,10 +246,10 @@ func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMess
 		return nil
 	}
 	if err := newest(s.qr.SelectReviewPassReplyTime(ctx, gen.SelectReviewPassReplyTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if err := newest(s.qr.SelectReviewPassActivityTime(ctx, gen.SelectReviewPassActivityTimeParams{TurnID: turn.ID, ConversationID: turn.ConversationID})); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	// Without a provider turn id the filter would match events that name no turn.
 	if turn.ProviderTurnID != "" {
@@ -234,10 +261,10 @@ func (s *Store) ReviewPassLastActivity(ctx context.Context, reviewID, clientMess
 			at = time.Time{}
 		}
 		if err := newest(at, err); err != nil {
-			return time.Time{}, err
+			return time.Time{}, false, err
 		}
 	}
-	return latest, nil
+	return latest, false, nil
 }
 
 // ClearReviewerHandle removes all persisted terminal handles for a worker
@@ -318,6 +345,8 @@ func (s *Store) InsertReviewRun(ctx context.Context, r domain.ReviewRun) error {
 		CreatedAt:          r.CreatedAt,
 		AutoInjectReview:   r.AutoInjectReview,
 		ReviewerModel:      r.ReviewerModel,
+		ReviewerEffort:     r.ReviewerEffort,
+		Instructions:       r.Instructions,
 	})
 	if isSQLiteUnique(err) {
 		return errors.Errorf("insert review run for session %s pr %s sha %s: %w", r.SessionID, r.PRURL, r.TargetSHA, domain.ErrDuplicateReviewRun)
@@ -343,6 +372,7 @@ func (s *Store) TransitionReviewRun(ctx context.Context, id string, from []domai
 		GithubReviewID:     p.githubReviewID,
 		AutoInjectReview:   p.autoInjectReview,
 		ReviewerModel:      p.reviewerModel,
+		ReviewerEffort:     p.reviewerEffort,
 		FailureReason:      p.failureReason,
 		CancelledBy:        p.cancelledBy,
 		LaunchID:           p.launchID,
@@ -456,6 +486,7 @@ type reviewRunPatchSQL struct {
 	githubReviewID     sql.NullString
 	autoInjectReview   sql.NullBool
 	reviewerModel      sql.NullString
+	reviewerEffort     sql.NullString
 	failureReason      string
 	cancelledBy        string
 	launchID           string
@@ -485,6 +516,9 @@ func reviewRunPatchParams(p domain.ReviewRunPatch) reviewRunPatchSQL {
 	}
 	if p.ReviewerModel != nil {
 		out.reviewerModel = sql.NullString{String: *p.ReviewerModel, Valid: true}
+	}
+	if p.ReviewerEffort != nil {
+		out.reviewerEffort = sql.NullString{String: *p.ReviewerEffort, Valid: true}
 	}
 	out.launchingAt = timePtrToNullTime(p.LaunchingAt)
 	out.startedAt = timePtrToNullTime(p.StartedAt)
@@ -629,7 +663,7 @@ func (s *Store) ListSessionsWithPendingReviewRunNotices(ctx context.Context) ([]
 func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.MarkReviewRunNoticeSent(ctx, id)
+	n, err := s.qw.MarkReviewRunNoticeSent(ctx, gen.MarkReviewRunNoticeSentParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}
@@ -641,7 +675,7 @@ func (s *Store) MarkReviewRunNoticeSent(ctx context.Context, id string) (bool, e
 func (s *Store) ClearReviewRunNotice(ctx context.Context, id string) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	n, err := s.qw.ClearReviewRunNotice(ctx, id)
+	n, err := s.qw.ClearReviewRunNotice(ctx, gen.ClearReviewRunNoticeParams{ID: id, SettledAt: sql.NullTime{Time: time.Now().UTC(), Valid: true}})
 	if err != nil {
 		return false, err
 	}
@@ -711,6 +745,7 @@ func reviewFromGetReviewBySessionRow(r gen.GetReviewBySessionRow) domain.Review 
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -733,6 +768,7 @@ func reviewFromGetReviewBySessionAndHarnessRow(r gen.GetReviewBySessionAndHarnes
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -755,6 +791,7 @@ func reviewFromListReviewsBySessionRow(r gen.ListReviewsBySessionRow) domain.Rev
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
@@ -777,11 +814,12 @@ func reviewFromReview(r gen.GetReviewByIDRow) domain.Review {
 		IsArchived:             r.IsArchived,
 		CreatedAt:              r.CreatedAt,
 		UpdatedAt:              r.UpdatedAt,
+		IdleStoppedAt:          nullTimeToTimePtr(r.IdleStoppedAt),
 	}
 }
 
 func reviewFromListRecoverableChatReviewsRow(r gen.ListRecoverableChatReviewsRow) domain.Review {
-	return domain.Review{ID: r.ID, SessionID: r.SessionID, ProjectID: r.ProjectID, Harness: r.Harness, PRURL: r.PRURL, ReviewerHandleID: r.ReviewerHandleID, AgentSessionID: r.AgentSessionID, ReviewerActivityState: domain.ActivityState(r.ReviewerActivityState), ReviewerLaunchID: r.ReviewerLaunchID, WorkspaceCheckoutRunID: r.WorkspaceCheckoutRunID, InterfaceMode: domain.ReviewerInterfaceMode(r.InterfaceMode), ProviderConversationID: r.ProviderConversationID, ControllerGeneration: r.ControllerGeneration, ControllerError: r.ControllerError, IsArchived: r.IsArchived, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt}
+	return domain.Review{ID: r.ID, SessionID: r.SessionID, ProjectID: r.ProjectID, Harness: r.Harness, PRURL: r.PRURL, ReviewerHandleID: r.ReviewerHandleID, AgentSessionID: r.AgentSessionID, ReviewerActivityState: domain.ActivityState(r.ReviewerActivityState), ReviewerLaunchID: r.ReviewerLaunchID, WorkspaceCheckoutRunID: r.WorkspaceCheckoutRunID, InterfaceMode: domain.ReviewerInterfaceMode(r.InterfaceMode), ProviderConversationID: r.ProviderConversationID, ControllerGeneration: r.ControllerGeneration, ControllerError: r.ControllerError, IsArchived: r.IsArchived, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt, IdleStoppedAt: nullTimeToTimePtr(r.IdleStoppedAt)}
 }
 
 func reviewRunFromRow(r gen.ReviewRun) domain.ReviewRun {
@@ -816,6 +854,8 @@ func reviewRunFromRow(r gen.ReviewRun) domain.ReviewRun {
 		DeliveredAt:             deliveredAt,
 		AutoInjectReview:        r.AutoInjectReview,
 		ReviewerModel:           r.ReviewerModel,
+		ReviewerEffort:          r.ReviewerEffort,
+		Instructions:            r.Instructions,
 		WorkerNotice:            reviewWorkerNotice(r.WorkerNotice, r.WorkerNoticeAttempts),
 		WorkerNoticeAttempts:    int(r.WorkerNoticeAttempts),
 		WorkerNoticeError:       r.WorkerNoticeError,

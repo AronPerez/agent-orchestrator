@@ -72,7 +72,7 @@ export function reviewIsRunning(openReviewStates: PRReviewState[]): boolean {
 }
 
 /** What the review is doing right now, read from the run state alone. */
-export type ReviewPhase = "starting" | "reviewing" | "waiting_input" | "stopping";
+export type ReviewPhase = "starting" | "waiting_reviewer" | "reviewing" | "waiting_input" | "stopping";
 
 export function reviewPhase(
 	openReviewStates: PRReviewState[],
@@ -83,7 +83,7 @@ export function reviewPhase(
 		.filter((reviewState) => reviewState.status === "running")
 		.map((reviewState) => reviewState.latestRun);
 	if (running.length === 0) return null;
-	const reviewing = running.filter((run) => run?.status === "running" || run === undefined);
+	const reviewing = running.filter((run) => (run?.status === "running" && !run.waitingForReviewer) || run === undefined);
 	if (reviewing.length > 0) {
 		// The daemon keeps a run alive while its reviewer waits for input, so say
 		// so instead of implying it is working. The activity state belongs to
@@ -94,6 +94,7 @@ export function reviewPhase(
 			reviewing.some((run) => run?.harness === reviewerActivityHarness);
 		return waiting ? "waiting_input" : "reviewing";
 	}
+	if (running.some((run) => run?.status === "running" && run.waitingForReviewer)) return "waiting_reviewer";
 	const statuses = running.map((run) => run?.status);
 	if (statuses.some((status) => status === "queued" || status === "launching")) return "starting";
 	return "stopping";
@@ -112,8 +113,10 @@ export function reviewPhaseRun(
 	const running = openReviewStates
 		.filter((reviewState) => reviewState.status === "running")
 		.flatMap((reviewState) => (reviewState.latestRun ? [reviewState.latestRun] : []));
-	if (phase === "waiting_input") return running.find((run) => run.status === "running" && run.harness === reviewerActivityHarness);
-	if (phase === "reviewing") return running.find((run) => run.status === "running");
+	if (phase === "waiting_reviewer") return running.find((run) => run.status === "running" && run.waitingForReviewer);
+	if (phase === "waiting_input" || phase === "reviewing") {
+		return running.find((run) => run.status === "running" && !run.waitingForReviewer && (phase === "reviewing" || run.harness === reviewerActivityHarness));
+	}
 	if (phase === "starting") return running.find((run) => run.status === "queued" || run.status === "launching");
 	return running[0];
 }
@@ -162,6 +165,7 @@ function mockReviewsResponse(session: WorkspaceSession): ReviewsResponse {
 						harness: "codex",
 						id: `demo-review-run-${pr.number}`,
 						prUrl: pr.url,
+						reviewerModel: "",
 						reviewId: `demo-review-${pr.number}`,
 						sessionId: session.id,
 						status: "completed" as const,
@@ -180,6 +184,7 @@ function mockReviewsResponse(session: WorkspaceSession): ReviewsResponse {
 			harness: "codex",
 			id: `demo-review-run-${pr.number}`,
 			prUrl: pr.url,
+			reviewerModel: "",
 			reviewId: `demo-review-${pr.number}`,
 			sessionId: session.id,
 			status: "completed" as const,
@@ -241,6 +246,7 @@ function mockReviewsResponse(session: WorkspaceSession): ReviewsResponse {
 			batchId: `demo-batch-${session.id}`,
 			githubReviewId: "",
 			prUrl: state.prUrl,
+			reviewerModel: "",
 			triggerSource: "manual" as const,
 			reviewId: `demo-review-${state.prNumber}`,
 			sessionId: session.id,

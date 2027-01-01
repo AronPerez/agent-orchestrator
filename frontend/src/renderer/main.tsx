@@ -14,6 +14,7 @@ import { playNotificationSound } from "./lib/notification-sound-player";
 import { createAppRouter } from "./router";
 import { TelemetryBoundary } from "./components/TelemetryBoundary";
 import { CloudOnboardingGate } from "./components/CloudOnboardingGate";
+import { useSettingsPolling } from "./hooks/useSettings";
 import { CloudNotificationRuntime } from "./components/CloudNotificationRuntime";
 import { CloudDefaultInterfaceSync } from "./components/CloudDefaultInterfaceSync";
 import { TelemetryIdentityRuntime } from "./components/TelemetryIdentityRuntime";
@@ -140,6 +141,12 @@ declare module "@tanstack/react-router" {
 	}
 }
 
+/** Outside the shell, so settings are read as soon as the daemon's address is known. */
+function SettingsPolling() {
+	useSettingsPolling();
+	return null;
+}
+
 async function renderApp(): Promise<void> {
 	const buildMatches = await verifyDesktopBuild((identity) => aoBridge.updates.verifyBuild(identity), __AO_DESKTOP_BUILD_ID__);
 	void useTelemetryPolicyStore.getState().load();
@@ -160,6 +167,7 @@ async function renderApp(): Promise<void> {
 			<TelemetryBoundary>
 				<QueryClientProvider client={queryClient}>
 					{buildMatches ? <>
+						<SettingsPolling />
 						<CloudNotificationRuntime />
 						<TelemetryIdentityRuntime />
 						<CloudDefaultInterfaceSync />

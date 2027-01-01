@@ -40,13 +40,13 @@ const drawn = (sessions: FleetReportingSession[]) => {
 };
 
 /** What the card of `id` says about its workers' reports, in a project whose other computer is "box". */
-const goTo = (sessions: FleetReportingSession[], id: string, there: FleetReportingSession[] = []) => {
+const goTo = (sessions: FleetReportingSession[], id: string, there: FleetReportingSession[] = [], showArchived = false) => {
 	const [project] = buildFleetTree([["mac", sessions], ["box", there]].map(([machine, items]) => ({
 		project: { id: "store", name: "Store" },
 		projectLinkId: "store",
 		machine: { id: machine as string, name: machine as string, reachable: true },
 		sessions: followFleetReports(items as FleetReportingSession[]),
-	})));
+	})), { showArchived });
 	const nodes = project!.machines.flatMap((machine) => flattenFleetSessions(machine.sessions, new Set()).map(({ node }) => node));
 	return fleetReportsGoTo(nodes.find((node) => node.session.id === id)!)?.sessionId;
 };
@@ -129,10 +129,19 @@ describe("followFleetReports", () => {
 		expect(lineOf(sessions, "here")).toEqual({ host: undefined, under: "current", reportsTo: "current" });
 	});
 
-	it("keeps an ID that points at nothing, or at the session itself, as an unavailable parent", () => {
-		const sessions = [current, worker("a", "gone"), worker("b", "current", { managerSessionId: "gone" }), worker("c", "c")];
-		expect(lineOf(sessions, "b")).toEqual({ under: "gone", reportsTo: undefined });
-		expect(drawn(sessions)).toEqual(["current", "a ?", "b ?", "c ?"]);
+	it("keeps a worker whose manager no longer exists where it is, and names the current orchestrator, which gets its reports", () => {
+		const sessions = [old, current, worker("a", "gone"), worker("b", "current", { managerSessionId: "gone" })];
+		for (const id of ["a", "b"]) {
+			expect(lineOf(sessions, id)).toEqual({ under: "gone", reportsTo: "current" });
+			expect(lineOf(sessions.filter((session) => session !== current), id)).toEqual({ under: "gone", reportsTo: null });
+		}
+		expect(drawn(sessions)).toEqual(["current", "a ?", "b ?"]);
+	});
+
+	it("keeps a session that is its own parent as one with an unavailable parent", () => {
+		const sessions = [current, worker("c", "c")];
+		expect(lineOf(sessions, "c")).toEqual({ under: "c", reportsTo: undefined });
+		expect(drawn(sessions)).toEqual(["current", "c ?"]);
 	});
 
 	it("leaves a session that nobody started and nobody manages where it is", () => {
@@ -161,6 +170,91 @@ describe("followFleetReports", () => {
 	});
 });
 
+describe("followFleetReports with what the service says", () => {
+	const exited = { activity: "exited" };
+	const to = (sessionId?: string) => ({ reportsTo: { sessionId } });
+	/**
+	 * The situations of the service's own test, each with a manager "lead" that started "task". `said` is
+	 * who the service names there, null for nobody, and `older` what a service without the field leaves us to say.
+	 */
+	const situations: [string, { lead?: Partial<FleetReportingSession>; task?: Partial<FleetReportingSession>; others?: FleetReportingSession[]; said: string | null; older?: string | null }][] = [
+		["a manager in a chat", { said: "lead" }],
+		["a manager in another project", { others: [current], said: "lead", older: "current" }],
+		["a terminal that cannot confirm", { said: "current", older: "lead" }],
+		["a terminal that is starting", { said: "current", older: "lead" }],
+		["a manager that has exited", { lead: exited, said: "current" }],
+		["a closed manager", { lead: closed, said: "current" }],
+		["a manager that no longer exists", { others: [current], said: "current" }],
+		["an older orchestrator", { lead: { kind: "orchestrator", createdAt: MONDAY }, said: "current" }],
+		["started from another computer", { task: { parentHostId: "box" }, said: "current" }],
+		["a closed manager and no orchestrator", { lead: closed, others: [old, worker("lead", undefined, closed)], said: null }],
+		["a subagent", { said: "lead" }],
+		["a subagent of a session that no longer exists", { others: [current], said: "current" }],
+		["a subagent of a closed session", { lead: closed, said: null, older: "current" }],
+		["a subagent of a session that exited", { lead: exited, said: null, older: "current" }],
+		["a subagent of a terminal that cannot confirm", { said: null, older: "lead" }],
+	];
+
+	it.each(situations)("names who the service names, and keeps its own rule for an older one: %s", (_what, { lead, task, others, said, older = said }) => {
+		const above = others ?? [current, worker("lead", undefined, lead)];
+		const without = [...above, worker("task", "lead", task)];
+		const withField = [...above, worker("task", "lead", { ...task, ...to(said ?? undefined) })];
+		expect(lineOf(without, "task").reportsTo).toBe(older);
+		expect(lineOf(withField, "task").reportsTo).toBe(said);
+		// The field never moves a card.
+		expect({ ...lineOf(withField, "task"), reportsTo: older }).toEqual(lineOf(without, "task"));
+		expect(drawn(withField)).toEqual(drawn(without));
+	});
+
+	it("shows nobody for a worker that nobody started and nobody manages, though the service names the orchestrator", () => {
+		const alone = worker("alone", undefined, to("current"));
+		expect(followFleetReports([current, alone])[1]).toBe(alone);
+		expect(fleetReportReceivers([current, alone]).size).toBe(0);
+	});
+
+	it("says that an orchestrator reports to nobody, also when it carries the field", () => {
+		expect(lineOf([current, { ...orchestrator("first", MONDAY), ...to("current") }], "first").reportsTo).toBeNull();
+	});
+
+	it("moves the workers of a closed orchestrator to the current one, whoever gets their reports", () => {
+		expect(lineOf([old, current, worker("task", "old", to())], "task")).toEqual({ under: "current", reportsTo: null });
+	});
+
+	it("does not go by the field of a closed session, whose copy can be older than the list", () => {
+		const sessions = [old, current, worker("lead", "old", closed), worker("inner", "lead", { ...closed, ...to("old") }), worker("task", "inner")];
+		expect(lineOf(sessions, "inner").reportsTo).toBe("current");
+		expect(goTo(sessions, "lead")).toBe("current");
+	});
+
+	it("names a receiver that is not in the list", () => {
+		expect(lineOf([worker("lead"), worker("task", "lead", to("unlisted"))], "task")).toEqual({ under: "lead", reportsTo: "unlisted" });
+	});
+
+	it("says on the card of a running manager that cannot take a message where its workers' reports go", () => {
+		const team = (...receivers: (string | undefined)[]) => [current, worker("lead", "current"), ...receivers.map((id, index) => worker(`task ${index}`, "lead", to(id)))];
+		expect(goTo(team("current", "current"), "lead")).toBe("current");
+		expect(goTo(team("lead", "lead"), "lead")).toBeUndefined();
+		expect(goTo(team(undefined, undefined), "lead")).toBeUndefined();
+		// Different ones: nobody is named.
+		expect(goTo(team("current", "lead"), "lead")).toBeUndefined();
+		expect(goTo(team("current", undefined), "lead")).toBeUndefined();
+	});
+
+	it("goes by each computer's own service when only one of them says it", () => {
+		const team = (extra?: Partial<FleetReportingSession>) => [current, worker("lead", "current"), worker("task", "lead", extra)];
+		expect(goTo(team(to("current")), "lead", [orchestrator("there", MONDAY), worker("boss", "there"), worker("other", "boss")])).toBe("current");
+		expect(goTo([current, worker("boss", "current"), worker("other", "boss")], "lead", team(to("current")))).toBe("current");
+		expect(goTo(team(), "lead", [orchestrator("there", MONDAY), worker("boss", "there"), worker("other", "boss", to("there"))])).toBeUndefined();
+	});
+
+	it("lists the receivers the service names", () => {
+		expect(Object.fromEntries(fleetReportReceivers([
+			current, worker("lead", "current", to("current")), worker("a", "lead", to("current")), worker("b", "lead", to()), worker("c", "lead"),
+			worker("alone", undefined, to("current")),
+		]))).toEqual({ lead: "current", a: "current", b: null, c: "lead" });
+	});
+});
+
 describe("fleetReportsGoTo", () => {
 	const manager = (extra: Partial<FleetReportingSession> = {}) => [current, worker("lead", "current", extra), worker("a", "lead"), worker("b", "lead")];
 
@@ -168,6 +262,13 @@ describe("fleetReportsGoTo", () => {
 		expect(goTo(manager(closed), "lead")).toBe("current");
 		expect(goTo(manager({ activity: "exited" }), "lead")).toBe("current");
 		expect(goTo([orchestrator("first", MONDAY), current, worker("a", "first")], "first")).toBe("current");
+	});
+
+	it("uses the open workers' receiver unless all workers are archived", () => {
+		const archived = worker("b", "lead", closed);
+		const live = worker("a", "lead", { reportsTo: { sessionId: current.id } });
+		expect(goTo([current, worker("lead", "current"), live, archived], "lead", [], true)).toBe("current");
+		expect(goTo([current, worker("lead", "current", closed), archived], "lead", [], true)).toBe("current");
 	});
 
 	it("says nothing for a card that gets them itself, or has no workers", () => {
@@ -221,6 +322,19 @@ describe("fleetManagerChoices", () => {
 
 	it("does not offer an orchestrator that the session started, as the service would refuse it", () => {
 		expect(choicesFor("Lead", [worker("Lead"), orchestrator("current", TUESDAY, { parentSessionId: "Lead" }), worker("Task", "current")]).ids).toEqual([]);
+	});
+
+	it("offers the current orchestrator only, and an older open one just to the workers it still has", () => {
+		const older = orchestrator("older", MONDAY);
+		const sessions = [older, current, worker("Kept", "older"), worker("Given", "current", { managerSessionId: "older" }), worker("Task", "current"), worker("Closed's", "old"), old];
+		expect(choicesFor("Task", sessions).ids).toEqual(["current", "Kept", "Given", "Closed's"]);
+		expect(choicesFor("Closed's", sessions).ids).toEqual(["current", "Kept", "Given", "Task"]);
+		expect(choicesFor("Kept", sessions)).toMatchObject({ managerId: "older", ids: ["older", "current", "Given", "Task", "Closed's"] });
+		expect(choicesFor("Given", sessions)).toMatchObject({ managerId: "older", ids: ["older", "current", "Kept", "Task", "Closed's"] });
+	});
+
+	it("still offers an orchestrator that has exited while no other one runs", () => {
+		expect(choicesFor("Task", [{ ...current, activity: "exited" }, worker("Release", "current"), worker("Task", "Release")]).ids).toEqual(["current", "Release"]);
 	});
 
 	it("names the manager it has now: the chosen one, also when that has exited, or the orchestrator that replaced a closed one", () => {

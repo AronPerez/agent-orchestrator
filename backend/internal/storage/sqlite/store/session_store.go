@@ -11,6 +11,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/gen"
+	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite/timestamps"
 )
 
 // ---- sessions ----
@@ -21,7 +22,7 @@ import (
 func (s *Store) CreateSession(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	created, _, err := s.createSessionLocked(ctx, s.qw, rec)
+	created, _, err := s.createFiledSessionLocked(ctx, rec)
 	return created, err
 }
 
@@ -33,7 +34,25 @@ func (s *Store) CreateClientRequestSession(ctx context.Context, rec domain.Sessi
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.createSessionLocked(ctx, s.qw, rec)
+	return s.createFiledSessionLocked(ctx, rec)
+}
+
+// createFiledSessionLocked inserts the session and files it in rec.FileIn in one transaction.
+func (s *Store) createFiledSessionLocked(ctx context.Context, rec domain.SessionRecord) (domain.SessionRecord, bool, error) {
+	if rec.FileIn == nil {
+		return s.createSessionLocked(ctx, s.qw, rec)
+	}
+	var created domain.SessionRecord
+	var fresh bool
+	err := s.inTx(ctx, "create filed session", func(q *gen.Queries) error {
+		var err error
+		created, fresh, err = s.createSessionLocked(ctx, q, rec)
+		if err != nil || !fresh {
+			return err
+		}
+		return fileNewSession(ctx, q, created.ID, *rec.FileIn)
+	})
+	return created, fresh, err
 }
 
 // GetSessionByClientRequestID finds the session created for a retryable request.
@@ -172,9 +191,14 @@ func (s *Store) createSessionLocked(ctx context.Context, q *gen.Queries, rec dom
 		if !exists {
 			_, claimErr := q.GetTrackerIntakeClaimBySession(ctx, string(rec.ID))
 			if errors.Is(claimErr, sql.ErrNoRows) {
-				break
-			}
-			if claimErr != nil {
+				occupied, err := s.attachments.HasCanonical(rec.ID)
+				if err != nil {
+					return domain.SessionRecord{}, false, err
+				}
+				if !occupied {
+					break
+				}
+			} else if claimErr != nil {
 				return domain.SessionRecord{}, false, errors.Errorf("check tracker intake session id %s: %w", rec.ID, claimErr)
 			}
 		}
@@ -364,7 +388,7 @@ func (s *Store) PromoteTaskPreparation(ctx context.Context, id domain.SessionID,
 		return false, err
 	}
 	activity := normalActivity(rec.Activity, rec.UpdatedAt)
-	rows, err := s.qw.PromoteTaskPreparation(ctx, gen.PromoteTaskPreparationParams{
+	params := gen.PromoteTaskPreparationParams{
 		ManagerSessionID: string(rec.ManagerSessionID),
 
 		ParentHostID:        rec.ParentHostID,
@@ -400,9 +424,18 @@ func (s *Store) PromoteTaskPreparation(ctx context.Context, id domain.SessionID,
 		StartedByUser:       boolInt(rec.StartedByUser),
 		ID:                  id,
 		DisplayNameExplicit: rec.DisplayNameExplicit,
+	}
+	var rows int64
+	err := s.inTx(ctx, fmt.Sprintf("promote task preparation %s", id), func(q *gen.Queries) error {
+		var err error
+		rows, err = q.PromoteTaskPreparation(ctx, params)
+		if err != nil || rows == 0 || rec.FileIn == nil {
+			return err
+		}
+		return fileNewSession(ctx, q, id, *rec.FileIn)
 	})
 	if err != nil {
-		return false, errors.Errorf("promote task preparation %s: %w", id, err)
+		return false, err
 	}
 	return rows > 0, nil
 }
@@ -426,18 +459,38 @@ WHERE session_id = ?
   AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND is_task_preparation = 1)`, id, id); err != nil {
 		return false, errors.Errorf("delete task preparation %s change log: %w", id, err)
 	}
+	leases, err := tx.QueryContext(ctx, `SELECT name FROM chat_attachment_leases WHERE session_id = ? AND released_at_ms IS NOT NULL AND accepting = 0 AND reclaimed_at_ms IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = leases.Close() }()
+	owned := make(map[string]bool)
+	for leases.Next() {
+		var name string
+		if err := leases.Scan(&name); err != nil {
+			return false, err
+		}
+		owned[name] = true
+	}
+	if err := leases.Err(); err != nil {
+		return false, err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ? AND is_task_preparation = 1`, id)
 	if err != nil {
 		return false, errors.Errorf("delete task preparation %s: %w", id, err)
 	}
 	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Errorf("delete task preparation %s rows affected: %w", id, err)
+	if err != nil || rows == 0 {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, errors.Errorf("commit delete task preparation %s: %w", id, err)
 	}
-	return rows > 0, nil
+	// Keep writeMu through removal. Allocation also skips leftovers after a crash.
+	if err := s.attachments.RemovePreparation(ctx, id, owned); err != nil {
+		return true, errors.Errorf("remove task preparation %s attachments: %w", id, err)
+	}
+	return true, nil
 }
 
 // ClearTaskPreparationChat removes the conversation and provider identity an
@@ -941,7 +994,8 @@ func (s *Store) SetSessionMoveConversationPlaced(ctx context.Context, id domain.
 }
 
 // SetSessionMoveStarted records, or with an empty moveID clears, a move to AO
-// Cloud in progress. It returns ok=false when the session id does not exist.
+// Cloud in progress. It returns ok=false when the session id does not exist,
+// or the move was cancelled.
 func (s *Store) SetSessionMoveStarted(ctx context.Context, id domain.SessionID, moveID string, updatedAt time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -1441,6 +1495,23 @@ func (s *Store) ListSessions(ctx context.Context, project domain.ProjectID) ([]d
 	return mapListSessionsByProjectRows(rows), nil
 }
 
+// ListHarnessSessionUsage includes terminated sessions, as long as they are retained.
+func (s *Store) ListHarnessSessionUsage(ctx context.Context, harnesses []domain.AgentHarness) (map[domain.AgentHarness]domain.HarnessSessionUsage, error) {
+	rows, err := s.qr.ListHarnessSessionUsage(ctx, harnesses)
+	if err != nil {
+		return nil, errors.Errorf("list harness session usage: %w", err)
+	}
+	out := make(map[domain.AgentHarness]domain.HarnessSessionUsage, len(rows))
+	for _, row := range rows {
+		at, ok := timestamps.ParseLegacy(row.LastUsedAt)
+		if !ok {
+			return nil, errors.Errorf("invalid session creation time for %s", row.Harness)
+		}
+		out[row.Harness] = domain.HarnessSessionUsage{Count: int(row.SessionCount), LastUsedAt: at}
+	}
+	return out, nil
+}
+
 // ListAllSessions returns every session across all projects.
 func (s *Store) ListAllSessions(ctx context.Context) ([]domain.SessionRecord, error) {
 	rows, err := s.qr.ListAllSessions(ctx)
@@ -1511,7 +1582,7 @@ func (s *Store) ListChatHibernationCandidates(ctx context.Context) ([]domain.Ses
 	return ids, nil
 }
 
-// ListLiveSubagents returns every unarchived subagent.
+// ListLiveSubagents returns every unarchived subagent, without the chats a user opened in a tab.
 func (s *Store) ListLiveSubagents(ctx context.Context) ([]domain.LiveSubagent, error) {
 	rows, err := s.qr.ListLiveSubagents(ctx)
 	if err != nil {

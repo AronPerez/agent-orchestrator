@@ -1,5 +1,6 @@
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, getSessions, type DashboardSession } from "./api";
 import type { ServerConfig } from "./config";
 import type { SavedBoard } from "./boardSnapshot";
 import type { Host } from "./hosts";
@@ -123,6 +124,79 @@ describe("other host ownership handoff", () => {
 		} finally {
 			act(() => renderer.unmount());
 		}
+	});
+
+	// The read under way asked the machine before the action, so its answer still
+	// shows the state the action changed.
+	describe("a read asked for after an action", () => {
+		type Answer = Awaited<ReturnType<typeof getSessions>>;
+		const board = (id: string): Answer => ({ projects: [], sessions: [{ id } as DashboardSession], orchestrators: [], orchestratorId: null, stats: {} });
+		const readsOfB = () => vi.mocked(getSessions).mock.calls.filter(([config]) => config.hostId === "b").length;
+		/** Machine B's reads stay open until the test answers them, oldest first. */
+		function holdReadsOfB() {
+			const held: { answer(board: Answer): void; fail(error: Error): void }[] = [];
+			vi.mocked(getSessions).mockImplementation((config) => config.hostId === "b"
+				? new Promise((answer, fail) => { held.push({ answer, fail }); })
+				: Promise.resolve(board("other")));
+			return held;
+		}
+
+		it("waits for the read under way, then shows what the machine says now", async () => {
+			const held = holdReadsOfB();
+			const renderer = await renderHarness();
+			try {
+				let settled = false;
+				await act(async () => { void current.refreshHost("b").then(() => { settled = true; }); });
+				expect(readsOfB()).toBe(1);
+				await act(async () => { held[0].answer(board("before")); });
+				expect(readsOfB()).toBe(2);
+				expect(settled).toBe(false);
+				await act(async () => { held[1].answer(board("after")); });
+				expect(settled).toBe(true);
+				expect(current.snapshots.b.sessions.map((session) => session.id)).toEqual(["after"]);
+			} finally { act(() => renderer.unmount()); }
+		});
+
+		it("is one read for everything that asked while the earlier one ran", async () => {
+			const held = holdReadsOfB();
+			const renderer = await renderHarness();
+			try {
+				let settled = 0;
+				await act(async () => { for (let asked = 0; asked < 3; asked++) void current.refreshHost("b").then(() => { settled++; }); });
+				await act(async () => { held[0].answer(board("before")); });
+				await act(async () => { held[1].answer(board("after")); });
+				expect(settled).toBe(3);
+				expect(readsOfB()).toBe(2);
+			} finally { act(() => renderer.unmount()); }
+		});
+
+		it("does not try again at once when the earlier read lost the machine", async () => {
+			const { connectToHost } = await import("./connectRuntime");
+			const held = holdReadsOfB();
+			const renderer = await renderHarness();
+			try {
+				let settled = false;
+				await act(async () => { void current.refreshHost("b").then(() => { settled = true; }); });
+				await act(async () => { held[0].fail(new ApiError(401, "refused")); });
+				expect(settled).toBe(true);
+				expect(readsOfB()).toBe(1);
+				expect(callsFor(vi.mocked(connectToHost), "b")).toBe(1);
+			} finally { act(() => renderer.unmount()); }
+		});
+	});
+
+	it("reads a machine once per poll interval when nothing asks for more", async () => {
+		vi.useFakeTimers();
+		const renderer = await renderHarness();
+		try {
+			const readsOfB = () => vi.mocked(getSessions).mock.calls.filter(([config]) => config.hostId === "b").length;
+			await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+			expect(readsOfB()).toBe(1);
+			await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+			expect(readsOfB()).toBe(2);
+			await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+			expect(readsOfB()).toBe(3);
+		} finally { act(() => renderer.unmount()); }
 	});
 
 	it("keeps verified runners when only a name, appearance, or recency changes", async () => {

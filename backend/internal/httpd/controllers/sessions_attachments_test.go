@@ -1,8 +1,12 @@
 package controllers
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 )
 
 func b64(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
@@ -61,6 +65,20 @@ func TestDecodeSpawnAttachments(t *testing.T) {
 		}
 		if out[1].Ext != ".txt" || string(out[1].Data) != "textbytes" {
 			t.Errorf("attachment 1 = %q %q", out[1].Ext, out[1].Data)
+		}
+	})
+
+	// Not every machine's MIME table knows Markdown, and New task expects .md.
+	t.Run("names Markdown files .md", func(t *testing.T) {
+		out, err := decodeSpawnAttachments([]AttachmentInput{
+			{MimeType: "text/markdown", Data: b64([]byte("# Sizes"))},
+			{MimeType: "text/x-markdown", Data: b64([]byte("# Sizes"))},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %+v", err)
+		}
+		if len(out) != 2 || out[0].Ext != ".md" || out[1].Ext != ".md" {
+			t.Fatalf("Markdown extensions = %+v, want .md for both", out)
 		}
 	})
 
@@ -201,5 +219,13 @@ func TestDecodeSpawnAttachmentsTrimsWhitespace(t *testing.T) {
 	}
 	if len(out) != 1 || string(out[0].Data) != "hi" {
 		t.Fatalf("whitespace not trimmed: %+v", out)
+	}
+}
+
+func TestAgentFileExpiredReservationStopsActiveReader(t *testing.T) {
+	body := strings.NewReader("still sending")
+	stream := idleDeadlineReader{body: body, idle: uploadIdleTimeout, until: time.Now().Add(-time.Second)}
+	if _, err := stream.Read(make([]byte, 1)); !errors.Is(err, context.DeadlineExceeded) || int64(body.Len()) != body.Size() {
+		t.Fatalf("expired upload: %v, %d unread", err, body.Len())
 	}
 }

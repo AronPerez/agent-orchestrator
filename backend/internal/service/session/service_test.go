@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -81,6 +82,7 @@ type fakeStore struct {
 	prs                 map[domain.SessionID][]domain.PullRequest
 	reportedPRURLs      map[domain.SessionID][]string
 	repositoryRenames   []domain.RepositoryRename
+	cancelledMoves      map[string]bool
 	projects            map[string]domain.ProjectRecord
 	worktrees           map[domain.SessionID][]domain.SessionWorktreeRecord
 	workspaceRepos      map[string][]domain.WorkspaceRepoRecord
@@ -105,6 +107,8 @@ type fakeStore struct {
 	activities          []domain.ConversationActivity
 	runningTurns        map[string][]string
 	turnsByProviderID   map[string]domain.ConversationTurn
+	takenAlongBy        map[string]string
+	turnStates          map[string]domain.TurnState
 
 	// getCleanupFactsCalls counts single-session reads; listCleanupFactsCalls
 	// counts batched ones, and cleanupFactsRequested records the ids they asked for.
@@ -175,6 +179,10 @@ func (f *fakeStore) ListVisibleRunningTurnProviderIDs(_ context.Context, convers
 
 func (f *fakeStore) LastTurnStartedBy(context.Context, string, time.Time) (string, error) {
 	return "turn-before", nil
+}
+
+func (f *fakeStore) TurnByID(_ context.Context, turnID string) (domain.ConversationTurn, error) {
+	return domain.ConversationTurn{ID: turnID, State: f.turnStates[turnID], DeliveredWithTurnID: f.takenAlongBy[turnID]}, nil
 }
 
 func (f *fakeStore) TurnByProviderID(_ context.Context, _ string, providerTurnID string) (domain.ConversationTurn, error) {
@@ -341,6 +349,126 @@ func TestInterruptedChatSessionShowsInterruptedOnTheBoard(t *testing.T) {
 	sess, err := svc.Get(context.Background(), "mer-1")
 	if err != nil || sess.DisplayStatus != "Interrupted" {
 		t.Fatalf("get displayStatus = %q, %v; want Interrupted", sess.DisplayStatus, err)
+	}
+}
+
+type awaitingUserStore struct {
+	*fakeStore
+	rows      []domain.LiveSubagent
+	awaiting  map[domain.SessionID]bool
+	decisions map[domain.SessionID]bool
+	err       error // of the decisions
+}
+
+func (f awaitingUserStore) ListSessionsAwaitingUser(context.Context, []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return f.awaiting, nil
+}
+
+func (f awaitingUserStore) ListSessionsAwaitingDecision(context.Context, []domain.SessionID) (map[domain.SessionID]bool, error) {
+	return f.decisions, f.err
+}
+
+func (f awaitingUserStore) ListLiveSubagents(context.Context) ([]domain.LiveSubagent, error) {
+	return f.rows, nil
+}
+
+type stoppedChildCommander struct{ *fakeCommander }
+
+func (stoppedChildCommander) ChatControllerStopped(id domain.SessionID) bool { return id == "child" }
+
+func TestStoppedChatQuestionDoesNotAskThroughItsParent(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["parent"] = domain.SessionRecord{ID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityIdle}}
+	st.sessions["child"] = domain.SessionRecord{ID: "child", Kind: domain.KindSubagent, ParentSessionID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityWaitingInput}}
+	rows := []domain.LiveSubagent{
+		{ID: "child", ParentSessionID: "parent", Activity: domain.ActivityWaitingInput},
+		{ID: "other", ParentSessionID: "parent", Activity: domain.ActivityIdle},
+	}
+	asks := map[domain.SessionID]bool{"child": true}
+	svc := NewWithDeps(Deps{
+		Store:   awaitingUserStore{fakeStore: st, awaiting: asks, rows: rows},
+		Manager: stoppedChildCommander{&fakeCommander{}},
+	})
+	check := func(id domain.SessionID, want domain.SessionStatus) {
+		t.Helper()
+		got, err := svc.Get(t.Context(), id)
+		if err != nil || got.Status != want {
+			t.Fatalf("%s = %s, %v, want %s", id, got.Status, err, want)
+		}
+	}
+	check("child", domain.StatusIdle)
+	check("parent", domain.StatusIdle)
+	rows[1].Activity = domain.ActivityActive
+	check("parent", domain.StatusWorking)
+	asks["other"] = true
+	check("parent", domain.StatusNeedsInput)
+	delete(asks, "child")
+	check("child", domain.StatusNeedsInput)
+}
+
+// The ledger takes the answer to a decision card, so a sleeping or stopped agent
+// changes nothing. A failed lookup keeps the mark too.
+func TestStoppedChatDecisionStillAsksThroughItsParent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		decisions map[domain.SessionID]bool
+		err       error
+		want      domain.SessionStatus
+	}{
+		"decision card": {decisions: map[domain.SessionID]bool{"child": true}, want: domain.StatusNeedsInput},
+		"unknown":       {err: errors.New("disk"), want: domain.StatusNeedsInput},
+		"other request": {want: domain.StatusIdle},
+	} {
+		for _, recorded := range []domain.ActivityState{domain.ActivityIdle, domain.ActivityWaitingInput} {
+			t.Run(name+", "+string(recorded), func(t *testing.T) {
+				st := newFakeStore()
+				st.sessions["parent"] = domain.SessionRecord{ID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: domain.ActivityIdle}}
+				st.sessions["child"] = domain.SessionRecord{ID: "child", Kind: domain.KindSubagent, ParentSessionID: "parent", Mode: domain.SessionModeChat, Activity: domain.Activity{State: recorded}}
+				svc := NewWithDeps(Deps{
+					Store: awaitingUserStore{
+						fakeStore: st, awaiting: map[domain.SessionID]bool{"child": true}, decisions: tc.decisions, err: tc.err,
+						rows: []domain.LiveSubagent{{ID: "child", ParentSessionID: "parent", Activity: recorded}},
+					},
+					Manager: stoppedChildCommander{&fakeCommander{}},
+				})
+				for _, id := range []domain.SessionID{"child", "parent"} {
+					if got, err := svc.Get(t.Context(), id); err != nil || got.Status != tc.want {
+						t.Errorf("%s = %s, %v, want %s", id, got.Status, err, tc.want)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestAnOpenQuestionReadsAsNeedsInputWhileTheAgentWorks(t *testing.T) {
+	st := newFakeStore()
+	want := map[domain.SessionID]domain.SessionStatus{}
+	for id, tc := range map[domain.SessionID]struct {
+		mode  domain.SessionMode
+		state domain.ActivityState
+		want  domain.SessionStatus
+	}{
+		"mer-1": {domain.SessionModeChat, domain.ActivityActive, domain.StatusNeedsInput},
+		"mer-2": {domain.SessionModeChat, domain.ActivityIdle, domain.StatusNeedsInput},
+		"mer-3": {domain.SessionModeChat, domain.ActivityExited, domain.StatusExited},
+		"mer-4": {domain.SessionModeTUI, domain.ActivityActive, domain.StatusWorking},
+	} {
+		st.sessions[id] = domain.SessionRecord{ID: id, ProjectID: "mer", Mode: tc.mode, Activity: domain.Activity{State: tc.state}}
+		want[id] = tc.want
+	}
+	svc := &Service{store: awaitingUserStore{fakeStore: st, awaiting: map[domain.SessionID]bool{"mer-1": true, "mer-2": true, "mer-3": true, "mer-4": true}}}
+	list, err := svc.List(context.Background(), ListFilter{ProjectID: "mer"})
+	if err != nil || len(list) != len(want) {
+		t.Fatalf("list = %d sessions, %v", len(list), err)
+	}
+	for _, sess := range list {
+		if sess.Status != want[sess.ID] {
+			t.Errorf("list %s = %s, want %s", sess.ID, sess.Status, want[sess.ID])
+		}
+	}
+	sess, err := svc.Get(context.Background(), "mer-1")
+	if err != nil || sess.Status != domain.StatusNeedsInput || sess.DisplayStatus != "Needs input" {
+		t.Fatalf("get = %s/%s, %v, want needs input", sess.Status, sess.DisplayStatus, err)
 	}
 }
 
@@ -606,6 +734,10 @@ func (f *fakeStore) ListSessionArtifactsForSessions(_ context.Context, ids []dom
 		}
 	}
 	return out, nil
+}
+
+func (f *fakeStore) MarkSessionArtifactSaved(context.Context, domain.SessionID, domain.SessionArtifactRegistration, time.Time) error {
+	return nil
 }
 
 func (f *fakeStore) RemoveSessionArtifact(_ context.Context, id domain.SessionID, path string) error {
@@ -3204,6 +3336,8 @@ func (f *fakeCommander) Cleanup(_ context.Context, project domain.ProjectID) (se
 		Skipped: []sessionmanager.CleanupSkip{{SessionID: "mer-2", Reason: "workspace has uncommitted changes"}},
 	}, nil
 }
+func (f *fakeCommander) StopUnrecordedAgent(context.Context, domain.SessionID) error { return nil }
+
 func (f *fakeCommander) RollbackSpawn(context.Context, domain.SessionID) (bool, bool, error) {
 	return false, false, nil
 }
@@ -6900,12 +7034,36 @@ func TestSessionReadsExposeOnlyCurrentTerminatedCleanupFacts(t *testing.T) {
 
 type fakeArtifactDeleter struct {
 	deleted []domain.SessionID
+	files   []map[string]domain.CountedArtifact
 	err     error
 }
 
 func (f *fakeArtifactDeleter) DeleteSession(_ context.Context, id domain.SessionID) error {
 	f.deleted = append(f.deleted, id)
 	return f.err
+}
+
+func (f *fakeArtifactDeleter) DeleteFiles(_ context.Context, _ domain.SessionRecord, ids map[string]domain.CountedArtifact) ([]string, error) {
+	f.files = append(f.files, ids)
+	return nil, f.err
+}
+
+func TestDeleteArtifactsWithFilesDeletesOnlyThoseFiles(t *testing.T) {
+	st := newFakeStore()
+	st.sessions["mer-1"] = domain.SessionRecord{ID: "mer-1", ProjectID: "mer", Kind: domain.KindWorker, IsTerminated: true}
+	deleter := &fakeArtifactDeleter{}
+	svc := NewWithDeps(Deps{Store: st, DataDir: t.TempDir(), ArtifactDeleter: deleter})
+	ids := map[string]domain.CountedArtifact{"report.html": {ID: "art-1", DeleteToken: "one"}, "Brand.icon/icon.json": {ID: "art-2", DeleteToken: "two"}}
+
+	if _, err := svc.DeleteArtifacts(context.Background(), "mer-1", ids); err != nil {
+		t.Fatal(err)
+	}
+	if len(deleter.deleted) != 0 {
+		t.Fatalf("whole directory deleted for %v, want only the given files", deleter.deleted)
+	}
+	if len(deleter.files) != 1 || !maps.Equal(deleter.files[0], ids) {
+		t.Fatalf("files deleted = %v, want [%v]", deleter.files, ids)
+	}
 }
 
 func TestDeleteArtifactsDeletesThroughTheDeleterAndReconciles(t *testing.T) {
@@ -6918,7 +7076,7 @@ func TestDeleteArtifactsDeletesThroughTheDeleterAndReconciles(t *testing.T) {
 	reconciler := &fakeOutputTypeReconciler{}
 	svc := NewWithDeps(Deps{Store: st, DataDir: t.TempDir(), OutputTypeReconciler: reconciler, ArtifactDeleter: deleter})
 
-	if err := svc.DeleteArtifacts(context.Background(), "mer-1"); err != nil {
+	if _, err := svc.DeleteArtifacts(context.Background(), "mer-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(deleter.deleted) != 1 || deleter.deleted[0] != "mer-1" {
@@ -6936,7 +7094,7 @@ func TestDeleteArtifactsReconcilesAndReportsAFailedDelete(t *testing.T) {
 	reconciler := &fakeOutputTypeReconciler{}
 	svc := NewWithDeps(Deps{Store: st, DataDir: t.TempDir(), OutputTypeReconciler: reconciler, ArtifactDeleter: deleter})
 
-	if err := svc.DeleteArtifacts(context.Background(), "mer-1"); err == nil {
+	if _, err := svc.DeleteArtifacts(context.Background(), "mer-1", nil); err == nil {
 		t.Fatal("DeleteArtifacts succeeded, want the deleter's error")
 	}
 	if len(reconciler.reconciled) != 1 {
@@ -6950,7 +7108,7 @@ func TestDeleteArtifactsRefusesLiveSession(t *testing.T) {
 	deleter := &fakeArtifactDeleter{}
 	svc := NewWithDeps(Deps{Store: st, DataDir: t.TempDir(), ArtifactDeleter: deleter})
 
-	err := svc.DeleteArtifacts(context.Background(), "mer-1")
+	_, err := svc.DeleteArtifacts(context.Background(), "mer-1", nil)
 	var apiErr *apierr.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != "SESSION_NOT_TERMINATED" {
 		t.Fatalf("err = %v, want SESSION_NOT_TERMINATED", err)
@@ -6969,7 +7127,7 @@ func TestDeleteArtifactsRefusesAnArtifactDirOutsideTheDataDir(t *testing.T) {
 	deleter := &fakeArtifactDeleter{}
 	svc := NewWithDeps(Deps{Store: st, DataDir: t.TempDir(), ArtifactDeleter: deleter})
 
-	if err := svc.DeleteArtifacts(context.Background(), "mer-1"); err == nil {
+	if _, err := svc.DeleteArtifacts(context.Background(), "mer-1", nil); err == nil {
 		t.Fatal("DeleteArtifacts succeeded, want a refusal")
 	}
 	if len(deleter.deleted) != 0 {
@@ -6987,7 +7145,7 @@ func TestDeleteArtifactsAcceptsTheCanonicalArtifactDir(t *testing.T) {
 	deleter := &fakeArtifactDeleter{}
 	svc := NewWithDeps(Deps{Store: st, DataDir: dataDir, ArtifactDeleter: deleter})
 
-	if err := svc.DeleteArtifacts(context.Background(), "mer-1"); err != nil {
+	if _, err := svc.DeleteArtifacts(context.Background(), "mer-1", nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(deleter.deleted) != 1 {
@@ -7458,5 +7616,20 @@ func TestWatchOrchestratorStartReportsAStartSinceTheWatch(t *testing.T) {
 	}
 	if svc.WatchOrchestratorStart("mer")() {
 		t.Fatal("reported a start that ended before the watch")
+	}
+}
+
+type uncertainFileSender struct{ *fakeCommander }
+
+func (uncertainFileSender) SendWithDeliveryState(context.Context, domain.SessionID, string, *ports.SpawnAttachment, ports.MessageDeliveryOptions) (ports.MessageDeliveryState, error) {
+	return "", sessionmanager.ErrDeliveryUnconfirmed
+}
+
+func TestFileSendUnconfirmedPreservesHandle(t *testing.T) {
+	svc := &Service{manager: uncertainFileSender{&fakeCommander{}}}
+	_, err := svc.SendWithDeliveryState(t.Context(), "mer-1", "check", nil, ports.MessageDeliveryOptions{ClientMessageID: "orbit"})
+	var api *apierr.Error
+	if !errors.As(err, &api) || api.Code != "SESSION_DELIVERY_UNCONFIRMED" || !strings.Contains(api.Message, "orbit") || strings.Contains(api.Message, "was written") {
+		t.Fatalf("delivery failure: %v", err)
 	}
 }

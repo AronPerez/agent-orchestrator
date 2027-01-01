@@ -136,7 +136,7 @@ WHERE project_id = sqlc.arg(project_id) AND target_session_id = sqlc.arg(target_
 UPDATE reports
 SET delivery_state = 'claimed', claim_token = sqlc.arg(claim_token),
     claimed_at = sqlc.arg(claimed_at), delivery_attempts = delivery_attempts + 1,
-    last_error = ''
+    last_error = '', delivered_turn_id = ''
 WHERE project_id = sqlc.arg(project_id) AND delivery_state = 'pending'
   AND delivery_batch_id = sqlc.arg(delivery_batch_id)
 RETURNING *;
@@ -192,7 +192,7 @@ LIMIT ?;
 UPDATE reports
 SET delivery_state = 'claimed', claim_token = sqlc.arg(claim_token),
     claimed_at = sqlc.arg(claimed_at), delivery_attempts = delivery_attempts + 1,
-    last_error = ''
+    last_error = '', delivered_turn_id = ''
 WHERE id = sqlc.arg(id) AND delivery_state = 'pending' AND available_at <= sqlc.arg(claimed_at)
 RETURNING *;
 
@@ -240,7 +240,7 @@ WHERE session_id = sqlc.arg(session_id) AND state = sqlc.arg(state) AND delivery
 -- session awaits it until that report is delivered.
 SELECT EXISTS (
     SELECT 1 FROM sessions child
-    WHERE child.parent_session_id = sqlc.arg(session_id) AND child.parent_host_id = '' AND child.kind = 'subagent' AND child.is_terminated = 0
+    WHERE child.parent_session_id = sqlc.arg(session_id) AND child.parent_host_id = '' AND child.kind = 'subagent' AND child.is_terminated = 0 AND child.started_by_user = 0
       AND NOT EXISTS (
           SELECT 1 FROM reports r
           WHERE r.session_id = child.id AND r.id IN ('subagent:start:' || child.id, 'subagent:' || (
@@ -349,11 +349,22 @@ LIMIT sqlc.arg(row_limit);
 DELETE FROM reports
 WHERE delivery_state = 'acknowledged' AND id IN (sqlc.slice(ids));
 
+-- Written with the message that carries the claimed reports, before they are
+-- acknowledged. It stays on a report that goes back to pending, since the message
+-- is in the chat all the same, until the next claim.
+-- name: NoteReportsCarriedByTurn :exec
+UPDATE reports
+SET delivered_turn_id = sqlc.arg(turn_id)
+WHERE delivery_state = 'claimed' AND claim_token = sqlc.arg(claim_token);
+
 -- A queued message cancelled before it was sent handed its reports to another.
+-- One not acknowledged yet is with this, so the late acknowledgement finds nothing.
 -- name: MoveReportsToTurn :many
 UPDATE reports
-SET delivered_turn_id = sqlc.arg(to_turn_id)
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(from_turn_id)
+SET delivery_state = 'acknowledged', acknowledged_at = COALESCE(acknowledged_at, sqlc.arg(moved_at)),
+    claim_token = CASE claim_token WHEN '' THEN delivered_turn_id ELSE claim_token END,
+    claimed_at = COALESCE(claimed_at, sqlc.arg(moved_at)), delivered_turn_id = sqlc.arg(to_turn_id)
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(from_turn_id)
 RETURNING id;
 
 -- A message that never reached its agent took these reports with it. The batch
@@ -366,4 +377,4 @@ SET delivery_state = 'pending', claim_token = '', claimed_at = NULL, acknowledge
     delivered_turn_id = '', maybe_sent = 0,
     available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
     delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
-WHERE delivery_state = 'acknowledged' AND delivered_turn_id = sqlc.arg(turn_id);
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id);

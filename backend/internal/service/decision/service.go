@@ -183,7 +183,7 @@ type RaiseInput struct {
 	Options   []domain.DecisionOption
 	Links     []domain.DecisionLink
 	Reference string
-	// OriginTurnID is the running turn of the raising session; kept only for a team request.
+	// OriginTurnID is the turn the request counts for; kept only for a team request.
 	OriginTurnID string
 	// Urgency is blocking or can_wait; empty means can_wait.
 	Urgency string

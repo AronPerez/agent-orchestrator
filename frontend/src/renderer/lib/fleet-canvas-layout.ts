@@ -38,8 +38,8 @@ export type FleetCanvasItem = {
 	below?: number;
 	/** A manager: top down, teams stand side by side with their workers two by two. */
 	team?: boolean;
-	/** Leads two sessions or more, whether or not they are folded away. */
-	leadsSeveral?: boolean;
+	/** A manager of managers: it stands above their teams, whatever else it started. */
+	leadsManagers?: boolean;
 };
 
 export type FleetCanvasBox = {
@@ -177,7 +177,7 @@ type LayoutNode = {
 	unread?: boolean;
 	starting?: boolean;
 	team?: boolean;
-	leadsSeveral?: boolean;
+	leadsManagers?: boolean;
 	setIn: Rows;
 	pile?: FleetCanvasPile;
 	tray?: {
@@ -374,7 +374,7 @@ function buildTrees(axes: Axes, items: readonly FleetCanvasItem[], { pile = true
 		node.unread = item.unread;
 		node.starting = item.starting;
 		node.team = item.team;
-		node.leadsSeveral = item.leadsSeveral;
+		node.leadsManagers = item.leadsManagers;
 		nodes.set(item.key, node);
 		(parent ? parent.children : roots).push(node);
 	}
@@ -394,8 +394,8 @@ const insetOf = (node: LayoutNode) => (isRailed(node) || node.setIn.steady ? nod
 const busRise = (parent: LayoutNode, line: readonly LayoutNode[]) => (line === parent.rows[0] ? BUS_RISE : parent.setIn.rowGap / 2);
 const holdsTeam = (node: LayoutNode): boolean => node.team === true || node.children.some(holdsTeam);
 const teamsUnder = (node: LayoutNode) => node.children.filter((child) => child.team).length;
-/** Workers with one helper each do not make their manager one of these, and its own workers change nothing about it. */
-const leadsManagers = (node: LayoutNode) => node.children.filter((child) => child.leadsSeveral).length > 1;
+/** A folded one is drawn as a team, like any other manager. */
+const standsAboveTeams = (node: LayoutNode) => node.leadsManagers === true && node.children.length > 0;
 
 /** Teams stand side by side as far as the room goes. A folded team still counts, so closing one never resets the others. */
 function measureTeams(axes: Axes, trees: readonly LayoutNode[], room?: number): void {
@@ -405,7 +405,7 @@ function measureTeams(axes: Axes, trees: readonly LayoutNode[], room?: number): 
 	const others: LayoutNode[] = [];
 	let levels = 0;
 	const visit = (node: LayoutNode, level: number, nested: boolean, under?: number) => {
-		const isTeam = nested || (node.team === true && !leadsManagers(node));
+		const isTeam = nested || (node.team === true && !standsAboveTeams(node));
 		const within = node.team && !isTeam ? level : under;
 		if (isTeam) teams.push({ node, nested, under });
 		else if (node.children.some(holdsTeam)) {

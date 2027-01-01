@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
+import { showNewSidebar, startInNewFolder } from "./support/new-task-goal";
 import { installFakeAgent, installFakeBridge } from "./support/fake-bridge";
 import { installSessionGoals } from "./support/session-goals";
 import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
@@ -812,96 +813,275 @@ for (const { name, platform, userAgent } of [
 	});
 });
 
-for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.emulateMedia({ reducedMotion: "reduce" });
-	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	await page.goto("/#/fleet");
-	const tree = page.getByRole("tree", { name: "Session hierarchy" });
-	const details = page.getByRole("complementary", { name: "Session details" });
-	/** Free room beside the drawing, less than none where a card is cut. */
-	const sides = async () => {
-		const map = (await tree.boundingBox())!;
-		const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
-		return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
-	};
-	await tree.getByRole("treeitem", { name: /^Echo worker 2/ }).click();
-	await expect(details).toBeVisible();
-	await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
-	// In a narrow window the details cover the map instead of standing beside it.
-	await page.setViewportSize({ width, height: 800 });
-	await details.getByRole("button", { name: "Close details" }).first().click();
-	await expect(details).toHaveCount(0);
-	await expect.poll(async () => {
-		const { left, right } = await sides();
-		return (left < -1 && right > 24) || (right < -1 && left > 24);
-	}).toBe(false);
-	await expect(tree.getByRole("treeitem", { name: /^Echo worker 2/ })).toBeInViewport({ ratio: 0.99 });
-});
+// Off the Mac the map is 8px narrower, so at 1280 the teams stand in one column and another one is on the right.
+for (const { name, platform, userAgent, rightHandWorker } of [
+	{ name: "macOS", platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36", rightHandWorker: /^Echo worker 2/ },
+	{ name: "Linux", platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36", rightHandWorker: /^Foxtrot worker 1/ },
+]) test.describe(name, () => {
+	test.use({ userAgent });
 
-test("closing the details leaves a map the person moved where it is, unless it hides the picked card @T0", async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: 800 });
-	await page.emulateMedia({ reducedMotion: "reduce" });
-	await installFakeAgent(page, { projectId: "five", workers: fiveTeams });
-	const tree = page.getByRole("tree", { name: "Session hierarchy" });
-	const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
-	const details = page.getByRole("complementary", { name: "Session details" });
-	const place = async () => (await card.boundingBox())!;
-	const settled = async () => {
-		let last = await place();
-		await expect.poll(async () => {
-			const before = last;
-			await page.waitForTimeout(150);
-			last = await place();
-			return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
-		}).toBeLessThan(0.1);
-		return last;
+	const install = async (page: Page, fleet: Parameters<typeof installFakeAgent>[1]) => {
+		await page.addInitScript((system) => {
+			Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: system }), configurable: true });
+		}, name);
+		await installFakeAgent(page, { platform, ...fleet });
 	};
-	const drag = async (right: number) => {
-		const map = (await tree.boundingBox())!;
-		await page.mouse.move(map.x + 12, map.y + 200);
-		await page.mouse.down();
-		await page.mouse.move(map.x + 12 + right, map.y + 200, { steps: 4 });
-		await page.mouse.up();
-	};
-	const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
-	const close = details.getByRole("button", { name: "Close details" }).first();
-	const withButton = () => close.click();
-	const withEscape = async () => {
-		await close.focus();
-		await page.keyboard.press("Escape");
-	};
-	const opened = async (move: () => Promise<void>) => {
-		await page.goto("about:blank");
+	const installFiveTeams = (page: Page) => install(page, { projectId: "five", workers: fiveTeams });
+
+	for (const width of [1280, 700]) test(`closing the details cuts no card beside an empty side at ${width} @T0`, async ({ page }) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await installFiveTeams(page);
 		await page.goto("/#/fleet");
-		await card.click();
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const details = page.getByRole("complementary", { name: "Session details" });
+		/** Free room beside the drawing, less than none where a card is cut. */
+		const sides = async () => {
+			const map = (await tree.boundingBox())!;
+			const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((card) => card.getBoundingClientRect()).map(({ left, right }) => ({ left, right })));
+			return { left: Math.min(...cards.map(({ left }) => left)) - map.x, right: map.x + map.width - Math.max(...cards.map(({ right }) => right)) };
+		};
+		await tree.getByRole("treeitem", { name: rightHandWorker }).click();
 		await expect(details).toBeVisible();
-		await settled();
-		await move();
-		return settled();
-	};
-	for (const [name, move] of [["right 90", () => drag(90)], ["right 200", () => drag(200)], ["zoomed in", zoomIn]] as const) {
-		for (const [by, closeDetails] of [["button", withButton], ["Escape", withEscape]] as const) await test.step(`${name}, closed with ${by}`, async () => {
+		await expect.poll(async () => (await sides()).left).toBeLessThan(-1);
+		// In a narrow window the details cover the map instead of standing beside it.
+		await page.setViewportSize({ width, height: 800 });
+		await details.getByRole("button", { name: "Close details" }).first().click();
+		await expect(details).toHaveCount(0);
+		await expect.poll(async () => {
+			const { left, right } = await sides();
+			return (left < -1 && right > 24) || (right < -1 && left > 24);
+		}).toBe(false);
+		await expect(tree.getByRole("treeitem", { name: rightHandWorker })).toBeInViewport({ ratio: 0.99 });
+	});
+
+	// The button does every case. Escape shares its path and a click never moves the map, so a few on one layout will do.
+	const ways = name === "macOS" ? ["the button", "Escape", "a click on the card"] as const : ["the button"] as const;
+	for (const by of ways) test(`closing the details with ${by} leaves a map the person moved where it is, unless it hides the picked card @T0`, async ({ page }) => {
+		// Every step loads the page again, up to six times, which a busy machine cannot do in the usual 30 seconds.
+		test.setTimeout(90_000);
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await installFiveTeams(page);
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const card = tree.getByRole("treeitem", { name: /^Echo worker 4/ });
+		const details = page.getByRole("complementary", { name: "Session details" });
+		const place = async () => (await card.boundingBox())!;
+		const settled = async () => {
+			let last = await place();
+			await expect.poll(async () => {
+				const before = last;
+				await page.waitForTimeout(150);
+				last = await place();
+				return Math.abs(last.x - before.x) + Math.abs(last.y - before.y);
+			}).toBeLessThan(0.1);
+			return last;
+		};
+		const drag = async (right: number, down = 0) => {
+			const map = (await tree.boundingBox())!;
+			await page.mouse.move(map.x + 12, map.y + 200);
+			await page.mouse.down();
+			await page.mouse.move(map.x + 12 + right, map.y + 200 + down, { steps: 4 });
+			await page.mouse.up();
+		};
+		/** The card's lower edge is then 20px above the map's, level with the controls and to their right. */
+		const besideControls = async () => {
+			const map = (await tree.boundingBox())!;
+			const { y, height } = await place();
+			await drag(0, map.y + map.height - 20 - y - height);
+		};
+		const zoomIn = () => page.getByRole("button", { name: "Zoom in" }).click();
+		const close = details.getByRole("button", { name: "Close details" }).first();
+		const closeDetails = async () => {
+			if (by === "the button") await close.click();
+			else if (by === "Escape") {
+				await close.focus();
+				await page.keyboard.press("Escape");
+			} else {
+				const { x, y } = await place();
+				await page.mouse.click(x + 12, y + 12);
+			}
+			await expect(details).toHaveCount(0);
+		};
+		const opened = async (move: () => Promise<void>) => {
+			await page.goto("about:blank");
+			await page.goto("/#/fleet");
+			await card.click();
+			await expect(details).toBeVisible();
+			await settled();
+			await move();
+			return settled();
+		};
+		const moves: [string, () => Promise<void>][] = [["right 90", () => drag(90)], ["beside the controls", besideControls]];
+		if (by === "the button") moves.push(["right 200", () => drag(200)], ["zoomed in", zoomIn]);
+		for (const [moved, move] of moves) await test.step(moved, async () => {
 			const before = await opened(move);
 			await closeDetails();
-			await expect(details).toHaveCount(0);
 			await expect(card).toBeFocused();
 			const after = await settled();
 			for (const side of ["x", "y", "width"] as const) expect(Math.abs(after[side] - before[side]), side).toBeLessThan(1);
 		});
-	}
 
-	// Out of view with the whole width too: the card comes back, just past the edge it left.
-	const before = await opened(() => drag(700));
-	const map = async () => (await tree.boundingBox())!;
-	await withButton();
-	await expect(details).toHaveCount(0);
-	const after = await settled();
-	const edge = (await map()).x + (await map()).width;
-	expect(before.x + before.width).toBeGreaterThan(edge);
-	expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
-	expect(edge - after.x - after.width).toBeLessThan(30);
-	expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+		// The Fit button's view still shows every card once the details close.
+		if (by === "the button") await test.step("at Fit", async () => {
+			await opened(() => page.getByRole("button", { name: "Fit to view" }).click());
+			await closeDetails();
+			await settled();
+			const map = (await tree.boundingBox())!;
+			const controls = (await page.getByRole("button", { name: "Zoom in" }).locator("..").boundingBox())!;
+			const cards = await tree.getByRole("treeitem").evaluateAll((all) => all.map((one) => one.getBoundingClientRect()).map(({ left, top, right, bottom }) => ({ left, top, right, bottom })));
+			const hidden = cards.filter(({ left, top, right, bottom }) =>
+				left < map.x - 1 || top < map.y - 1 || right > map.x + map.width + 1 || bottom > map.y + map.height + 1
+				|| (left < controls.x + controls.width && right > controls.x && top < controls.y + controls.height && bottom > controls.y));
+			expect(hidden).toEqual([]);
+		});
+
+		// Out of view with the whole width too: the card comes back, just past the edge it left.
+		// There it cannot be clicked.
+		if (by === "a click on the card") return;
+		const before = await opened(() => drag(700));
+		const map = async () => (await tree.boundingBox())!;
+		await closeDetails();
+		const after = await settled();
+		const edge = (await map()).x + (await map()).width;
+		expect(before.x + before.width).toBeGreaterThan(edge);
+		expect(edge - after.x - after.width).toBeGreaterThanOrEqual(0);
+		expect(edge - after.x - after.width).toBeLessThan(30);
+		expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+	});
+
+	test("a long manager's name on a By status card gives way to the status after it @T0", async ({ page }) => {
+		const pr = { number: 12, url: "https://example.test/pr/12", state: "open", ci: "failing", review: "none", mergeability: "unknown", reviewComments: false, updatedAt: "2026-12-27T10:00:00Z" } as const;
+		// Four cards across start at 1170 on macOS and at 1178 on Linux. There a card is at its narrowest.
+		await page.setViewportSize({ width: 1178, height: 800 });
+		await install(page, {
+			workers: [
+				{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost" },
+				{ id: "summary", title: "Polish harvest summary", parentSessionId: "garden", status: "ci_failed", activity: "idle", prs: [pr] },
+				{ id: "shed", title: "Sort tool shed list", parentSessionId: "garden", status: "changes_requested", activity: "idle", prs: [pr] },
+			],
+		});
+		await page.goto("/#/fleet");
+		await page.getByRole("tree", { name: "Session hierarchy" }).click({ button: "right", position: { x: 12, y: 12 } });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
+		await page.getByRole("menuitemradio", { name: /^By status/ }).click();
+		const card = (name: RegExp) => page.getByRole("listitem").getByRole("button", { name });
+		// The text under the title as it is drawn, line by line, and how far its last words reach past their column.
+		const drawn = (name: RegExp) => card(name).evaluate((element) => {
+			const text = element.querySelector(".text-xs")!;
+			const lines = new Map<number, string>();
+			const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
+			const range = document.createRange();
+			let right = 0;
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (let index = 0; index < node.textContent!.length; index++) {
+					range.setStart(node, index);
+					range.setEnd(node, index + 1);
+					const box = range.getBoundingClientRect();
+					const top = Math.round(box.top);
+					lines.set(top, (lines.get(top) ?? "") + node.textContent![index]);
+					right = box.right;
+				}
+			}
+			const name = text.firstElementChild!;
+			return { lines: [...lines.values()], past: Math.max(0, right - text.getBoundingClientRect().right), name: name.clientWidth, cut: name.scrollWidth > name.clientWidth };
+		});
+
+		await expect(card(/^Polish harvest summary/)).toBeVisible();
+		expect((await card(/^Polish harvest summary/).boundingBox())!.width).toBeLessThan(220);
+		const summary = await drawn(/^Polish harvest summary/);
+		expect(summary.lines).toEqual(["Garden manager who also looks after the greenhouse and the compost · CI failed"]);
+		expect(summary).toMatchObject({ cut: true, past: 0 });
+		expect(summary.name).toBeGreaterThan(40);
+		// Too much for one line: it wraps, but no line begins with the dot.
+		const shed = await drawn(/^Sort tool shed list/);
+		expect(shed.lines.length).toBeGreaterThan(1);
+		expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
+		expect(shed).toMatchObject({ cut: true, past: 0 });
+	});
+
+	test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
+		const asked: unknown[] = [];
+		await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
+			asked.push(route.request().postDataJSON());
+			return route.fulfill({ json: { allowed: true } });
+		});
+		await storeManagers(page);
+		const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo, { install });
+		const menu = page.getByRole("menu", { name: "Fleet options" });
+		const picker = page.getByRole("dialog", { name: "Change manager" });
+		const field = picker.getByRole("combobox", { name: "Search fleet" });
+		const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
+		const release = async () => {
+			const all = await titles();
+			return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
+		};
+		const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
+		const inView = async (title: string) => {
+			const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
+			return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
+		};
+		await expect(card("Confirm tax rounding")).toBeVisible();
+		await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
+
+		// One session, by pointer.
+		for (const value of [700, 1280]) {
+			await width(value);
+			await card("Confirm tax rounding").click({ button: "right" });
+			await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
+			await picture(`change-manager-menu-${value}`);
+			await menu.getByRole("menuitem", { name: "Change manager" }).click();
+			await expect(field).toBeFocused();
+			await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
+			await picture(`change-manager-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(picker).toHaveCount(0);
+			await expect(card("Confirm tax rounding")).toBeFocused();
+		}
+		await page.keyboard.press("Shift+F10");
+		await page.keyboard.press("Enter");
+		await expect(field).toBeFocused();
+		await page.keyboard.type("search team");
+		await page.keyboard.press("Enter");
+		await expect(picker).toHaveCount(0);
+		await expect(page.getByText("Moved to Search team")).toBeVisible();
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
+		await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
+		await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-moved-1280");
+		await width(700);
+		await picture("change-manager-moved-700");
+		await width(1280);
+		await page.getByRole("button", { name: "Undo" }).click();
+		await expect.poll(release).toEqual(before);
+		await expect(card("Confirm tax rounding")).toBeFocused();
+		await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
+
+		// A whole team, from its details.
+		await card("Checkout release").click();
+		const button = panel.getByRole("button", { name: "Change manager" });
+		for (const value of [700, 1280]) {
+			await width(value);
+			await button.click();
+			await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
+			await picture(`change-manager-team-list-${value}`);
+			await page.keyboard.press("Escape");
+			await expect(button).toBeFocused();
+		}
+		await button.click();
+		await picker.getByRole("option", { name: /^Mobile team/ }).click();
+		await expect(page.getByText("Moved to Mobile team")).toBeVisible();
+		await expect(card("Checkout release")).toBeFocused();
+		expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
+		await expect.poll(() => inView("Checkout release")).toBe(true);
+		expect(await overlaps()).toBe(false);
+		await picture("change-manager-team-moved-1280");
+		await width(700);
+		await picture("change-manager-team-moved-700");
+	});
 });
 
 test("the map goes straight to its place when the details close @T0", async ({ page }) => {
@@ -942,56 +1122,6 @@ test("the map goes straight to its place when the details close @T0", async ({ p
 		expect((await steps.jsonValue()).length, String(name)).toBeLessThanOrEqual(2);
 		expect(await zoom()).toBe(whole);
 	}
-});
-
-test("a long manager's name on a By status card gives way to the status after it @T0", async ({ page }) => {
-	const pr = { number: 12, url: "https://example.test/pr/12", state: "open", ci: "failing", review: "none", mergeability: "unknown", reviewComments: false, updatedAt: "2026-12-27T10:00:00Z" } as const;
-	// Four cards across start here, the narrowest a card gets.
-	await page.setViewportSize({ width: 1170, height: 800 });
-	await installFakeAgent(page, {
-		workers: [
-			{ id: "garden", title: "Garden manager who also looks after the greenhouse and the compost" },
-			{ id: "summary", title: "Polish harvest summary", parentSessionId: "garden", status: "ci_failed", activity: "idle", prs: [pr] },
-			{ id: "shed", title: "Sort tool shed list", parentSessionId: "garden", status: "changes_requested", activity: "idle", prs: [pr] },
-		],
-	});
-	await page.goto("/#/fleet");
-	await page.getByRole("tree", { name: "Session hierarchy" }).click({ button: "right", position: { x: 12, y: 12 } });
-	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Group sessions/ }).click();
-	await page.getByRole("menuitemradio", { name: /^By status/ }).click();
-	const card = (name: RegExp) => page.getByRole("listitem").getByRole("button", { name });
-	// The text under the title as it is drawn, line by line, and how far its last words reach past their column.
-	const drawn = (name: RegExp) => card(name).evaluate((element) => {
-		const text = element.querySelector(".text-xs")!;
-		const lines = new Map<number, string>();
-		const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT);
-		const range = document.createRange();
-		let right = 0;
-		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-			for (let index = 0; index < node.textContent!.length; index++) {
-				range.setStart(node, index);
-				range.setEnd(node, index + 1);
-				const box = range.getBoundingClientRect();
-				const top = Math.round(box.top);
-				lines.set(top, (lines.get(top) ?? "") + node.textContent![index]);
-				right = box.right;
-			}
-		}
-		const name = text.firstElementChild!;
-		return { lines: [...lines.values()], past: Math.max(0, right - text.getBoundingClientRect().right), name: name.clientWidth, cut: name.scrollWidth > name.clientWidth };
-	});
-
-	await expect(card(/^Polish harvest summary/)).toBeVisible();
-	expect((await card(/^Polish harvest summary/).boundingBox())!.width).toBeLessThan(220);
-	const summary = await drawn(/^Polish harvest summary/);
-	expect(summary.lines).toEqual(["Garden manager who also looks after the greenhouse and the compost · CI failed"]);
-	expect(summary).toMatchObject({ cut: true, past: 0 });
-	expect(summary.name).toBeGreaterThan(40);
-	// Too much for one line: it wraps, but no line begins with the dot.
-	const shed = await drawn(/^Sort tool shed list/);
-	expect(shed.lines.length).toBeGreaterThan(1);
-	expect(shed.lines.filter((line) => line.trimStart().startsWith("·"))).toEqual([]);
-	expect(shed).toMatchObject({ cut: true, past: 0 });
 });
 
 const listedBy = async (page: Page, view: RegExp) => {
@@ -1608,6 +1738,72 @@ test("a card dragged right after a click moves without opening, and a double-cli
 	await expect(page).toHaveURL(/store-214/);
 });
 
+for (const [when, startsOffline, quayWorkers] of [["answers last", false, 2], ["was offline and comes back, with one worker", true, 1]] as const) test(`two teams under one manager stand side by side when one is on a computer that ${when} @T0`, async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 900 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	const under = (parentSessionId: string) => ({ parentSessionId, status: "working", activity: "active" as const });
+	await installFakeAgent(page, { projectId: "store", projectName: "store", orchestrator: { title: "Store lead" }, workers: [
+		{ id: "yard", title: "Yard manager", ...under("store-orchestrator") },
+		{ id: "apple", title: "Apple team", ...under("yard") },
+		...[1, 2].map((index) => ({ id: `apple-${index}`, title: `Apple worker ${index}`, ...under("apple") })),
+	] });
+	await page.addInitScript((offline) => {
+		localStorage.setItem("ao.remoteHosts", "true");
+		const base = `${location.origin}/box`;
+		const machine = { hostId: "build-box", label: "Build Mac", url: base, base };
+		const comingBack = window as unknown as { ao: { remotes: Record<string, unknown> }; isOffline: boolean };
+		comingBack.isOffline = offline;
+		Object.assign(comingBack.ao.remotes, { list: async () => [machine], connect: async () => {
+			if (comingBack.isOffline) throw new Error("Build Mac is offline");
+			return machine;
+		} });
+	}, startsOffline);
+	const now = new Date().toISOString();
+	const remote = (id: string, displayName: string, parentSessionId: string, more = {}) => ({ id, mode: "chat", projectId: "store", displayName, kind: "worker", harness: "codex", status: "working", activity: { state: "active", lastActivityAt: now }, parentSessionId, isTerminated: false, createdAt: now, updatedAt: now, prs: [], ...more });
+	const sessions = [remote("quay", "Quay team", "yard", { parentHostId: "h_local" }), ...[1, 2].slice(0, quayWorkers).map((index) => remote(`quay-${index}`, `Quay worker ${index}`, "quay"))];
+	let answer = () => {};
+	const answered = new Promise<void>((resolve) => { answer = resolve; });
+	await page.route("http://127.0.0.1:8080/api/v1/identity", (route) => route.fulfill({ json: { hostId: "h_local" } }));
+	await page.route("**/box/api/v1/**", async (route) => {
+		const { pathname } = new URL(route.request().url());
+		if (pathname.endsWith("/projects")) return route.fulfill({ json: { projects: [{ id: "store", name: "store", path: "/repos/store", kind: "single_repo" }] } });
+		if (!pathname.endsWith("/sessions")) return route.fulfill({ status: 404, json: {} });
+		await answered;
+		return route.fulfill({ json: { sessions } });
+	});
+
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const card = (name: string) => tree.getByRole("treeitem", { name: new RegExp(`^${name},`) });
+	const spots = () => tree.getByRole("treeitem").evaluateAll((cards) => cards.map((element) => {
+		const { left, top } = (element as HTMLElement).style;
+		return [element.getAttribute("aria-label")!.split(",")[0]!, left, top];
+	}).sort());
+	const expectSideBySide = async () => {
+		const [apple, quay] = await Promise.all([card("Apple team").boundingBox(), card("Quay team").boundingBox()]);
+		expect(quay!.y).toBeCloseTo(apple!.y, 0);
+		expect(Math.abs(quay!.x - apple!.x)).toBeGreaterThan(apple!.width);
+	};
+	// This computer's team is drawn before the other computer has answered.
+	await expect(card("Apple worker 2")).toBeVisible();
+	await expect(card("Quay team")).toHaveCount(0);
+	if (startsOffline) await expect(card("Build Mac")).toHaveAccessibleName(/offline/i);
+	answer();
+	await page.evaluate(() => { (window as unknown as { isOffline: boolean }).isOffline = false; });
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible({ timeout: 15_000 });
+	await expectSideBySide();
+
+	const before = await spots();
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: /^Search/ }).click();
+	const search = page.getByRole("searchbox");
+	await search.fill("Apple");
+	await expect(card("Quay team")).toHaveCount(0);
+	await search.fill("");
+	await expect(card(`Quay worker ${quayWorkers}`)).toBeVisible();
+	expect(await spots()).toEqual(before);
+});
+
 test("Show in Fleet returns to the remote card with local duplicate present @T0", async ({ page }, testInfo) => {
 	// Four full page loads and four trips through a chat.
 	test.slow();
@@ -1788,10 +1984,10 @@ test.describe("Needs you while another machine's waiting worker cannot be read",
 });
 
 /** One project with five teams side by side, one of them under a closed manager. */
-async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team" } = {}) {
+async function openTeams(page: Page, testInfo: TestInfo, { accounts = "Accounts team", install = installFakeAgent } = {}) {
 	await page.setViewportSize({ width: 1280, height: 800 });
 	await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "light" });
-	await installFakeAgent(page, { projectId: "store", projectName: "Storefront" });
+	await install(page, { projectId: "store", projectName: "Storefront" });
 	await page.addInitScript((accounts) => {
 		const started = (day: number) => ({ createdAt: `2026-12-${day}T09:00:00Z`, updatedAt: `2026-12-${day}T09:00:00Z` });
 		const session = (id: string, title: string, parentSessionId: string | undefined, more: Record<string, unknown> = {}) => ({
@@ -2008,10 +2204,11 @@ test("New task for this manager starts a worker in that team, and says so when t
 	await pictures("start-for-manager-back");
 });
 
-test("a long manager name with quotes breaks no line in New task @T0", async ({ page }, testInfo) => {
+for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager name with quotes breaks no line in New task${folder ? ", beside a sidebar folder" : ""} @T0`, async ({ page }, testInfo) => {
 	const name = 'The "print & <export>" team that also looks after invoices, receipts and refunds';
 	expect(name).toHaveLength(80);
 	const { starts } = await startsForManagers(page, () => true);
+	if (folder) await showNewSidebar(page);
 	const { picture } = await openTeams(page, testInfo);
 	await changeSession(page, "search", { title: name });
 	await expect(page.locator(`[role="treeitem"][title='${name}']`)).toHaveCount(1);
@@ -2019,6 +2216,7 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
 	const chip = page.getByRole("button", { name: `Manager: ${name}. Clear manager`, exact: true });
 	const task = page.getByRole("combobox", { name: "Message the agent" });
+	if (folder) await startInNewFolder(page, folder);
 	await task.fill("Rank new products first");
 	await expect(page.getByRole("button", { name: "Send message", exact: true })).toBeEnabled();
 	await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -2026,10 +2224,12 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 	await expect(sentence).toBeVisible();
 	expect(starts).toHaveLength(1);
 	const project = page.getByRole("button", { name: "Project: Storefront" });
+	const folderPicker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	await expect(folderPicker).toHaveCount(folder ? 1 : 0);
 	for (const width of [700, 1280]) {
 		await page.setViewportSize({ width, height: 800 });
 		// Measured only once the sidebar has stopped sliding.
-		const measure = async () => Promise.all([chip, sentence, project].map((each) => each.boundingBox()));
+		const measure = async () => Promise.all([chip, sentence, folder ? folderPicker : project].map((each) => each.boundingBox()));
 		let last = await measure();
 		await expect.poll(async () => {
 			const before = JSON.stringify(last);
@@ -2037,12 +2237,49 @@ test("a long manager name with quotes breaks no line in New task @T0", async ({ 
 			return JSON.stringify(last) === before;
 		}, { intervals: [150] }).toBe(true);
 		const [box, line, beside] = last;
+		if (folder) expect(await folderPicker.getByText(folder, { exact: true }).evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
 		expect(box!.height).toBeLessThanOrEqual(24);
 		expect(Math.abs(box!.y + box!.height / 2 - (beside!.y + beside!.height / 2))).toBeLessThanOrEqual(2);
 		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
 		for (const each of [box!, line!]) expect(each.x + each.width).toBeLessThanOrEqual(width);
 		expect(await sentence.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-		await picture(`start-for-manager-long-name-${width}`);
+		// The last thing in the row under the box, which the others would push out.
+		await expect(page.getByRole("button", { name: "Phone connected" })).toBeVisible();
+		expect(await chip.evaluate((element) => {
+			const row = element.closest(".chat-composer-tray")!;
+			return row.scrollWidth - row.clientWidth;
+		})).toBe(0);
+		await picture(`start-for-manager-long-name${folder ? "-folder" : ""}-${width}`);
+	}
+});
+
+test("a long folder name leaves room for Phone connected in New task with and without a manager @T0", async ({ page }, testInfo) => {
+	const folder = "Invoices".repeat(10);
+	const manager = "Accounts".repeat(10);
+	await startsForManagers(page, () => false);
+	await showNewSidebar(page);
+	const { card } = await openTeams(page, testInfo, { accounts: manager });
+	await card(manager).click({ button: "right" });
+	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
+	await startInNewFolder(page, folder);
+
+	const chip = page.getByRole("button", { name: `Manager: ${manager}. Clear manager`, exact: true });
+	const picker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	const label = picker.getByText(folder, { exact: true });
+	const phone = page.getByRole("button", { name: "Phone connected" });
+	for (const withManager of [true, false]) {
+		if (!withManager) await chip.click();
+		await expect(chip).toHaveCount(withManager ? 1 : 0);
+		for (const width of [700, 1280]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(phone).toBeInViewport({ ratio: 1 });
+			await expect(label).toHaveCSS("text-overflow", "ellipsis");
+			expect(await label.evaluate((name) => name.clientWidth > 0 && name.scrollWidth > name.clientWidth)).toBe(true);
+			expect(await phone.evaluate((button) => {
+				const row = button.closest(".chat-composer-tray")!;
+				return row.scrollWidth === row.clientWidth && button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+			})).toBe(true);
+		}
 	}
 });
 
@@ -2084,89 +2321,6 @@ test("Fleet draws each session under its manager and says who gets a closed mana
 	await expect.poll(async () => (await titles()).slice(-4)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Rank exact matches"]);
 });
 
-test("Change manager moves a session, then a whole team, with the keyboard on the moved card @T0", async ({ page }, testInfo) => {
-	const asked: unknown[] = [];
-	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => {
-		asked.push(route.request().postDataJSON());
-		return route.fulfill({ json: { allowed: true } });
-	});
-	await storeManagers(page);
-	const { tree, card, panel, picture, titles, overlaps } = await openTeams(page, testInfo);
-	const menu = page.getByRole("menu", { name: "Fleet options" });
-	const picker = page.getByRole("dialog", { name: "Change manager" });
-	const field = picker.getByRole("combobox", { name: "Search fleet" });
-	const before = ["Checkout release", "Confirm tax rounding", "Check payment retries", "Receipts team"];
-	const release = async () => {
-		const all = await titles();
-		return all.slice(all.indexOf("Checkout release"), all.indexOf("Checkout release") + 4);
-	};
-	const width = (value: number) => page.setViewportSize({ width: value, height: 800 });
-	const inView = async (title: string) => {
-		const [box, map] = [await card(title).boundingBox(), await tree.boundingBox()];
-		return box!.x >= map!.x && box!.y >= map!.y && box!.x + box!.width <= map!.x + map!.width && box!.y + box!.height <= map!.y + map!.height;
-	};
-	await expect(card("Confirm tax rounding")).toBeVisible();
-	await expect.poll(() => asked).toEqual([{ method: "PUT", path: "/api/v1/sessions/release/manager" }]);
-
-	// One session, by pointer.
-	for (const value of [700, 1280]) {
-		await width(value);
-		await card("Confirm tax rounding").click({ button: "right" });
-		await expect(menu.getByText("Confirm tax rounding")).toBeVisible();
-		await picture(`change-manager-menu-${value}`);
-		await menu.getByRole("menuitem", { name: "Change manager" }).click();
-		await expect(field).toBeFocused();
-		await expect(picker.getByRole("option", { selected: true })).toHaveText(/Checkout release.*Current/);
-		await picture(`change-manager-list-${value}`);
-		await page.keyboard.press("Escape");
-		await expect(picker).toHaveCount(0);
-		await expect(card("Confirm tax rounding")).toBeFocused();
-	}
-	await page.keyboard.press("Shift+F10");
-	await page.keyboard.press("Enter");
-	await expect(field).toBeFocused();
-	await page.keyboard.type("search team");
-	await page.keyboard.press("Enter");
-	await expect(picker).toHaveCount(0);
-	await expect(page.getByText("Moved to Search team")).toBeVisible();
-	await expect(card("Confirm tax rounding")).toBeFocused();
-	expect((await titles()).slice((await titles()).indexOf("Search team")).slice(0, 4)).toEqual(["Search team", "Rank exact matches", "Index new products", "Confirm tax rounding"]);
-	await expect(panel.getByText("Reports to Search team", { exact: true })).toBeVisible();
-	await expect(panel.getByText("Spawned by Checkout release", { exact: true })).toBeVisible();
-	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
-	expect(await overlaps()).toBe(false);
-	await picture("change-manager-moved-1280");
-	await width(700);
-	await picture("change-manager-moved-700");
-	await width(1280);
-	await page.getByRole("button", { name: "Undo" }).click();
-	await expect.poll(release).toEqual(before);
-	await expect(card("Confirm tax rounding")).toBeFocused();
-	await expect.poll(() => inView("Confirm tax rounding")).toBe(true);
-
-	// A whole team, from its details.
-	await card("Checkout release").click();
-	const button = panel.getByRole("button", { name: "Change manager" });
-	for (const value of [700, 1280]) {
-		await width(value);
-		await button.click();
-		await expect(picker.getByText("Checkout release · 2 sessions come along").first()).toBeVisible();
-		await picture(`change-manager-team-list-${value}`);
-		await page.keyboard.press("Escape");
-		await expect(button).toBeFocused();
-	}
-	await button.click();
-	await picker.getByRole("option", { name: /^Mobile team/ }).click();
-	await expect(page.getByText("Moved to Mobile team")).toBeVisible();
-	await expect(card("Checkout release")).toBeFocused();
-	expect((await titles()).slice(-6)).toEqual(["Mobile team", "Fix the cart badge", "Load pictures sooner", "Checkout release", "Confirm tax rounding", "Check payment retries"]);
-	await expect.poll(() => inView("Checkout release")).toBe(true);
-	expect(await overlaps()).toBe(false);
-	await picture("change-manager-team-moved-1280");
-	await width(700);
-	await picture("change-manager-team-moved-700");
-});
-
 test("Change manager works from Team list, tells two managers with one name apart, and moves no card in My layout @T0", async ({ page }, testInfo) => {
 	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
 	await storeManagers(page);
@@ -2185,6 +2339,7 @@ test("Change manager works from Team list, tells two managers with one name apar
 		await expect(menu).toHaveCount(0);
 	};
 	await expect(card("Confirm tax rounding")).toBeVisible();
+	const resting = (await tree.getAttribute("data-zoom"))!;
 
 	// Two managers have one name, so the list adds their IDs, and the choice goes to the right one.
 	await open(card("Confirm tax rounding"));
@@ -2215,7 +2370,7 @@ test("Change manager works from Team list, tells two managers with one name apar
 	await expect(card("Confirm tax rounding")).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(panel).toHaveCount(0);
-	await expect(page.getByText("97%", { exact: true })).toBeVisible();
+	await expect(tree).toHaveAttribute("data-zoom", resting);
 	await card("Check payment retries").focus();
 	await page.keyboard.press("Shift+ArrowDown");
 	const places = () => tree.getByRole("treeitem").evaluateAll((items) =>
@@ -2227,4 +2382,56 @@ test("Change manager works from Team list, tells two managers with one name apar
 	await expect(panel.getByText("Reports to Mobile team", { exact: true })).toBeVisible();
 	expect(await places()).toEqual(placed);
 	await picture("change-manager-my-layout-1280");
+});
+
+for (const list of ["Team list", "By status"]) test(`after Change manager from ${list} the worker stays selected and in view, and Back returns to its new team @T0`, async ({ page }, testInfo) => {
+	await page.route("http://127.0.0.1:8080/api/v1/access/check", (route) => route.fulfill({ json: { allowed: true } }));
+	await storeManagers(page);
+	const { tree, panel } = await openTeams(page, testInfo);
+	// Low enough that the list has to scroll.
+	await page.setViewportSize({ width: 1280, height: 420 });
+	const menu = page.getByRole("menu", { name: "Fleet options" });
+	const row = (title: string) => page.locator("button[aria-pressed]").filter({ hasText: new RegExp(`^${title}`) });
+	const worker = row("Confirm tax rounding");
+	const choose = async (from: Locator, submenu: RegExp, choice: RegExp) => {
+		await from.click({ button: "right", position: { x: 4, y: 4 } });
+		await menu.getByRole("menuitem", { name: submenu }).click();
+		await page.getByRole("menuitemradio", { name: choice }).click();
+		await expect(menu).toHaveCount(0);
+	};
+	const moveToMobileTeam = async () => {
+		await worker.click({ button: "right" });
+		await menu.getByRole("menuitem", { name: "Change manager" }).click();
+		await page.getByRole("dialog", { name: "Change manager" }).getByRole("option", { name: /^Mobile team/ }).click();
+	};
+	const expectUnder = async (manager: string) => {
+		await expect(panel.getByText(`Reports to ${manager}`, { exact: true })).toBeVisible();
+		await expect(worker).toHaveAttribute("aria-pressed", "true");
+		await expect(worker).toBeFocused();
+		await expect(worker).toBeInViewport({ ratio: 1 });
+	};
+	await choose(tree, /^Group sessions/, new RegExp(`^${list}`));
+
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+	await page.getByRole("button", { name: "Undo" }).click();
+	await expectUnder("Checkout release");
+	await moveToMobileTeam();
+	await expectUnder("Mobile team");
+
+	await choose(worker, /^Focus a team/, /^Mobile team/);
+	const expectOnlyMobileTeam = async () => {
+		await expect(page.getByRole("button", { name: "All teams" })).toBeVisible();
+		await expect(row("Load pictures sooner")).toHaveCount(1);
+		for (const other of ["Check payment retries", "Rank exact matches"]) await expect(row(other)).toHaveCount(0);
+	};
+	await expectOnlyMobileTeam();
+	await worker.dblclick();
+	await expect(page).toHaveURL(/sessions\/release-0/);
+	// Until it has left, Back only shows the same page again.
+	await expect(worker).toHaveCount(0);
+	await page.goBack();
+	await expectOnlyMobileTeam();
+	await expectUnder("Mobile team");
+	await page.screenshot({ path: testInfo.outputPath("back-in-the-new-team.png") });
 });

@@ -45,6 +45,7 @@ const {
 			history: {
 				location: { href: "/", state: {} as { fleetReturn?: object } },
 				replace: vi.fn(),
+				flush: vi.fn(),
 			},
 			subscribe: (_type: string, listener: (event: { pathChanged: boolean }) => void) => {
 				listeners.add(listener);
@@ -2537,10 +2538,10 @@ describe("SessionsBoard artifacts", () => {
 
 		const list = await screen.findByTestId("board-session-artifacts");
 		const links = within(list).getAllByRole("button", { name: /^Open artifact / });
-		expect(links.map((link) => link.textContent)).toEqual(["newest.html", "middle.md"]);
+		expect(links.map((link) => link.textContent)).toEqual(["Newest", "Middle"]);
 		expect(list).toHaveTextContent("+2 more");
 
-		await userEvent.click(screen.getByRole("button", { name: "Open artifact middle.md" }));
+		await userEvent.click(screen.getByRole("button", { name: "Open artifact Middle" }));
 
 		expect(useUiStore.getState().workspaceFileOpenRequest).toMatchObject({
 			sessionId: "s-art",
@@ -2625,23 +2626,23 @@ describe("SessionsBoard artifacts", () => {
 		});
 		renderBoard("p1");
 		await userEvent.click(await screen.findByRole("button", { name: "+1 more" }));
-		const row = screen.getByRole("button", { name: "Open artifact c.md" });
+		const row = screen.getByRole("button", { name: "Open artifact C" });
 		fireEvent.pointerOver(row, { pointerType: "mouse", clientX: 0, clientY: 0 });
 		fireEvent.pointerMove(row, { pointerType: "mouse", clientX: 0, clientY: 0 });
 		await act(() => new Promise((resolve) => setTimeout(resolve, 350)));
-		expect(screen.queryByRole("status", { name: "c.md" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("status", { name: "C" })).not.toBeInTheDocument();
 
 		if (interaction === "pointer") {
 			fireEvent.pointerMove(row, { pointerType: "mouse", clientX: 10, clientY: 10 });
-			expect(screen.queryByRole("status", { name: "c.md" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("status", { name: "C" })).not.toBeInTheDocument();
 			await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
 			fireEvent.pointerMove(row, { pointerType: "mouse", clientX: 20, clientY: 20 });
 			await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
-			expect(screen.queryByRole("status", { name: "c.md" })).not.toBeInTheDocument();
+			expect(screen.queryByRole("status", { name: "C" })).not.toBeInTheDocument();
 		} else {
 			fireEvent.focus(row);
 		}
-		expect(await screen.findByRole("status", { name: "c.md" })).toBeInTheDocument();
+		expect(await screen.findByRole("status", { name: "C" })).toBeInTheDocument();
 		expect(navigateMock).not.toHaveBeenCalled();
 	});
 
@@ -3003,7 +3004,8 @@ describe("SessionsBoard returning from a chat to Fleet", () => {
 
 	beforeEach(() => {
 		window.localStorage.clear();
-		fakeRouter.history.replace.mockReset();
+		fakeRouter.history.replace.mockReset().mockImplementation((href: string, state: object) => { fakeRouter.history.location = { href, state }; });
+		fakeRouter.history.flush.mockReset();
 	});
 	afterEach(() => { fakeRouter.history.location = { href: "/", state: {} }; });
 
@@ -3025,6 +3027,48 @@ describe("SessionsBoard returning from a chat to Fleet", () => {
 		expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "false");
 	});
 
+	describe("by going Back", () => {
+		const worker = () => boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" });
+		const manager = () => boardSession({ id: "ao-13", title: "Theme picker", status: "working" });
+		const openFromFleet = async () => {
+			fakeRouter.history.location = { href: "/projects/p1", state: {} };
+			let written = fakeRouter.history.location;
+			fakeRouter.history.replace.mockImplementation((href: string, state: object) => { written = { href, state }; });
+			fakeRouter.history.flush.mockImplementation(() => { fakeRouter.history.location = written; });
+			showProject([worker(), manager()]);
+			const page = renderBoardWithClient(new QueryClient(), "p1");
+			await userEvent.click(screen.getByRole("button", { name: "Fleet" }));
+			await userEvent.dblClick(card("Fix login redirect"));
+			expect(navigateMock).toHaveBeenCalledOnce();
+			return page;
+		};
+
+		it("shows Fleet with the opened worker picked", async () => {
+			(await openFromFleet()).unmount();
+			renderBoard("p1");
+			expect(screen.getByRole("button", { name: "Fleet" })).toHaveAttribute("aria-pressed", "true");
+			await waitFor(() => expect(card("Fix login redirect")).toHaveFocus());
+			expect(card("Fix login redirect")).toHaveAttribute("aria-selected", "true");
+		});
+
+		it("forgets the worker once Board is chosen, also when Back came before the session had loaded", async () => {
+			await openFromFleet();
+			expect(fakeRouter.history.location.state.fleetReturn).toBeDefined();
+			await userEvent.click(screen.getByRole("button", { name: "Board" }));
+			fakeRouter.history.flush();
+			expect(fakeRouter.history.location.state.fleetReturn).toBeUndefined();
+		});
+
+		it("stays on the project's Fleet when the worker has left it", async () => {
+			(await openFromFleet()).unmount();
+			showProject([manager()]);
+			renderBoard("p1");
+			expect(screen.getByRole("button", { name: "Fleet" })).toHaveAttribute("aria-pressed", "true");
+			expect(card("Theme picker")).toBeInTheDocument();
+			expect(navigateMock).toHaveBeenCalledOnce();
+		});
+	});
+
 	it("starts on the board for another project's return", () => {
 		comeBack({ scope: { projectId: "p1", machineId: "build-box" } });
 		showProject([boardSession({ id: "ao-12", title: "Fix login redirect", status: "working" })]);
@@ -3040,6 +3084,7 @@ describe("SessionsBoard returning from a chat to Fleet", () => {
 		expect(navigateMock).not.toHaveBeenCalled();
 		page.unmount();
 
+		comeBack();
 		workspaceQueryMock.mockReturnValue({ data: [], isError: false, isSuccess: true });
 		renderBoard("p1");
 		await waitFor(() => expect(navigateMock).toHaveBeenCalledExactlyOnceWith({ to: "/fleet", replace: true, state: { fleetReturn: view } }));

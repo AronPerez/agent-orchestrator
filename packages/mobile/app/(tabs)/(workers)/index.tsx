@@ -1,3 +1,4 @@
+import { LoadingState } from "../../../lib/LoadingState";
 import { useFocusEffect, useNavigation, useRouter } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -134,11 +135,15 @@ export default function FleetScreen() {
 	const projectRows = useMemo(() => hostedProjectSections(cloud ? [...hostStates, cloud] : hostStates).flatMap((section) => section.data), [cloud, hostStates]);
 	const v2On = useExperiment(ORCHESTRATOR_V2_EXPERIMENT);
 	const modeOf = useOrchestratorModes();
-	useReadLatestMessages(useMemo(() => (v2On ? v2OrchestratorRows(projectRows, modeOf) : []), [modeOf, projectRows, v2On]));
+	const stripRows = useMemo(() => projectRows.filter((row) =>
+		(workerEnvironmentId === ALL_WORKER_ENVIRONMENTS || row.project.hostId === workerEnvironmentId)
+		&& (workerProjectId === ALL_WORKER_PROJECTS || hostedProjectKey(row.project) === workerProjectId)
+	), [projectRows, workerEnvironmentId, workerProjectId]);
+	useReadLatestMessages(useMemo(() => v2On
+		? v2OrchestratorRows(stripRows, modeOf).filter((row) => row.project.hostId === CLOUD_HOST_ID || row.link?.unread === true)
+		: [], [modeOf, stripRows, v2On]));
 	const orchestratorRows = useMemo(() => {
-		const next = projectRows
-			.filter((row) => workerEnvironmentId === ALL_WORKER_ENVIRONMENTS || row.project.hostId === workerEnvironmentId)
-			.filter((row) => workerProjectId === ALL_WORKER_PROJECTS || hostedProjectKey(row.project) === workerProjectId);
+		const next = stripRows;
 		const prev = prevOrchestratorRows.current;
 		if (
 			prev.length === next.length &&
@@ -164,7 +169,7 @@ export default function FleetScreen() {
 		}
 		prevOrchestratorRows.current = next;
 		return next;
-	}, [projectRows, workerEnvironmentId, workerProjectId]);
+	}, [stripRows]);
 	const projectPicked = workerProjectId !== ALL_WORKER_PROJECTS;
 	const projectOptions = useMemo(
 		() => workerProjectOptions(allProjects, workerEnvironmentId),
@@ -318,6 +323,7 @@ export default function FleetScreen() {
 		else if (cloudSelected) await refreshHost(CLOUD_HOST_ID);
 		else await refreshAll();
 	}, { scope: boardIdentityKey });
+	const cloudRetry = useRefreshActions(refreshCloudSessions, { scope: boardIdentityKey });
 
 	// Unpaired only once the stored config has been read: until then an empty
 	// store means "still finding the machine", and the board shows its spinner.
@@ -378,7 +384,7 @@ export default function FleetScreen() {
 	// machine's own empty state already says that too, so it takes no line at all.
 	const freshnessLine = boardEmpty && emptyView === "machine"
 		? null
-		: <FreshnessLine hostId={boardEmpty ? undefined : lineHostId} onRetry={retry} />;
+		: <FreshnessLine hostId={boardEmpty ? undefined : lineHostId} retrying={retrying} onRetry={retry} />;
 	// Experiment: with the orchestrator strip up, the strip is the page's
 	// header and the board has no title at rest ("Workers" over the squares read
 	// as if orchestrators were workers; the tab bar already names the page). The

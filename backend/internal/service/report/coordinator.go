@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"slices"
 	"sort"
@@ -81,6 +82,7 @@ type Delivery interface {
 // Coordinator delivers durable report batches to active orchestrators.
 type Coordinator struct {
 	unreturned       []unreturnedBatch                          // guarded by mu
+	unreturnedLogged time.Time                                  // guarded by mu
 	routeMovedReport func(context.Context, domain.ReportRecord) // guarded by mu
 
 	store               DeliveryStore
@@ -93,6 +95,7 @@ type Coordinator struct {
 	onBatchFailed       func(context.Context, PreparedBatch, error)
 	held                func(context.Context, domain.ProjectID) bool
 	artifactDir         func(domain.SessionID) string
+	log                 *slog.Logger
 	failureSeq          map[domain.ReportLane]int
 	failureAckedSeq     map[domain.ReportLane]int
 	wake                chan struct{}
@@ -192,11 +195,11 @@ func (c *Coordinator) SetEventSource(src DueEventSource) {
 	c.events = src
 }
 
-func (c *Coordinator) dueEvents(ctx context.Context, lane domain.ReportLane) []DueEvent {
+func (c *Coordinator) dueEvents(ctx context.Context, lane domain.ReportLane, at time.Time) []DueEvent {
 	if c.events == nil || lane.Target != "" {
 		return nil
 	}
-	events, err := c.events.DueEvents(ctx, lane.ProjectID, c.now().UTC())
+	events, err := c.events.DueEvents(ctx, lane.ProjectID, at)
 	if err != nil {
 		return nil
 	}
@@ -269,6 +272,8 @@ type CoordinatorDeps struct {
 	Held func(context.Context, domain.ProjectID) bool
 	// ArtifactDir is a session's artifact directory. With it, a routine worker's text artifacts are read into its done report.
 	ArtifactDir func(domain.SessionID) string
+	// Logger defaults to slog.Default.
+	Logger *slog.Logger
 }
 
 // NewCoordinator constructs an idle report delivery coordinator.
@@ -290,6 +295,9 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 	} else if d.Expiry < 0 {
 		d.Expiry = 0
 	}
+	if d.Logger == nil {
+		d.Logger = slog.Default()
+	}
 	return &Coordinator{
 		store:               d.Store,
 		delivery:            d.Delivery,
@@ -301,6 +309,7 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 		onBatchFailed:       d.OnBatchFailed,
 		held:                d.Held,
 		artifactDir:         d.ArtifactDir,
+		log:                 d.Logger,
 		failureSeq:          make(map[domain.ReportLane]int),
 		failureAckedSeq:     make(map[domain.ReportLane]int),
 		wake:                make(chan struct{}, 1),
@@ -435,8 +444,6 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 			}
 			continue
 		}
-		// Held until a batch of the lane is delivered (see deliverLane).
-		c.earlyHold[lane] = now.Add(OrchestratorBusyRetry)
 		if err := c.deliverLane(ctx, lane); err != nil && !errors.Is(err, domain.ErrMovedReportsUnrouted) {
 			return c.retryDelay, err
 		}
@@ -561,7 +568,7 @@ func settlesDone(report domain.ReportRecord) bool {
 // unless they have already reported done. Without a live recipient the batch
 // keeps its deadline, so no retry loop starts early.
 func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, pending []domain.ReportRecord) (time.Time, bool, error) {
-	if _, ok, err := c.recipient(ctx, lane); err != nil || !ok {
+	if _, ok, err := c.recipient(ctx, lane, false); err != nil || !ok {
 		return time.Time{}, false, err
 	}
 	recs, err := c.store.ListSessions(ctx, lane.ProjectID)
@@ -588,7 +595,7 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 	}
 	subagentsOnly := fromSubagents == len(reporters)
 	for _, rec := range recs {
-		if rec.IsTaskPreparation || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
+		if rec.IsTaskPreparation || rec.IsTabChat() || (rec.Kind != domain.KindWorker || subagentsOnly) && rec.Kind != domain.KindSubagent {
 			continue
 		}
 		if rec.Manager() != lane.Target && (lane.Target != "" || rec.Kind == domain.KindSubagent) {
@@ -616,16 +623,23 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 }
 
 func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) error {
+	if carried, _, err := c.settleCarried(ctx, lane, WakeTrigger{}, ""); err != nil || carried {
+		return err // Reports left in the lane go out at their own time.
+	}
 	batch, err := c.claim(ctx, lane)
-	if err != nil || len(batch.Reports) == 0 {
+	if err != nil {
 		return err
 	}
-	target, ok, err := c.recipient(ctx, lane)
+	// Held until a batch of the lane is delivered.
+	c.earlyHold[lane] = c.now().UTC().Add(OrchestratorBusyRetry)
+	if len(batch.Reports) == 0 {
+		return nil
+	}
+	target, ok, err := c.recipient(ctx, lane, batch.fromSubagent())
 	if err != nil {
 		return c.release(ctx, batch, err)
 	}
-	// A subagent's result is its parent's business: it waits for the parent, not the orchestrator.
-	if !ok || (lane.Target != "" && target.ID != lane.Target && batch.fromSubagent()) {
+	if !ok {
 		return c.awaitRecipient(ctx, lane, batch)
 	}
 	return c.deliverTo(ctx, lane, batch, target)
@@ -637,7 +651,7 @@ func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane
 }
 
 func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) error {
-	events := c.dueEvents(ctx, lane)
+	events := c.dueEvents(ctx, lane, c.now().UTC())
 	message, keys := withDueEvents(events, batch.Render())
 	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
 	// Before anything with an effect, which a batch that has to wait must not have.
@@ -648,8 +662,11 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	// Terminal orchestrators queue typed input during a turn, and a Ctrl-C
 	// there cancels the running turn or a prompt that was just submitted, so
 	// stuck reports are delivered to them like any other report.
-	// A batch that waited for the person must not stop what they started since.
-	if !inChat && !batch.waitedForPerson() && len(batch.stuckWorkers()) > 0 && domain.NormalizeSessionMode(target.Mode) == domain.SessionModeChat {
+	interrupts, err := c.interruptsTurn(ctx, batch, target, inChat)
+	if err != nil {
+		return c.retryLater(ctx, batch, err)
+	}
+	if interrupts {
 		interrupted := false
 		var nextInterrupt time.Time
 		for _, worker := range batch.stuckWorkers() {
@@ -678,20 +695,15 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	}
 	var wake Wake
 	composed := false
-	rerouted := lane.Target != "" && target.ID != lane.Target && target.Kind == domain.KindOrchestrator && !batch.fromSubagent()
-	if lane.Target == "" || rerouted {
-		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerWorkerReport}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
-			message = wake.Text
-		}
-	} else if target.Kind == domain.KindOrchestrator && batch.fromSubagent() {
-		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerSubagent}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
+	if kind, ok := wakeKind(lane, batch, target); ok {
+		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: kind}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
 			message = wake.Text
 		}
 	}
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
-	submitCtx := ports.WithHeldMessagesKept(ctx)
+	submitCtx := ports.WithReportClaim(ports.WithHeldMessagesKept(ctx), batch.Token)
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, message, delivery)
 	if errors.Is(err, domain.ErrReportDeliveryTruncated) {
 		if keepErr := c.keepIfHandedOver(ctx, batch, err); keepErr != nil {
@@ -700,17 +712,14 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 		turnID, err = c.delivery.Submit(submitCtx, target.ID, batch.RecoveryNotice(), delivery+":recovery")
 	}
 	if errors.Is(err, ErrReportDeliveryModeUnsupported) && target.ID == lane.Target {
-		if batch.fromSubagent() {
-			return c.awaitRecipient(ctx, lane, batch)
-		}
-		orchestrator, found, lookupErr := c.activeOrchestrator(ctx, lane.ProjectID)
+		next, found, lookupErr := domain.ReportReceiver(lane.Target, target, false, batch.fromSubagent(), c.orchestratorOf(ctx, lane.ProjectID))
 		switch {
 		case lookupErr != nil:
 			return c.release(ctx, batch, lookupErr)
 		case !found:
 			return c.awaitRecipient(ctx, lane, batch)
-		case orchestrator.ID != target.ID:
-			return c.deliverTo(ctx, lane, batch, orchestrator)
+		case next.ID != target.ID:
+			return c.deliverTo(ctx, lane, batch, next)
 		}
 	}
 	if err != nil {
@@ -745,17 +754,35 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	return nil
 }
 
-func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane) (domain.SessionRecord, bool, error) {
+// wakeKind is what a batch delivered to target wakes it for; false when it takes no composed wake.
+func wakeKind(lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) (domain.WakeTriggerKind, bool) {
+	switch {
+	case lane.Target == "":
+		return domain.WakeTriggerWorkerReport, true
+	case target.Kind != domain.KindOrchestrator:
+		return "", false
+	case batch.fromSubagent():
+		return domain.WakeTriggerSubagent, true
+	default:
+		return domain.WakeTriggerWorkerReport, target.ID != lane.Target
+	}
+}
+
+func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane, fromSubagent bool) (domain.SessionRecord, bool, error) {
+	var manager domain.SessionRecord
+	takes := false
 	if lane.Target != "" {
 		rec, found, err := c.store.GetSession(ctx, lane.Target)
 		if err != nil {
 			return domain.SessionRecord{}, false, err
 		}
-		if found && rec.TakesReports() {
-			return rec, true, nil
-		}
+		manager, takes = rec, found && rec.TakesReports()
 	}
-	return c.activeOrchestrator(ctx, lane.ProjectID)
+	return domain.ReportReceiver(lane.Target, manager, takes, fromSubagent, c.orchestratorOf(ctx, lane.ProjectID))
+}
+
+func (c *Coordinator) orchestratorOf(ctx context.Context, projectID domain.ProjectID) func() (domain.SessionRecord, bool, error) {
+	return func() (domain.SessionRecord, bool, error) { return c.activeOrchestrator(ctx, projectID) }
 }
 
 func (c *Coordinator) activeOrchestrator(ctx context.Context, projectID domain.ProjectID) (domain.SessionRecord, bool, error) {
@@ -789,21 +816,7 @@ type PreparedBatch struct {
 func (c *Coordinator) claim(ctx context.Context, lane domain.ReportLane) (PreparedBatch, error) {
 	token := c.newToken()
 	reports, err := c.store.ClaimPendingReportBatch(ctx, lane, token, c.now().UTC())
-	for i := range reports {
-		session, found, lookupErr := c.store.GetSession(ctx, reports[i].SessionID)
-		if lookupErr == nil && found {
-			reports[i].SessionDisplayName = strings.TrimSpace(session.DisplayName)
-			reports[i].FromSubagent = session.Kind == domain.KindSubagent
-			reports[i].SessionHidden = session.RequestedOutput == domain.RequestedOutputRoutine
-			if reports[i].SessionHidden && reports[i].State == domain.ReportDone {
-				dirs := []string{c.sessionArtifactDir(session)}
-				if parent, ok, err := c.store.GetSession(ctx, session.ParentSessionID); err == nil && ok && parent.Kind == domain.KindOrchestrator {
-					dirs = append(dirs, c.sessionArtifactDir(parent))
-				}
-				reports[i].RoutineResult = routineResult(dirs, reports[i].Outputs)
-			}
-		}
-	}
+	c.describeSessions(ctx, reports)
 	batchID := ""
 	var followUps map[string][]domain.OrchestratorFollowUp
 	if len(reports) > 0 {
@@ -822,6 +835,25 @@ func (c *Coordinator) claim(ctx context.Context, lane domain.ReportLane) (Prepar
 		FailureCheckpoint:  checkpoint,
 		FollowUps:          followUps,
 	}, err
+}
+
+// describeSessions adds to each report what a wake says about the session it is from.
+func (c *Coordinator) describeSessions(ctx context.Context, reports []domain.ReportRecord) {
+	for i := range reports {
+		session, found, lookupErr := c.store.GetSession(ctx, reports[i].SessionID)
+		if lookupErr == nil && found {
+			reports[i].SessionDisplayName = strings.TrimSpace(session.DisplayName)
+			reports[i].FromSubagent = session.Kind == domain.KindSubagent
+			reports[i].SessionHidden = session.RequestedOutput == domain.RequestedOutputRoutine
+			if reports[i].SessionHidden && reports[i].State == domain.ReportDone {
+				dirs := []string{c.sessionArtifactDir(session)}
+				if parent, ok, err := c.store.GetSession(ctx, session.ParentSessionID); err == nil && ok && parent.Kind == domain.KindOrchestrator {
+					dirs = append(dirs, c.sessionArtifactDir(parent))
+				}
+				reports[i].RoutineResult = routineResult(dirs, reports[i].Outputs)
+			}
+		}
+	}
 }
 
 type firedFollowUpReader interface {
@@ -874,12 +906,15 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if !ok {
 		return ErrNoActiveOrchestrator
 	}
+	if _, told, err := c.settleCarried(ctx, domain.ReportLane{ProjectID: projectID}, trigger, idempotencyKey); err != nil || told {
+		return err
+	}
 	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: projectID})
 	if err != nil {
 		return err
 	}
 	message := trigger.Text
-	events := c.dueEvents(ctx, domain.ReportLane{ProjectID: projectID})
+	events := c.dueEvents(ctx, domain.ReportLane{ProjectID: projectID}, c.now().UTC())
 	text, keys := withDueEvents(events, message)
 	// An event without text of its own adds nothing, so a RunDue retry of the same batch and due events keeps this key.
 	if message != "" {
@@ -905,6 +940,9 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	}
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
+	}
+	if len(batch.Reports) > 0 {
+		submitCtx = ports.WithReportClaim(submitCtx, batch.Token)
 	}
 	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
@@ -963,6 +1001,9 @@ func (c *Coordinator) PreparePiggyback(ctx context.Context, target domain.Sessio
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, _, err := c.settleCarried(ctx, domain.ReportLane{ProjectID: rec.ProjectID}, WakeTrigger{}, ""); err != nil {
+		return PreparedBatch{}, err
+	}
 	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
 	if err != nil || len(batch.Reports) == 0 {
 		return batch, err
@@ -1168,14 +1209,14 @@ func (b PreparedBatch) Render() string {
 	var out strings.Builder
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)
 		}
 	}
 	if len(own) > 0 || len(users) == 0 {
-		out.WriteString("Reports since your previous turn:")
+		out.WriteString(reportsLead)
 		b.renderReports(&out, own)
 	}
 	if len(users) > 0 {
@@ -1257,7 +1298,7 @@ func (c *Coordinator) sessionArtifactDir(session domain.SessionRecord) string {
 func (b PreparedBatch) RenderByWorker() string {
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)
@@ -1361,12 +1402,16 @@ func (b PreparedBatch) stuckWorkers() []domain.SessionID {
 	seen := map[domain.SessionID]bool{}
 	var out []domain.SessionID
 	for _, report := range b.Reports {
-		if report.State == domain.ReportStuck && !report.FromSubagent && report.FilterDecision != domain.ReportFilterRideAlong && !seen[report.SessionID] {
+		if interruptsAsStuck(report) && !seen[report.SessionID] {
 			seen[report.SessionID] = true
 			out = append(out, report.SessionID)
 		}
 	}
 	return out
+}
+
+func interruptsAsStuck(report domain.ReportRecord) bool {
+	return report.State == domain.ReportStuck && !report.FromSubagent && report.FilterDecision != domain.ReportFilterRideAlong
 }
 
 func coalesceReports(in []domain.ReportRecord) []domain.ReportRecord {

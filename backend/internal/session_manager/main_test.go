@@ -23,6 +23,9 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if code, handled := runPerplexityTestProcess(os.Args); handled {
+		os.Exit(code)
+	}
 	testenv.ClearSession()
 	if dir, err := filepath.EvalSymlinks(os.TempDir()); err == nil {
 		_ = os.Setenv("TMPDIR", dir)

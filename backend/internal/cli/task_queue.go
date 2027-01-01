@@ -46,6 +46,9 @@ func (c *commandContext) addQueuedWork(ctx context.Context, sess taskSession, ev
 		if task.CreatedAt.Before(eval.takenAt) {
 			continue
 		}
+		if domain.BacklogTaskStatus(task.Status) != domain.BacklogRemoved && task.CreatedAt.After(eval.lastQueued) {
+			eval.lastQueued = task.CreatedAt
+		}
 		current := slices.Contains(eval.current, task.OriginTurnID)
 		switch domain.BacklogTaskStatus(task.Status) {
 		case domain.BacklogQueued, domain.BacklogStarting:

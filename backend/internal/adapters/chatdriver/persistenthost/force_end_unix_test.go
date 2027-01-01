@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
 	"os"
 	"os/exec"
@@ -70,7 +71,7 @@ func TestForceEndEndsAHungHostAndEverythingUnderIt(t *testing.T) {
 			// after the next service start clears the records of ended sessions.
 			requireResumeRefused(t, cfg)
 			requireStopPasses(t, cfg, d.PID)
-			if err := Reconcile(context.Background(), cfg.DataDir, nil); err != nil {
+			if err := Reconcile(context.Background(), cfg.DataDir, nil, slog.New(slog.DiscardHandler)); err != nil {
 				t.Fatal(err)
 			}
 			requireResumeRefused(t, cfg)
@@ -688,6 +689,7 @@ func sharedPool(t *testing.T, ids ...string) (cfg Config, host, agent int, asks 
 	t.Cleanup(func() {
 		_ = syscall.Kill(-agent, syscall.SIGKILL)
 		_ = syscall.Kill(host, syscall.SIGKILL)
+		waitUntil(t, "shared host exit", func() bool { return processalive.Exited(host) })
 	})
 	next := int64(0)
 	return cfg, host, agent, func() {

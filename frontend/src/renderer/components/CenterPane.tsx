@@ -29,11 +29,12 @@ import { createTerminalMux, muxUrlFromApiBase } from "../lib/terminal-mux";
 import { getAgentActivityView, sessionTurnFailureReason } from "../lib/session-presentation";
 import { CircleAlert } from "@/components/app-icons";
 import { agentLabel } from "../lib/agent-options";
+import { sidebarOccupiesLayout, useUiStore } from "../stores/ui-store";
 import { isLinuxPlatform, isMacPlatform } from "../lib/platform";
 import { aoBridge } from "../lib/bridge";
 import { handleTerminalTabListKeyDown } from "../lib/terminal-tabs";
 import { cn } from "../lib/utils";
-import { sidebarOccupiesLayout, useUiStore, type Theme } from "../stores/ui-store";
+import type { Theme } from "../stores/ui-store";
 import type { TerminalTarget } from "../types/terminal";
 import { canArchiveWorkerSession, isOrchestratorSession, type WorkspaceSession } from "../types/workspace";
 import { AgentAvatar } from "./AgentAvatar";
@@ -261,11 +262,7 @@ export function CenterPane({
 	// Set below, once the active tab is known: a narrower strip (the inspector
 	// opening) must not leave the selected tab clipped past its edge.
 	const revealActiveTabRef = useRef<(behavior: ScrollBehavior) => void>(() => undefined);
-	const {
-		scrollRef: tabsOverflowRef,
-		scrollToEnd: scrollTabsToEnd,
-	} = useTabScrollEdges([isFullscreen, tabOverflowWatch], { onResize: () => revealActiveTabRef.current("auto") });
-	const previousTabCountRef = useRef(availableAuxiliaryKeys.length);
+	const { scrollRef: tabsOverflowRef } = useTabScrollEdges([isFullscreen, tabOverflowWatch], { onResize: () => revealActiveTabRef.current("auto") });
 	const target = terminalTarget ?? { kind: "worker" };
 	const activeWorkspaceTab = workspaceActiveTabKey
 		? workspaceTabs?.find((tab) => tab.key === workspaceActiveTabKey)
@@ -410,15 +407,6 @@ export function CenterPane({
 		return () => aoBridge.app.setCloseShellTerminalShortcutEnabled(false);
 	}, [activeWorkspaceTab, closeFocusedSplitPane, inspectorScoped, target.kind, onCloseShellTerminal]);
 
-	// A session switch brings its own tabs; only a tab added within the session scrolls to the end.
-	const lastCountSessionRef = useRef(sessionId);
-	useEffect(() => {
-		const sessionChanged = lastCountSessionRef.current !== sessionId;
-		lastCountSessionRef.current = sessionId;
-		if (!sessionChanged && availableAuxiliaryKeys.length > previousTabCountRef.current) scrollTabsToEnd();
-		previousTabCountRef.current = availableAuxiliaryKeys.length;
-	}, [availableAuxiliaryKeys.length, scrollTabsToEnd, sessionId]);
-
 	const activeAuxiliaryTabKey =
 		reviewerChatSelected && reviewerChat
 			? `reviewer-chat:${reviewerChat.reviewId}`
@@ -429,7 +417,8 @@ export function CenterPane({
 					: undefined);
 	// Sorted, so reordering by drag does not scroll the strip under the pointer.
 	const auxiliaryTabSet = orderedAuxiliaryTabs.map((tab) => tab.key).sort().join("|");
-	// Reveal the active tab only when the selection or tab set changes. Keyed on
+	// Reveal the active tab only when the selection or tab set changes: a tab
+	// opened in front scrolls into view, one added behind moves nothing. Keyed on
 	// strings, not the tab objects, which are rebuilt on every render and would
 	// otherwise yank a manually scrolled strip back to the active tab.
 	const revealActiveTab = useCallback((behavior: ScrollBehavior) => {

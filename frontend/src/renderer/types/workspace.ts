@@ -1,4 +1,4 @@
-import { deliverableArtifacts, type Deliverable } from "../../../../packages/shared/artifacts/deliverables";
+import { bundleDirectory, deliverableArtifacts, type Deliverable } from "../../../../packages/shared/artifacts/deliverables";
 import { attentionZone as presentationAttentionZone } from "../lib/session-presentation";
 import {
 	AGENT_OPTIONS,
@@ -71,6 +71,13 @@ export type PullRequestFacts = {
 	updatedAt: string;
 	/** The open PR whose branch this PR targets; absent when its base has no open PR. */
 	stackParent?: number;
+	/** Absent, like the totals and counts below, until the provider reported it or from an older daemon. */
+	title?: string;
+	additions?: number;
+	deletions?: number;
+	changedFiles?: number;
+	/** An open PR's checks by where they stand; running includes queued ones. */
+	checks?: PRCheckCounts;
 	/** Advisory deterministic signals for this exact PR head. */
 	tamper?: PRTamperAssessment;
 };
@@ -87,6 +94,8 @@ export type SessionDoneReport = {
 		interactionAt?: string;
 	};
 };
+
+export type PRCheckCounts = { passed: number; failed: number; running: number; skipped: number; cancelled: number };
 
 /** What kind of durable output a session has produced, when known. */
 export type SessionOutputType = "none" | "pr" | "artifact" | "pr_artifact";
@@ -106,6 +115,7 @@ export type ArtifactKind = "html" | "markdown" | "file";
 export type SessionArtifact = {
 	/** The artifact's identity, kept when its file is renamed. */
 	id?: string;
+	deleteToken?: string;
 	kind: ArtifactKind;
 	name: string;
 	path: string;
@@ -202,6 +212,7 @@ export type WorkspaceSession = {
 	parentSessionId?: string;
 	/** The manager a person chose, on the session's own computer; absent means it reports to who started it. */
 	managerSessionId?: string;
+	reportsTo?: components["schemas"]["SessionReportsTo"];
 	activeAgentSwitch?: AgentSwitchSummary;
 	workspaceCleanup?: "pending" | "removed" | "preserved_dirty" | "failed" | "not_applicable";
 	/** The cleanup was started by a sweep, not an archive: its state raises no app feedback. */
@@ -345,6 +356,8 @@ export type WorkspaceSession = {
 	/** Names a terminal session's current turn so Stop turn cannot stop a later one. */
 	turnId?: string;
 	replyAt?: string;
+	/** The reply position any of the person's devices last read up to. */
+	readAt?: string;
 	unread?: boolean;
 	/** One plain line of the newest transcript text: the agent's latest reply, or the prompt before one. */
 	latestMessage?: string;
@@ -384,6 +397,8 @@ export type WorkspaceSession = {
 	 * is `"artifact"`. Empty/absent for sessions whose output is a PR or nothing.
 	 */
 	artifactFiles?: SessionArtifact[];
+	/** Archiving with its artifacts deleted keeps the files the lists leave out; see {@link sessionArchiveDeletedFiles}. */
+	artifactDeleteKeepsOtherFiles?: boolean;
 	/** A cloud session counts artifacts whose list has not loaded yet. */
 	artifactFilesPending?: boolean;
 	/**
@@ -596,6 +611,18 @@ export function sessionDeliverables(session: WorkspaceSession): Deliverable<Sess
 	return deliverableArtifacts(sessionArtifacts(session));
 }
 
+/**
+ * The files archiving deletes when asked to delete the artifacts: those the
+ * lists show, or every file when the session's daemon deletes the whole folder,
+ * as an older one and Orchestrator Cloud do.
+ */
+export function sessionArchiveDeletedFiles(session: WorkspaceSession): SessionArtifact[] {
+	const files = sessionArtifacts(session);
+	if (!session.artifactDeleteKeepsOtherFiles) return files;
+	const listed = new Set(deliverableArtifacts(files).map((artifact) => artifact.bundle?.path ?? artifact.path));
+	return files.filter((file) => listed.has(bundleDirectory(file.path) ?? file.path));
+}
+
 export function isOrchestratorSession(session: Pick<WorkspaceSession, "id" | "kind">): boolean {
 	return session.kind === "orchestrator" || session.id.endsWith("-orchestrator");
 }
@@ -627,6 +654,20 @@ export function newestActiveOrchestrator(sessions: WorkspaceSession[]): Workspac
 		(newest, session) => (!newest || sessionNewer(session, newest) ? session : newest),
 		undefined,
 	);
+}
+
+/** The terminal orchestrator that a Chat one took over from, kept so its conversation can still be opened. */
+export function earlierTerminalOrchestrator(sessions: WorkspaceSession[], current: WorkspaceSession): WorkspaceSession | undefined {
+	if (!isOrchestratorSession(current) || current.mode !== "chat") return undefined;
+	return sessions
+		.filter((session) => isOrchestratorSession(session) && session.mode === "tui" && sessionNewer(current, session))
+		.reduce<WorkspaceSession | undefined>((newest, session) => (!newest || sessionNewer(session, newest) ? session : newest), undefined);
+}
+
+/** The Chat orchestrator that took over from this terminal one. */
+export function newerChatOrchestrator(sessions: WorkspaceSession[], current: WorkspaceSession): WorkspaceSession | undefined {
+	if (!isOrchestratorSession(current) || current.mode !== "tui") return undefined;
+	return sessions.find((session) => earlierTerminalOrchestrator(sessions, session)?.id === current.id);
 }
 
 function sessionNewer(a: WorkspaceSession, b: WorkspaceSession): boolean {
@@ -729,7 +770,7 @@ export type { AttentionZone } from "../lib/session-presentation";
  * share, or a team (absent from a control plane from before teams, which
  * had only links).
  */
-export type WorkspaceShareSource = { byName?: string; viaTeamName?: string; grantId?: string; source?: "link" | "direct" | "team" };
+export type WorkspaceShareSource = { byName?: string; byAvatarUrl?: string; viaTeamName?: string; grantId?: string; source?: "link" | "direct" | "team" };
 
 /**
  * A cloud project someone in another organization shared with this person:

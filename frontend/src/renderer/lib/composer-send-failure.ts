@@ -1,5 +1,7 @@
 /** The agent switch that runs before a send failed, so the message never left. */
 export const AGENT_SWITCH_FAILED = "AGENT_SWITCH_FAILED";
+/** An earlier send under this id started a task, so this one started nothing. */
+export const TASK_ALREADY_STARTED = "TASK_ALREADY_STARTED";
 
 // Each of these says the agent was never given the message. Provider/transport
 // errors can follow delivery and must keep the original delivery ID for recovery.
@@ -8,6 +10,7 @@ export const SEND_REJECTION_CODES = [
 	AGENT_SWITCH_FAILED,
 	// The new chat page could not create the session this brief would start.
 	"TASK_CREATE_FAILED",
+	TASK_ALREADY_STARTED,
 	// An archived chat could not be restored, so its message was never sent.
 	"SESSION_RESTORE_FAILED",
 	// Only older daemons still send CHAT_ANNOTATION_LIMIT.

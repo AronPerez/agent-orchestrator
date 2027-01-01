@@ -79,6 +79,7 @@ type Manager interface {
 	ArchiveReviewer(ctx context.Context, workerID domain.SessionID) error
 	TeardownReviewerTerminal(ctx context.Context, workerID domain.SessionID) error
 	RestoreReviewer(ctx context.Context, workerID domain.SessionID) error
+	WakeReviewer(ctx context.Context, review domain.Review) error
 	SwitchReviewer(ctx context.Context, workerID domain.SessionID, harness domain.ReviewerHarness, config domain.AgentConfig) (reviewcore.SessionReviews, error)
 	ApplyReviewActivitySignal(ctx context.Context, reviewSessionID string, signal ActivitySignal) error
 	Submit(ctx context.Context, workerID domain.SessionID, runID string, verdict domain.ReviewVerdict, body, githubReviewID string) (domain.ReviewRun, error)
@@ -501,6 +502,8 @@ type TriggerRequest struct {
 	// EnableAutoInject turns on the worker session's review auto-inject once a
 	// pass has started, so the reviewer's PR review comments reach the worker.
 	EnableAutoInject bool
+	// Instructions focus this pass only.
+	Instructions string
 }
 
 // TriggerOutcome is the trigger result plus whether this request turned the
@@ -525,6 +528,9 @@ func (s *Service) TriggerRequested(ctx context.Context, workerID domain.SessionI
 	if req.Rerun && req.RejectReviewedHead {
 		return TriggerOutcome{}, errors.Errorf("%w: rerun cannot be combined with rejecting an already-reviewed head", ErrInvalid)
 	}
+	if _, err := domain.NormalizeReviewInstructions(req.Instructions); err != nil {
+		return TriggerOutcome{}, errors.Errorf("%w: %w", ErrInvalid, err)
+	}
 	branchLookupFoundNone, err := s.refreshPRs(ctx, workerID, strings.TrimSpace(req.PRURL))
 	if err != nil {
 		return TriggerOutcome{}, err
@@ -539,6 +545,7 @@ func (s *Service) TriggerRequested(ctx context.Context, workerID domain.SessionI
 		RejectReviewedHead:      req.RejectReviewedHead,
 		Rerun:                   req.Rerun,
 		BranchPRLookupFoundNone: branchLookupFoundNone,
+		Instructions:            req.Instructions,
 	})
 	if err != nil {
 		return TriggerOutcome{}, err

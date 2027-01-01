@@ -1,6 +1,7 @@
 package orchestratorevent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"path/filepath"
@@ -25,6 +26,7 @@ type fakeDelivery struct {
 	failNext error
 	err      error
 	during   func()
+	cleared  int // submissions taken out of sent, whose turn ids are used up
 }
 
 func (d *fakeDelivery) Submit(_ context.Context, id domain.SessionID, message, key string) (string, error) {
@@ -37,7 +39,7 @@ func (d *fakeDelivery) Submit(_ context.Context, id domain.SessionID, message, k
 	d.sent = append(d.sent, submission{string(id), message, key})
 	err := d.failNext
 	d.failNext = nil
-	return "turn-" + strconv.Itoa(len(d.sent)), err
+	return "turn-" + strconv.Itoa(d.cleared+len(d.sent)), err
 }
 
 func (d *fakeDelivery) Interrupt(context.Context, domain.SessionID) error { return nil }
@@ -126,8 +128,34 @@ func (f *flow) session(kind domain.SessionKind) domain.SessionID {
 	}
 	if kind == domain.KindWorker {
 		f.workers = append(f.workers, rec.ID)
+		f.brief(rec.ID)
 	}
 	return rec.ID
+}
+
+// brief opens a worker's chat with a finished turn its orchestrator started.
+func (f *flow) brief(worker domain.SessionID) {
+	f.t.Helper()
+	chat, err := f.store.CreateConversation(f.ctx, "conv-"+string(worker), domain.ConversationScopeSession, "proj", worker, f.now)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.chatTurn(chat.ID, worker, "brief-"+string(worker), domain.ConversationMessage{Origin: domain.MessageOriginAutomation, SenderSessionID: string(f.orchestratorID())})
+	if err := f.store.SettleTurn(f.ctx, chat.ID, "p-brief-"+string(worker), domain.TurnStateCompleted, "", f.now); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *flow) chatTurn(conversation string, id domain.SessionID, turn string, msg domain.ConversationMessage) {
+	f.t.Helper()
+	msg.ID, msg.ClientMessageID = "m-"+turn, cmp.Or(msg.ClientMessageID, "client-"+turn)
+	msg.Role, msg.Text = domain.MessageRoleUser, "text"
+	if _, err := f.store.AppendUserMessage(f.ctx, conversation, id, "gen", msg, turn, f.now); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.store.BindTurnToProvider(f.ctx, turn, "p-"+turn, f.now); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *flow) report(worker domain.SessionID, state domain.ReportState, note string, outputs ...domain.ReportOutput) domain.ReportRecord {

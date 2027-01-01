@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
@@ -999,43 +1000,255 @@ func awaitSilentHandshake(t *testing.T, accepted <-chan silentHandshake) net.Con
 	}
 }
 
-func TestReconcileKeepsDurableSessionAndStopsOrphan(t *testing.T) {
-	dataDir := t.TempDir()
-	workdir := t.TempDir()
-	start := func(sessionID string) <-chan error {
-		done := make(chan error, 1)
-		cfg := Config{SessionID: sessionID, DataDir: dataDir, Workdir: workdir,
-			Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
-			Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}}
-		go func() { done <- Run(context.Background(), cfg) }()
-		_ = awaitDescriptor(t, dataDir, sessionID)
-		return done
-	}
-	keepDone := start("keep")
-	orphanDone := start("orphan")
+func TestHostFolderCleanupPreservesUncertainOwnership(t *testing.T) {
+	for _, name := range []string{"startup", "close"} {
+		t.Run(name, func(t *testing.T) {
+			data := t.TempDir()
+			root := filepath.Join(data, "chat-hosts")
+			keep := []string{"lock-held", "mutation-held", "legacy-held", "launching", "unknown-descriptor", "unknown-version", "unknown-pid", "unknown-lock", "ambiguous-launch"}
+			for _, id := range append(slices.Clone(keep), "orphan") {
+				if err := os.MkdirAll(filepath.Join(root, id), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, fixture := range []struct{ id, name, contents string }{
+				{"lock-held", "host.lock", strconv.Itoa(os.Getpid())},
+				{"unknown-descriptor", "host.json", "{broken"},
+				{"unknown-lock", "host.lock", "unknown"},
+				{"ambiguous-launch", "host.launch.unrecognized.json", "{}"},
+			} {
+				if err := os.WriteFile(filepath.Join(root, fixture.id, fixture.name), []byte(fixture.contents), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, d := range []Descriptor{
+				{SessionID: "unknown-version", Version: ProtocolVersion + 1, PID: 1 << 30, Address: "127.0.0.1:1", Token: "test"},
+				{SessionID: "unknown-pid", Version: ProtocolVersion, Address: "127.0.0.1:1", Token: "test"},
+			} {
+				if err := writeDescriptor(data, d); err != nil {
+					t.Fatal(err)
+				}
+			}
+			legacy, err := datadirlock.Acquire(t.Context(), filepath.Join(root, "legacy-held", ".ownership-lock"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = legacy.Release() })
+			if _, err := reserveLaunchIntent(data, "launching"); err != nil {
+				t.Fatal(err)
+			}
+			mutation, err := acquireHostOwnershipMutationLock(data, "mutation-held")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = mutation.Release() })
 
-	if err := Reconcile(context.Background(), dataDir, map[string]struct{}{"keep": {}}); err != nil {
-		t.Fatalf("reconcile: %v", err)
+			if name == "startup" {
+				if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, id := range keep {
+					_ = RemoveClosedFolder(t.Context(), data, id)
+				}
+				if err := RemoveClosedFolder(t.Context(), data, "orphan"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, id := range keep {
+				if _, err := os.Stat(filepath.Join(root, id)); err != nil {
+					t.Errorf("did not retain %s: %v", id, err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(root, "orphan")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("orphan folder: %v, want removed", err)
+			}
+		})
 	}
-	select {
-	case err := <-orphanDone:
-		if err != nil {
-			t.Fatalf("orphan host exit: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("orphan host survived reconciliation")
-	}
+}
 
-	d := awaitDescriptor(t, dataDir, "keep")
-	transport, err := attach(context.Background(), d, true)
+func TestHostFolderCleanupCollectsPriorBootReceipts(t *testing.T) {
+	data := t.TempDir()
+	current, err := leftoversName()
 	if err != nil {
-		t.Fatalf("kept host is not attachable: %v", err)
+		t.Fatal(err)
+	}
+	prior := leftoversPrefix + "0000000000000000.json"
+	if prior == current {
+		prior = leftoversPrefix + "1111111111111111.json"
+	}
+	for _, fixture := range []struct{ id, receipt string }{
+		{"prior-startup", prior},
+		{"prior-close", prior},
+		{"current-boot", current},
+		{"unknown-boot", leftoversPrefix + "unverified.json"},
+	} {
+		dir := filepath.Join(data, "chat-hosts", fixture.id)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, fixture.receipt), []byte(`[{"pid":123,"start":"fixture"}]`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RemoveClosedFolder(t.Context(), data, "prior-close"); err != nil {
+		t.Errorf("prior boot on close: %v", err)
+	}
+	if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"prior-startup", "prior-close"} {
+		if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s with prior-boot receipt: %v, want removed", id, err)
+		}
+	}
+	for _, id := range []string{"current-boot", "unknown-boot"} {
+		if _, err := os.Stat(filepath.Join(data, "chat-hosts", id)); err != nil {
+			t.Errorf("%s with unverified ownership: %v", id, err)
+		}
+	}
+}
+
+func TestHostFolderCleanupFencesANewLaunch(t *testing.T) {
+	data := t.TempDir()
+	id := "reopening"
+	path := filepath.Join(data, "chat-hosts", id)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openCleanupHostRoot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	started := make(chan struct{})
+	launch := make(chan error, 1)
+	removed, err := removeHostFolder(t.Context(), root, id, func(ctx context.Context, _ string) (bool, error) {
+		lockDir, lockName, err := hostOwnershipLockPath(data, id)
+		if err != nil {
+			return false, err
+		}
+		lock, err := datadirlock.AcquireNamed(ctx, lockDir, lockName, 0)
+		if !errors.Is(err, datadirlock.ErrLocked) {
+			_ = lock.Release()
+			t.Fatalf("cleanup did not hold the mutation lock: %v", err)
+		}
+		go func() {
+			close(started)
+			_, err := reserveLaunchIntent(data, id)
+			launch <- err
+		}()
+		<-started
+		return false, nil
+	}, datadirlock.AcquireNamed)
+	if err != nil || !removed {
+		t.Fatalf("initial folder removal: %v, %v", removed, err)
+	}
+	if err := <-launch; err != nil {
+		t.Fatalf("reopening after cleanup: %v", err)
+	}
+	if err := RemoveClosedFolder(t.Context(), data, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("launch lost its new ownership: %v", err)
+	}
+}
+
+func TestHostFolderCleanupRequiresAdvisoryLocks(t *testing.T) {
+	data := t.TempDir()
+	const id = "unverified"
+	path := filepath.Join(data, "chat-hosts", id)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := openCleanupHostRoot(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	removed, err := removeHostFolder(t.Context(), root, id, nil, func(context.Context, string, string, time.Duration) (*datadirlock.Lock, error) {
+		return nil, datadirlock.ErrUnsupported
+	})
+	if removed || !errors.Is(err, datadirlock.ErrUnsupported) {
+		t.Fatalf("unsupported locking cleanup returned %v, %v", removed, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHostFolderCleanupDoesNotFollowSymlinksOrRemoveInvalidKeys(t *testing.T) {
+	data := t.TempDir()
+	outside := t.TempDir()
+	root := filepath.Join(data, "chat-hosts")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(outside, "keep")
+	if err := os.WriteFile(sentinel, []byte("untouched"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	invalid := filepath.Join(root, "invalid name")
+	if err := os.Mkdir(invalid, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reconcile(t.Context(), data, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{".", "..", "linked", "invalid name"} {
+		if err := RemoveClosedFolder(t.Context(), data, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{root, link, invalid, sentinel} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatalf("protected fixture lost: %v", err)
+		}
+	}
+	alternate := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(alternate, "chat-hosts")); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveClosedFolder(t.Context(), alternate, "keep"); !errors.Is(err, ErrOwnershipInconclusive) {
+		t.Fatalf("symlink root: %v", err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReconcileKeepsLiveHostWithoutDurableOwner(t *testing.T) {
+	dataDir := t.TempDir()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	cfg := Config{SessionID: "live-host", DataDir: dataDir, Workdir: t.TempDir(),
+		Env:  append(os.Environ(), "AO_CHAT_HOST_PROVIDER_HELPER=1"),
+		Argv: []string{os.Args[0], "-test.run=TestProviderHelper"}}
+	go func() { done <- Run(ctx, cfg) }()
+	d := awaitDescriptor(t, dataDir, cfg.SessionID)
+	if err := Reconcile(t.Context(), dataDir, nil, slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveClosedFolder(t.Context(), dataDir, cfg.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	transport, err := attach(t.Context(), d, true)
+	if err != nil {
+		t.Fatalf("live host is not attachable: %v", err)
 	}
 	_ = transport.Stdin.Close()
-	if err := Shutdown(context.Background(), dataDir, "keep"); err != nil {
-		t.Fatalf("shutdown kept host: %v", err)
+	if err := Shutdown(t.Context(), dataDir, cfg.SessionID); err != nil {
+		t.Fatal(err)
 	}
-	<-keepDone
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestDetachedHostStopsWhenItLosesItsDescriptor(t *testing.T) {
@@ -1203,7 +1416,7 @@ func TestAcquireHostLockReclaimsDeadOwner(t *testing.T) {
 func TestOwnershipMutationLockFallsBackWhenAdvisoryLocksUnsupported(t *testing.T) {
 	dataDir := t.TempDir()
 	sessionID := "unsupported-advisory-lock"
-	unsupported := func(context.Context, string, time.Duration) (*datadirlock.Lock, error) {
+	unsupported := func(context.Context, string, string, time.Duration) (*datadirlock.Lock, error) {
 		return nil, fmt.Errorf("lock probe: %w", datadirlock.ErrUnsupported)
 	}
 	first, err := acquireHostOwnershipMutationLockWith(dataDir, sessionID, unsupported)
@@ -1633,6 +1846,13 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 
 	validated := make(chan struct{})
 	continueRetirement := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-continueRetirement:
+		default:
+			close(continueRetirement)
+		}
+	})
 	firstDone := make(chan error, 1)
 	go func() {
 		firstDone <- retirePriorBootHostOwnershipAfterValidation(dataDir, sessionID, func() {
@@ -1646,16 +1866,21 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 		t.Fatal("first retirement did not reach validated ownership")
 	}
 
-	newToken, err := reserveLaunchIntent(dataDir, sessionID)
-	if err != nil {
-		t.Fatal(err)
+	type publication struct {
+		token string
+		err   error
 	}
-	t.Cleanup(func() { clearLaunchIntent(dataDir, sessionID, newToken) })
-	publishDone := make(chan error, 1)
-	go func() { publishDone <- publishLaunchReady(dataDir, sessionID, newToken, os.Getpid()) }()
+	publishDone := make(chan publication, 1)
+	go func() {
+		token, err := reserveLaunchIntent(dataDir, sessionID)
+		if err == nil {
+			err = publishLaunchReady(dataDir, sessionID, token, os.Getpid())
+		}
+		publishDone <- publication{token, err}
+	}()
 	select {
-	case err := <-publishDone:
-		t.Fatalf("replacement readiness crossed stale retirement: %v", err)
+	case result := <-publishDone:
+		t.Fatalf("replacement readiness crossed stale retirement: %v", result.err)
 	case <-time.After(150 * time.Millisecond):
 	}
 
@@ -1668,14 +1893,17 @@ func TestPriorBootRetirementSerializesReplacementPublication(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("first retirement did not finish")
 	}
+	var newToken string
 	select {
-	case err := <-publishDone:
-		if err != nil {
-			t.Fatalf("publish replacement readiness: %v", err)
+	case result := <-publishDone:
+		if result.err != nil {
+			t.Fatalf("publish replacement readiness: %v", result.err)
 		}
+		newToken = result.token
 	case <-time.After(5 * time.Second):
 		t.Fatal("replacement readiness did not publish after retirement")
 	}
+	t.Cleanup(func() { clearLaunchIntent(dataDir, sessionID, newToken) })
 
 	type replacementResult struct {
 		release func()
@@ -2256,5 +2484,135 @@ func TestSharedClaudeIsolatesApprovalsAndReconnect(t *testing.T) {
 	open("c")
 	if awaitDescriptor(t, dir, "c").PID == awaitDescriptor(t, dir, "a").PID {
 		t.Fatal("different accounts shared a host")
+	}
+}
+
+func TestCodexHistoryReplyDoesNotCloseBusySession(t *testing.T) {
+	h := &host{shutdown: make(chan struct{})}
+	s := &pooledSession{host: h, ready: make(chan struct{}, 1)}
+	var log bytes.Buffer
+	p := &providerPool{
+		log:     &log,
+		calls:   map[int64]codexCall{1: {session: s, method: "thread/resume", id: json.RawMessage("42")}},
+		threads: map[string]*pooledSession{"thread": s},
+	}
+	s.pool = p
+	usage := []byte(`{"method":"thread/tokenUsage/updated","params":{"threadId":"thread"}}` + "\n")
+	goal := []byte(`{"method":"thread/goal/cleared","params":{"threadId":"thread"}}` + "\n")
+	reply := []byte(`{"id":1,"result":"` + strings.Repeat("x", maxDetachedBytes) + `"}`)
+	p.dispatchCodex(reply)
+	p.dispatchCodex(usage)
+	p.dispatchCodex(goal)
+	select {
+	case <-h.shutdown:
+		t.Fatal("history response closed the live controller")
+	default:
+	}
+	if len(s.queue) != 3 || !bytes.HasPrefix(s.queue[0].data, []byte(`{"id":42,"result":`)) || !bytes.Equal(s.queue[1].data, usage) || !bytes.Equal(s.queue[2].data, goal) {
+		t.Fatal("lost or reordered frames")
+	}
+	s.send(make([]byte, maxDetachedBytes-s.queued))
+	p.calls[1] = codexCall{session: s, method: "thread/read", id: json.RawMessage("43")}
+	p.dispatchCodex(reply)
+	if len(s.queue) != 5 || s.queued != maxDetachedBytes {
+		t.Fatal("the full notification queue left no room for a reply error")
+	}
+	var rejected codexFrame
+	if err := json.Unmarshal(s.queue[4].data, &rejected); err != nil || string(rejected.ID) != "43" || len(rejected.Error) == 0 {
+		t.Fatal("overlapping read did not receive its own RPC error")
+	}
+	p.dispatchCodex(usage)
+	select {
+	case <-h.shutdown:
+		if !strings.Contains(log.String(), "backlog limit exceeded") || !strings.Contains(log.String(), "incoming_bytes=") || strings.Contains(log.String(), "threadId") {
+			t.Fatalf("expected backlog diagnostics without frame contents, got %q", log.String())
+		}
+	default:
+		t.Fatal("unbounded notifications")
+	}
+}
+
+func TestCodexHistoryPressurePreservesNotificationsDuringDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		writer, reader := net.Pipe()
+		defer reader.Close()
+		defer writer.Close()
+		h := &host{client: writer, shutdown: make(chan struct{})}
+		provider := new(bytes.Buffer)
+		p := &providerPool{
+			owner: &host{stdin: struct {
+				io.Writer
+				io.Closer
+			}{provider, nil}},
+			calls: make(map[int64]codexCall),
+		}
+		s := &pooledSession{pool: p, host: h, ready: make(chan struct{}, 1)}
+		defer s.Close()
+		p.sessions = map[string]*pooledSession{h.token: s}
+		reply := []byte(`{"id":1,"result":"` + strings.Repeat("x", 24<<20) + `"}`)
+		dispatch := func(method, id string) {
+			p.calls[1] = codexCall{session: s, method: method, id: json.RawMessage(id)}
+			p.dispatchCodex(reply)
+		}
+		dispatch("thread/read", "4")
+		dispatch("thread/items/list", "5")
+		event := []byte(`{"method":"account/rateLimits/updated","params":{"data":"` + strings.Repeat("y", 9<<20) + `"}}` + "\n")
+		p.dispatchCodex(event)
+		select {
+		case <-h.shutdown:
+			t.Fatal("overlapping history replies exhausted the notification budget")
+		default:
+		}
+		go s.run()
+		synctest.Wait()
+		dispatch("thread/turns/list", "6")
+		decoder := json.NewDecoder(reader)
+		for _, want := range []struct {
+			id, method string
+			rejected   bool
+		}{
+			{"4", "", false}, {"5", "", true}, {"", "account/rateLimits/updated", false}, {"6", "", true},
+		} {
+			var f codexFrame
+			if err := decoder.Decode(&f); err != nil || string(f.ID) != want.id || f.Method != want.method || (len(f.Error) > 0) != want.rejected {
+				t.Fatalf("got id=%s method=%q error=%s decode=%v, want %+v", f.ID, f.Method, f.Error, err, want)
+			}
+		}
+		synctest.Wait()
+		if s.historyBytes != 0 || s.historyErrorBytes != 0 || s.queued != 0 {
+			t.Fatal("delivered frames still consume queue space")
+		}
+		if _, err := s.Write([]byte(`{"id":7,"method":"thread/read"}`)); err != nil {
+			t.Fatal(err)
+		}
+		var request codexFrame
+		if err := json.Unmarshal(provider.Bytes(), &request); err != nil {
+			t.Fatal(err)
+		}
+		p.dispatchCodex([]byte(`{"id":` + string(request.ID) + `,"result":{}}`))
+		var next codexFrame
+		if err := decoder.Decode(&next); err != nil || string(next.ID) != "7" || string(next.Result) != "{}" {
+			t.Fatalf("next request failed: %v, %v", next, err)
+		}
+	})
+}
+
+func TestCodexHistoryReplyExceedsRemainingQueueBudget(t *testing.T) {
+	h := &host{shutdown: make(chan struct{})}
+	s := &pooledSession{host: h, ready: make(chan struct{}, 1)}
+	p := &providerPool{calls: map[int64]codexCall{1: {session: s, method: "thread/turns/list", id: json.RawMessage("5")}}}
+	s.send(make([]byte, maxDetachedBytes-8))
+	p.dispatchCodex([]byte(`{"id":1,"result":{"data":[]}}`))
+	select {
+	case <-h.shutdown:
+		t.Fatal("read closed the session when the notification queue was nearly full")
+	default:
+	}
+	if len(s.queue) != 2 {
+		t.Fatal("history response lost")
+	}
+	var reply codexFrame
+	if err := json.Unmarshal(s.queue[1].data, &reply); err != nil || string(reply.ID) != "5" || len(reply.Error) != 0 || string(reply.Result) != `{"data":[]}` {
+		t.Fatalf("expected successful history reply, got %s (decode error %v)", s.queue[1].data, err)
 	}
 }

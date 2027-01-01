@@ -144,6 +144,8 @@ type Subscription struct {
 	// The subscription still covers every other root, and Degraded has
 	// already been signalled. Empty when every root is watched.
 	RootErrors []error
+	// TakeGitMetadataChanges drains coalesced roots and reports any unattributed change.
+	TakeGitMetadataChanges func() (roots map[string]struct{}, uncertain bool)
 }
 
 // DescriptorsExhausted reports whether err comes from the process or the

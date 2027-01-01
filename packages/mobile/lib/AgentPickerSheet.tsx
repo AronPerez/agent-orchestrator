@@ -1,12 +1,10 @@
 import { Platform, StyleSheet, Text } from "react-native";
+import { canStartSessions } from "../../shared/session/session-unavailable-agents";
 import { AgentLogo } from "./AgentLogo";
 import type { RankedAgent } from "./agentPicker";
 import { haptics } from "./haptics";
 import { NativePickerList } from "./NativePickerList";
-import type { Theme } from "./theme";
-import { useThemedStyles } from "./ThemeProvider";
-import { SheetHeader } from "./ui";
-import { iconSize, type } from "./tokens";
+import { iconSize } from "./tokens";
 
 // Picks the agent CLI that will run a session.
 //
@@ -40,20 +38,18 @@ export function AgentPickerSheet({
 	title?: string;
 	subtitle?: string;
 }) {
-	const s = useThemedStyles(makeStyles);
 	return (
 		<NativePickerList
-			header={<>
-				<SheetHeader title={Platform.OS === "ios" ? undefined : title} subtitle={subtitle} />
-				{error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
-			</>}
+			title={title}
+			hint={subtitle}
+			alerts={error ? [{ text: error, tone: "error" }] : []}
 			options={agents.map((agent) => ({
 				id: agent.id,
 				title: agent.label,
 				detail: agent.status || undefined,
 				// Amber for something you can act on, muted for a missing install —
 				// desktop's tone split.
-				warn: agent.availability === "auth-unknown" || agent.availability === "needs-auth",
+				warn: canStartSessions(agent.id) && (agent.availability === "auth-unknown" || agent.availability === "needs-auth"),
 				// Genuinely disabled, not just ignored on press. The previous picker
 				// let you tap an unusable agent and silently did nothing.
 				disabled: !agent.selectable,
@@ -74,8 +70,3 @@ export function AgentPickerSheet({
 		/>
 	);
 }
-
-const makeStyles = (t: Theme) =>
-	StyleSheet.create({
-		error: { fontFamily: type.footnote.fontFamily, color: t.red, fontSize: type.footnote.fontSize, lineHeight: type.footnote.lineHeight },
-	});

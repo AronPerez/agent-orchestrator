@@ -78,6 +78,7 @@ type TriggerReviewResponse struct {
 // CancelReviewResponse is the body of cancel (200). reviews carries the
 // PR-scoped review state after running passes have been stopped.
 type CancelReviewResponse struct {
+	Cancelled        *bool                      `json:"cancelled,omitempty" description:"True if this request cancelled a pass or started cancelling it."`
 	ReviewerHandleID string                     `json:"reviewerHandleId"`
 	Reviews          []reviewcore.PRReviewState `json:"reviews"`
 }
@@ -241,6 +242,7 @@ func (c *ReviewsController) trigger(w http.ResponseWriter, r *http.Request) {
 		RejectReviewedHead: in.RejectReviewedHead,
 		Rerun:              in.Rerun,
 		EnableAutoInject:   in.EnableAutoInject,
+		Instructions:       in.Instructions,
 	})
 	if err != nil {
 		writeReviewError(w, r, err)
@@ -318,7 +320,9 @@ func (c *ReviewsController) cancel(w http.ResponseWriter, r *http.Request) {
 	if reviews == nil {
 		reviews = []reviewcore.PRReviewState{}
 	}
+	cancelled := len(res.CancelledRuns) > 0
 	envelope.WriteJSON(w, http.StatusOK, CancelReviewResponse{
+		Cancelled:        &cancelled,
 		ReviewerHandleID: res.ReviewerHandleID,
 		Reviews:          reviews,
 	})

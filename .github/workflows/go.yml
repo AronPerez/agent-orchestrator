@@ -35,7 +35,9 @@ jobs:
   backend-core:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))
     runs-on: ubuntu-latest
-    timeout-minutes: 50
+    # The last long package starts up to 31 minutes in. This leaves Go time to end
+    # a hanging one (-timeout below) and name the test before the job is cut.
+    timeout-minutes: 55
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +97,7 @@ jobs:
         run: |
           packages=$(go list ./... | grep -v -e '/internal/storage/sqlite$' -e '/internal/service/chat$' -e '/internal/session_manager$' -e '/internal/storage/sqlite/store$')
           test -n "$packages"
-          printf '%s\n' "$packages" | xargs go test -race -count=1 -timeout=40m
+          printf '%s\n' "$packages" | xargs go test -race -count=1 -timeout=20m
 
   chat-race:
     if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && (github.base_ref == 'main' || github.base_ref == 'develop'))
@@ -221,6 +223,10 @@ jobs:
       - name: Test SQLite filesystem path identity
         run: go test -race -count=1 -run 'Test(OpenPreservesDataDirectoryCharacters|FragmentPathsKeepDatabasesIsolated|OpenRefusesToHideLegacyDatabase|OpenPrefersExistingIntendedDatabase|DatabaseURIPreservesWindowsPaths)$' ./internal/storage/sqlite
 
+      # The build stamp lets the retry test recognise its own build. No -race: these tests are tagged !race.
+      - name: Test Windows update database copy expiry and reuse
+        run: go test -count=1 -v -timeout=15m -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=windows-ci" -run '^(TestWindowsUpdateCopy.*|TestTrackedUpdateCopyExpiry|TestProtectedUpdateCopyRollsBackWithConversationHistory|TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration|TestUnmanagedFailedMigrationRetryKeepsOneSnapshot|TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot)$' ./internal/storage/sqlite
+
       - name: Test MiniMax Windows auth, native history and restore
         run: go test -race -count=1 -run '^Test(AuthStatus|LocalAuth|NativeHistory|History)' ./internal/adapters/agent/minimaxcode
 
@@ -252,7 +258,7 @@ jobs:
         run: go test -race -count=1 -run '^(TestHostExecutable|TestCommandConfigRoundTrip|TestCommandConfigRejectsIncompleteLaunch|TestWindowsProviderJobReapsGrandchild|TestWindowsHostDescriptorReadAndRemovalDoNotBlockEachOther|TestWindowsHostDescriptorReadsPastMaxPath|TestExtendedLengthPathMatchesOS)$' ./internal/adapters/chatdriver/persistenthost/
 
       - name: Test Windows Chat hibernate and native resume
-        run: go test -race -count=1 -run '^(TestPersistentClaudeACPHibernateAndNativeResume|TestCodexHibernateStopsAppServerAndNativeResumesThread)$' ./internal/adapters/chatdriver/acp/ ./internal/adapters/chatdriver/codexappserver/
+        run: go test -race -count=1 -run '^(TestPersistentClaudeACPHibernateAndNativeResume|TestCodexHibernateStopsAppServerAndNativeResumesThread)$' ./pkg/chatdriver/acp/ ./pkg/chatdriver/codexappserver/
 
       - name: Test Windows background agent commands have no console
         run: go test -race -count=1 -run '^TestBackgroundCommandHasNoConsole$' ./internal/adapters/agent/pi ./internal/adapters/agent/omp ./internal/adapters/agent/primeagent

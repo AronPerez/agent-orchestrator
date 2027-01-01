@@ -29,6 +29,10 @@ func (d liveChat) MessagesHeld(ctx context.Context, id domain.SessionID, deliver
 	return d.svc.MessagesHeld(ctx, id, deliveryID)
 }
 
+func (d liveChat) MessagesHeldSince(ctx context.Context, id domain.SessionID, since time.Time) (bool, error) {
+	return d.svc.MessagesHeldSince(ctx, id, since)
+}
+
 // reportWakes delivers reports into a chat, on a clock the test moves.
 type reportWakes struct {
 	t       *testing.T
@@ -103,7 +107,11 @@ func TestAReportLeavesThePersonsHeldMessagesWaiting(t *testing.T) {
 
 func (q *queuedReports) stuck(id string, target domain.SessionID) {
 	q.t.Helper()
-	now := time.Now().UTC()
+	q.stuckAt(id, target, time.Now().UTC())
+}
+
+func (q *queuedReports) stuckAt(id string, target domain.SessionID, now time.Time) {
+	q.t.Helper()
 	if _, err := q.st.CreateReport(context.Background(), domain.ReportRecord{
 		ID: id, SessionID: q.worker, ProjectID: testProject, TargetSessionID: target, State: domain.ReportStuck, Note: id,
 		CreatedAt: now, AvailableAt: now, DeliveryState: domain.ReportPending, RepeatCount: 1,

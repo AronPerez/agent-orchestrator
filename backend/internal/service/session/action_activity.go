@@ -82,7 +82,7 @@ func (s *Service) recordAction(ctx context.Context, audience domain.SessionID, d
 		return
 	}
 	if !detail.startedAt.IsZero() {
-		detail.OriginTurnID = s.wokenOrigin(ctx, audience, conversation.ID, detail.startedAt)
+		detail.OriginTurnID = s.wokenOrigin(ctx, audience, conversation.ID, detail.startedAt).ID
 	}
 	detail.SourceSessionID = string(audience)
 	detail.DisplayName = capActionText(detail.DisplayName)
@@ -134,59 +134,101 @@ func (s *Service) callerTurn(ctx context.Context, audience domain.SessionID, con
 }
 
 type startedTurnReader interface {
+	turnReader
 	runningTurnLister
 	LastTurnStartedBy(ctx context.Context, conversationID string, at time.Time) (string, error)
 }
 
-// wokenOrigin names the turn that a session audience started itself with no turn
-// running counts for: the last one started by then. The action stays turn-less,
-// so the chat shows it where it happened.
-func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) string {
+// wokenOrigin follows the last message as of the action to the turn that ran it.
+// A terminal session keeps its old chat, whose turns no longer apply.
+func (s *Service) wokenOrigin(ctx context.Context, audience domain.SessionID, conversationID string, at time.Time) domain.ConversationTurn {
 	reader, ok := s.store.(startedTurnReader)
 	if !ok || caller.From(ctx) != string(audience) {
-		return ""
+		return domain.ConversationTurn{}
+	}
+	rec, found, err := s.store.GetSession(ctx, audience)
+	if err != nil || !found || domain.NormalizeSessionMode(rec.Mode) != domain.SessionModeChat {
+		return domain.ConversationTurn{}
 	}
 	running, err := reader.ListVisibleRunningTurnProviderIDs(ctx, conversationID)
 	if err != nil || len(running) > 0 {
-		return ""
+		return domain.ConversationTurn{}
 	}
-	turn, err := reader.LastTurnStartedBy(ctx, conversationID, at)
+	turnID, err := reader.LastTurnStartedBy(ctx, conversationID, at)
 	if err != nil && s.logger != nil {
 		s.logger.Warn("action activity: origin turn lookup failed", "session", audience, "err", err)
 	}
-	return turn
+	return s.turnThatRan(ctx, reader, audience, turnID)
 }
 
-type turnByProviderReader interface {
+type turnReader interface {
+	TurnByID(ctx context.Context, turnID string) (domain.ConversationTurn, error)
 	TurnByProviderID(ctx context.Context, conversationID, providerTurnID string) (domain.ConversationTurn, error)
 }
 
-// CallerTurnID is the one running turn of session when session itself sent the command, else "".
+// CallerTurnID is the turn a command that session itself sent counts for: its one
+// running turn, or with none running the last one started, as an agent that its
+// own background job woke has. It is "" when that is unclear.
 func (s *Service) CallerTurnID(ctx context.Context, session domain.SessionID) string {
-	writer, ok := s.store.(conversationActionWriter)
-	reader, readsTurns := s.store.(turnByProviderReader)
-	if !ok || !readsTurns || session == "" || caller.From(ctx) != string(session) {
+	turn, _ := s.commandTurn(ctx, session)
+	return turn.ID
+}
+
+// TeamRequestTurnID is CallerTurnID for a team request. An orchestrator woken
+// after a Stop no longer works for the stopped goal, whose answers are turned
+// down, so its request names no turn. A turn that was running stays, also when a
+// Stop ends it before the request is stored.
+func (s *Service) TeamRequestTurnID(ctx context.Context, session domain.SessionID) string {
+	turn, woken := s.commandTurn(ctx, session)
+	if woken && (turn.State == domain.TurnStateCancelled || turn.State == domain.TurnStateInterrupted) {
 		return ""
+	}
+	return turn.ID
+}
+
+// commandTurn returns the turn that session's own command counts for, and whether
+// none was running, so that it is the last one started.
+func (s *Service) commandTurn(ctx context.Context, session domain.SessionID) (turn domain.ConversationTurn, woken bool) {
+	writer, ok := s.store.(conversationActionWriter)
+	reader, readsTurns := s.store.(turnReader)
+	if !ok || !readsTurns || session == "" || caller.From(ctx) != string(session) {
+		return domain.ConversationTurn{}, false
 	}
 	conversation, err := writer.ConversationForSession(ctx, session)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNoConversation) && s.logger != nil {
 			s.logger.Warn("caller turn: conversation lookup failed", "session", session, "err", err)
 		}
-		return ""
+		return domain.ConversationTurn{}, false
 	}
 	providerTurnID := s.callerTurn(ctx, session, conversation.ID)
 	if providerTurnID == "" {
-		return ""
+		return s.wokenOrigin(ctx, session, conversation.ID, s.now()), true
 	}
-	turn, err := reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
+	turn, err = reader.TurnByProviderID(ctx, conversation.ID, providerTurnID)
 	if err != nil {
 		if !errors.Is(err, domain.ErrNoConversationTurn) && s.logger != nil {
 			s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
 		}
-		return ""
+		return domain.ConversationTurn{}, false
 	}
-	return turn.ID
+	return turn, false
+}
+
+// turnThatRan returns the turn that took turnID's message along, else its own. Such
+// a message is stamped as started too, but its goal is read at the turn that ran.
+func (s *Service) turnThatRan(ctx context.Context, reader turnReader, session domain.SessionID, turnID string) domain.ConversationTurn {
+	var turn domain.ConversationTurn
+	for next := turnID; next != ""; next = turn.DeliveredWithTurnID {
+		var err error
+		if turn, err = reader.TurnByID(ctx, next); err != nil {
+			if s.logger != nil {
+				s.logger.Warn("caller turn: turn lookup failed", "session", session, "err", err)
+			}
+			return domain.ConversationTurn{}
+		}
+	}
+	return turn
 }
 
 func actionSummary(action string) string {
@@ -234,7 +276,8 @@ func (s *Service) recordSpawnOutcome(ctx context.Context, cfg ports.SpawnConfig,
 		return
 	}
 	audience := cfg.ParentSessionID
-	if audience == "" {
+	// A chat the user opens in a tab is not the parent's action.
+	if audience == "" || cfg.OpensTabChat() && caller.From(ctx) == "" {
 		return
 	}
 	operationID := string(child.ID)

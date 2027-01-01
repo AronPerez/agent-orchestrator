@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -74,5 +75,64 @@ func TestAGoalSentNowIsRecordedFromWhenTheTurnTookIt(t *testing.T) {
 	w.sweepToEnd()
 	if got := goal(); got.State != domain.SwarmDone || got.EndedAt == nil || !got.EndedAt.Equal(ended) {
 		t.Fatalf("after the turn ended: %+v, want done at %v", got, ended)
+	}
+}
+
+// A question asked before the turn took the goal in is the earlier goal's, so
+// only that goal's record waits for the answer.
+func TestOnlyAQuestionAskedAfterTheGoalWasTakenInHoldsItsRecord(t *testing.T) {
+	sentNow := func(w *world, boss domain.SessionID) {
+		_, err := w.store.ReserveQueuedTurnForPromotion(w.ctx, w.convs[boss], "goal", w.tick())
+		w.must(err)
+		w.must(w.store.CompleteQueuedTurnPromotion(w.ctx, w.convs[boss], "goal", "provider-first", domain.ConversationActivity{
+			ID: "steer", Kind: domain.ActivityKindSystem, Status: domain.ActivityStatusCompleted, Detail: []byte(`{}`),
+		}, w.tick()))
+	}
+	inABatch := func(w *world, boss domain.SessionID) {
+		batch, err := w.store.ClaimQueuedBatch(w.ctx, w.convs[boss], false, 0, w.tick())
+		w.must(err)
+		if len(batch) != 1 || batch[0].TurnID != "goal" {
+			t.Fatalf("claimed %+v, want the goal", batch)
+		}
+		w.must(w.store.MarkQueuedBatchStarted(w.ctx, w.convs[boss], []string{"goal"}, w.tick()))
+		w.must(w.store.CompleteQueuedBatch(w.ctx, w.convs[boss], []string{"goal"}, "provider-first", "steer", w.tick()))
+	}
+	for name, tc := range map[string]struct {
+		takeIn     func(*world, domain.SessionID)
+		askedAfter bool
+		want       domain.SwarmState
+	}{
+		"sent now, asked before":   {takeIn: sentNow, want: domain.SwarmDone},
+		"sent now, asked after":    {takeIn: sentNow, askedAfter: true, want: domain.SwarmOpen},
+		"in a batch, asked before": {takeIn: inABatch, want: domain.SwarmDone},
+		"in a batch, asked after":  {takeIn: inABatch, askedAfter: true, want: domain.SwarmOpen},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			boss := w.session("shop", domain.KindOrchestrator, "boss")
+			w.goal(boss, "first", domain.ConversationMessage{})
+			w.run("first")
+			w.goal(boss, "goal", domain.ConversationMessage{})
+			ask := func() { w.ask(boss, "", "ask", domain.ActivityKindUserInput) }
+			if !tc.askedAfter {
+				ask()
+			}
+			tc.takeIn(w, boss)
+			if tc.askedAfter {
+				ask()
+			}
+			w.settle("first", domain.TurnStateCompleted)
+			w.reader.goals[boss] = status("done", "first", boss)
+			w.sweepFor(20*time.Second, nil)
+			for _, got := range w.swarms(domain.SwarmFilter{}) {
+				want := tc.want
+				if got.TurnID == "first" {
+					want = domain.SwarmOpen
+				}
+				if got.State != want {
+					t.Errorf("record of %q = %s, want %s", got.TurnID, got.State, want)
+				}
+			}
+		})
 	}
 }

@@ -46,6 +46,10 @@ func (m *Manager) SessionStatusReadiness(rec domain.SessionRecord) string {
 		}
 		return "ready"
 	}
+	return m.startupStatusReadinessLocked()
+}
+
+func (m *Manager) startupStatusReadinessLocked() string {
 	select {
 	case <-m.startupBackgroundReconcileDone:
 		if m.statusRecoveryFailed {
@@ -55,6 +59,22 @@ func (m *Manager) SessionStatusReadiness(rec domain.SessionRecord) string {
 	default:
 	}
 	return "checking"
+}
+
+// ChatControllerStopped reports a chat with no live controller and no check of its
+// agent under way, so nobody can answer it. It does not prove the agent is gone.
+func (m *Manager) ChatControllerStopped(id domain.SessionID) bool {
+	if m.chat == nil {
+		return false
+	}
+	m.statusRecoveryMu.RLock()
+	result, found := m.statusRecoveries[id]
+	checking := result.pending
+	if !found {
+		checking = m.startupStatusReadinessLocked() == "checking"
+	}
+	m.statusRecoveryMu.RUnlock()
+	return !checking && !m.chat.HasLiveChatController(id)
 }
 
 // statusRecoveryPending reports a check of the session's agent still under
