@@ -92,7 +92,9 @@ export type SwarmViewState = {
 	speed?: 1 | 2 | 4 | 8;
 	/** The entry Fleet stands on; absent follows the newest. */
 	at?: string;
+	/** The newest entry when the list of conversations was last looked at. */
 	seen?: SwarmFeedMark;
+	/** The newest entry read in each conversation. */
 	read?: Record<string, SwarmFeedMark>;
 	/** Whose latest message Fleet shows in place of a step. */
 	picked?: string;

@@ -501,7 +501,7 @@ describe("Swarm conversations", () => {
 		expect(onViewResult).toHaveBeenCalled();
 	});
 
-	it("draws a sent message without its sender's tag, as the chat does, here and in Replay", async () => {
+	it("draws a sent message without its sender's tag, as the chat does, here and in Fleet", async () => {
 		const between = { from: filterWorker, to: keyboardWorker };
 		service.write(feedEntry(1, { ...between, text: "[from w9] Not the sender's tag." }), feedEntry(2, { ...between, text: "[from w1] Please number the steps" }));
 		panel();
@@ -530,7 +530,9 @@ describe("Swarm conversations", () => {
 		await openTab("Fleet");
 		expect(await screen.findByText("Some updates are missing.")).toBeInTheDocument();
 		// The deleted worker has no box.
-		expect(screen.queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
+		const fleet = screen.getByRole("tabpanel", { name: "Fleet" });
+		expect(within(fleet).queryByRole("treeitem", { name: /^Keyboard review/ })).not.toBeInTheDocument();
+		expect(within(fleet).getByRole("treeitem", { name: /^Size filter/ })).toBeInTheDocument();
 	});
 });
 
