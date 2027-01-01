@@ -3936,6 +3936,7 @@ describe("browser:clear", () => {
 		["set a #hash while it loaded", (page) => { moveInPage(page, `${url}#start`); arrive(page, `${url}#start`); }],
 		["was reloaded by its server after a click", (page) => { arrive(page, url); press(page); arrive(page, url); }],
 		["was only clicked", (page) => { arrive(page, url); press(page); }],
+		["was clicked before it arrived, and redirected", (page) => { press(page); arrive(page, "about:blank"); arrive(page, url); arrive(page, `${url}login`); }],
 	])("still takes a preview along that %s", async (_case, happens) => {
 		const { invoke, viewId, shown, tabs, views } = await openPreview();
 		await shown;
@@ -4004,6 +4005,21 @@ describe("browser:clear", () => {
 		await down.invoke("browser:navigate", { viewId, url, preview: true });
 		await down.invoke("browser:clear", viewId);
 		expect(await down.invoke("browser:getTabs", viewId)).toMatchObject({ tabs: [] });
+	});
+
+	it.each([true, false])("still knows the preview after a profile switch that sends it to a sign-in (opened for it: %s)", async (own) => {
+		const profile: BrowserProfile = { id: "11111111-1111-4111-8111-111111111111", name: "Work", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+		const { host, invoke, views } = setupTabHost(fakeBrowserProfileStore(profile, { "sess-1": profile.id }));
+		const { viewId } = (await invoke("browser:ensure", "sess-1", !own)) as BrowserNavState;
+		await invoke("browser:navigate", { viewId, url, preview: true });
+		arrive(views[0], url);
+		press(views[0]);
+		await host.switchProfile(viewId, null);
+		const page = views.at(-1)!;
+		expect(page).not.toBe(views[0]);
+		arrive(page, `${url}login`);
+		await invoke("browser:clear", viewId);
+		expect(await invoke("browser:getTabs", viewId)).toMatchObject({ tabs: own ? [] : [{ id: "t1", url: "about:blank" }] });
 	});
 
 	describe("with the preview still loading in a tab that was already there", () => {

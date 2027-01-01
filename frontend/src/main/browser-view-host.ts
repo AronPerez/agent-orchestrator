@@ -1002,8 +1002,11 @@ export function createBrowserViewHost(
     // Another page after the person's press or key is theirs, and no longer the
     // preview. A redirect, a reload or a move of the page's own is still the preview.
     const previewMoved = (url: string): void => {
-      if (!entry.preview) return;
-      if (entry.preview.personActed && url !== entry.preview.url) entry.preview = undefined;
+      if (!entry.preview || url === "about:blank") return;
+      const { own, personActed, url: shown } = entry.preview;
+      // A press in its own tab before its first page was there was not on a page of the person's.
+      if (own && !shown) entry.preview = { own, url };
+      else if (personActed && url !== shown) entry.preview = undefined;
       else entry.preview.url = url;
     };
     view.webContents.on("did-navigate", (_event, url) => {
@@ -3716,7 +3719,7 @@ export function createBrowserViewHost(
   // agentTab and viewer: an agent tab's binding and, until it is first shown,
   // its viewer (BrowserEntry). They are kept as is: its address says nothing
   // while its host is away.
-  type SavedBrowserTab = { tabId: string; url?: string; agentTab?: string; viewer?: string };
+  type SavedBrowserTab = { tabId: string; url?: string; agentTab?: string; viewer?: string; preview?: { own: boolean } };
 
   const disposeSessionTabs = (session: BrowserSessionEntry, keepDrawn?: BrowserEntry): void => {
     options.credentialFiller?.forget(session.sessionId);
@@ -3738,16 +3741,19 @@ export function createBrowserViewHost(
   ): SavedBrowserTab[] =>
     [...session.tabs.values()].map((entry) => {
       const { tabId, agentTab, viewer } = entry;
+      // Not where its page was: the other profile may send it to a sign-in first.
+      const preview = entry.preview && { own: entry.preview.own };
       try {
         const url = entry.view.webContents.getURL();
         return {
           tabId,
           agentTab,
           viewer,
+          preview,
           ...(isAllowedBrowserURL(url, options.rendererOrigin) ? { url } : {}),
         };
       } catch {
-        return { tabId, agentTab, viewer };
+        return { tabId, agentTab, viewer, preview };
       }
     });
 
@@ -3777,6 +3783,7 @@ export function createBrowserViewHost(
       // An agent tab stays one, bound to the same page.
       entry.agentTab = saved.agentTab;
       entry.viewer = saved.viewer;
+      entry.preview = saved.preview && { ...saved.preview };
     }
     session.nextTabNumber = Math.max(nextTabNumber, highestTabNumber + 1);
     // Activate before reloading: pages can take seconds to load in the new
