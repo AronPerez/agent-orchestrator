@@ -1,0 +1,1 @@
+../../../../../../frontend/scripts/prepare-cloudflared.mjs

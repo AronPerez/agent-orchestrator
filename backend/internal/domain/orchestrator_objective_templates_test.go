@@ -2,11 +2,12 @@ package domain
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 func TestObjectiveTemplateDefaults(t *testing.T) {
@@ -34,7 +35,7 @@ func TestObjectiveTemplateDefaults(t *testing.T) {
 }
 
 func TestEveryReadyObjectiveComesSetUp(t *testing.T) {
-	source, err := os.ReadFile(filepath.FromSlash("../../../frontend/src/renderer/components/projectbots/orchestrator-objectives.ts"))
+	source, err := os.ReadFile(repofile.Path(t, "frontend/src/renderer/components/projectbots/orchestrator-objectives.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

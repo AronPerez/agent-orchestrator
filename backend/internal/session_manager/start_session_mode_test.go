@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 func TestResolveSessionModeKeepsProjectPinForOrchestrators(t *testing.T) {
@@ -32,7 +33,7 @@ func TestResolveSessionModeKeepsProjectPinForOrchestrators(t *testing.T) {
 // precedence, against the same cases (the control plane's internal/domain), so a change to
 // either side fails the other's test until both agree.
 func TestStartSessionModeMatchesTheSharedCases(t *testing.T) {
-	raw, err := os.ReadFile("../../../contracts/session-start-interface.json")
+	raw, err := os.ReadFile(repofile.Path(t, "contracts/session-start-interface.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

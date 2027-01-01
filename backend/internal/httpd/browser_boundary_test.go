@@ -25,6 +25,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 	shelltermsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/shellterm"
 	"github.com/aoagents/agent-orchestrator/backend/internal/terminal"
 )
@@ -370,7 +371,7 @@ func TestBrowserBoundaryElectron(t *testing.T) {
 		router.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
-	script, err := filepath.Abs("../../../frontend/scripts/browser-boundary.integration.cjs")
+	script, err := filepath.Abs(repofile.Path(t, "frontend/scripts/browser-boundary.integration.cjs"))
 	if err != nil {
 		t.Fatal(err)
 	}

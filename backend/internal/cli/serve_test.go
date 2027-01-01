@@ -19,6 +19,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 	"github.com/aoagents/agent-orchestrator/backend/internal/sessionenv"
 )
@@ -223,7 +224,7 @@ func TestTelemetryOptedOutReadsAppMarker(t *testing.T) {
 
 // Source builds must have no production telemetry credentials.
 func TestServePostHogKeyMatchesDesktopApp(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "frontend", "src", "shared", "posthog-config.ts"))
+	src, err := os.ReadFile(repofile.Path(t, "frontend/src/shared/posthog-config.ts"))
 	if err != nil {
 		t.Skipf("frontend source not available: %v", err)
 	}

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 type managedBinaryInstallerFunc func(context.Context, ports.ManagedBinaryDownload) (string, error)
@@ -174,7 +174,7 @@ func TestCloudflaredPinMatchesTheMacOSBundle(t *testing.T) {
 	if PinnedCloudflared != (mobilebridge.CloudflaredVersion{2026, 10, 2}) {
 		t.Fatalf("PinnedCloudflared = %v", PinnedCloudflared)
 	}
-	script, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "frontend", "scripts", "prepare-cloudflared.mjs"))
+	script, err := os.ReadFile(repofile.Path(t, "frontend/scripts/prepare-cloudflared.mjs"))
 	if errors.Is(err, os.ErrNotExist) {
 		t.Skip("fork desktop does not bundle cloudflared; backend download pins are tested independently")
 	}

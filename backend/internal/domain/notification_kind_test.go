@@ -2,9 +2,10 @@ package domain
 
 import (
 	"os"
-	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 func TestNotificationKind(t *testing.T) {
@@ -32,7 +33,7 @@ func TestNotificationKind(t *testing.T) {
 // kind the apps put it in. A type with its own switches must fall under no kind
 // the apps offer, so muting one of those never silences it.
 func TestNotificationKindMatchesTheApps(t *testing.T) {
-	src, err := os.ReadFile(filepath.Join("..", "..", "..", "packages", "shared", "notifications", "kinds.ts"))
+	src, err := os.ReadFile(repofile.Path(t, "packages/shared/notifications/kinds.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

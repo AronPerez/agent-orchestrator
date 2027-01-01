@@ -1,0 +1,1 @@
+../../../../../../../packages/product-ui/src/agent-capabilities.ts

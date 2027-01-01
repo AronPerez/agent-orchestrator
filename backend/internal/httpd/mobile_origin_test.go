@@ -20,6 +20,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd/controllers"
 	"github.com/aoagents/agent-orchestrator/backend/internal/mobilebridge"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 // The real pairing service runs with counted collaborators: no LAN exposure,
@@ -217,7 +218,7 @@ func TestMobileControlOriginElectron(t *testing.T) {
 		router.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
-	script, err := filepath.Abs("../../../frontend/scripts/mobile-control-origin.integration.cjs")
+	script, err := filepath.Abs(repofile.Path(t, "frontend/scripts/mobile-control-origin.integration.cjs"))
 	if err != nil {
 		t.Fatal(err)
 	}

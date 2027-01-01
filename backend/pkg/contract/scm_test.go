@@ -3,15 +3,14 @@ package contract_test
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 )
 
@@ -65,8 +64,7 @@ func TestSCMContractJSONUsesProviderNeutralFields(t *testing.T) {
 }
 
 func TestSharedSCMVocabulariesAndCloudReadRoutesMatch(t *testing.T) {
-	repoRoot := scmRepoRoot(t)
-	specData, err := os.ReadFile(filepath.Join(repoRoot, "contracts", "cloud", "openapi.yaml"))
+	specData, err := os.ReadFile(repofile.Path(t, "contracts/cloud/openapi.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +89,7 @@ func TestSharedSCMVocabulariesAndCloudReadRoutesMatch(t *testing.T) {
 		}
 	}
 
-	productData, err := os.ReadFile(filepath.Join(repoRoot, "packages", "product-ui", "src", "scm-models.ts"))
+	productData, err := os.ReadFile(repofile.Path(t, "packages/product-ui/src/scm-models.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,15 +147,6 @@ func TestSharedSCMVocabulariesAndCloudReadRoutesMatch(t *testing.T) {
 			}
 		})
 	}
-}
-
-func scmRepoRoot(t *testing.T) string {
-	t.Helper()
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate test file")
-	}
-	return filepath.Join(filepath.Dir(currentFile), "..", "..", "..")
 }
 
 func typescriptStringArray(t *testing.T, data []byte, name string) []string {
