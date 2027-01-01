@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { useNavigate } from "@tanstack/react-router";
 import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
@@ -118,7 +119,7 @@ function ConversationQuestion({ update, asker, hostId, onOpen }: { update: Swarm
 		queryKey: swarmPageKey(hostId, sessionId),
 		queryFn: async () => {
 			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", { params: { path: { sessionId }, query: { limit: 100 } } });
-			if (error || !data) throw new Error("Conversation unavailable");
+			if (error || !data) throw new AoError("SWARM_CONVERSATION_UNREADABLE", "conversation unreadable");
 			return data;
 		},
 		retry: false,
