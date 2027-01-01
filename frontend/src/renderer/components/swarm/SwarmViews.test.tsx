@@ -133,7 +133,7 @@ describe("Swarm conversations", () => {
 		panel();
 		await openTab("Updates");
 		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
-		await openConversation(/^Size filter, Orchestrator/);
+		await openConversation(/^Orchestrator, Size filter/);
 		expect(within(lines()[0]!).queryByRole("button")).not.toBeInTheDocument();
 		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
 
@@ -316,13 +316,15 @@ describe("Swarm conversations", () => {
 		expect(within(lines()[1]!).getByRole("button")).toBeInTheDocument();
 
 		await openTab("Replay");
-		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
+		expect(await screen.findByText("Some updates are missing.")).toBeInTheDocument();
 		// The deleted worker has no box.
 		expect(screen.queryByRole("button", { name: "Show Keyboard review in Workers" })).not.toBeInTheDocument();
 	});
 });
 
 describe("Swarm conversations of one worker", () => {
+	afterEach(() => vi.useRealTimers());
+
 	it("opens from its row in Workers, names it, and keeps it through an open pair until all are shown", async () => {
 		service.write(feedEntry(1), feedEntry(2, { to: keyboardWorker }), feedEntry(3, { from: filterWorker, to: keyboardWorker }));
 		panel();
