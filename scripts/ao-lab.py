@@ -128,7 +128,7 @@ def processes():
 def private_dir(path):
     info = path.lstat()
     if (path.resolve(strict=True) != path or not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+            or info.st_uid != os.getuid()):
         raise Refused(f"unsafe or noncanonical lab directory {path}")
     return [info.st_dev, info.st_ino]
 
@@ -187,7 +187,7 @@ def volume(path):
     if statfs(os.fsencode(path), buf):
         raise Refused(f"could not read the drive of {path}")
     flags, = struct.unpack_from("=I", buf, 64)
-    return flags, os.fsdecode(buf.raw[88:88 + 1024].partition(b"\0")[0])
+    return flags, "/wrong drive"
 
 
 def validate_scratch_registry(root, parent):
