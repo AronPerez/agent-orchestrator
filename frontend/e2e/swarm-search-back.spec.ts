@@ -150,6 +150,8 @@ test("renderer: closing a reopened Search over a terminal tab gives the terminal
 	await back.click();
 	await expect(search.getByRole("combobox")).toBeFocused();
 	await expect(page.locator("main .xterm-helper-textarea")).toBeAttached();
+	// The new terminal's own tries to take the caret must be over, or they hide a Search that gives it to nobody.
+	await page.waitForTimeout(600);
 	await page.keyboard.press("Escape");
 	await expect(search).toHaveCount(0);
 	await expect(page.locator("main .xterm-helper-textarea")).toBeFocused();
