@@ -4527,6 +4527,32 @@ it("keeps oversized excerpt sends in the draft and translates the error", async 
 	}
 });
 
+it.each([
+	["an empty box", {}, "enter", "queue", "Ask anything, / for skills, @ for context", "Frag, was du willst, / für Skills, @ für Kontext"],
+	["a turn that Enter steers", { willQueue: true, canSteer: true }, "enter", "steer", /^Steer the agent, or (⌘|Ctrl\+)Enter to queue$/, /^Agenten steuern oder mit (⌘|Ctrl\+)Enter einreihen$/],
+	["a turn that the next message steers", { willQueue: true, canSteer: true }, "mod-enter", "steer", "Next message you send will steer the agent", "Deine nächste Nachricht steuert den Agenten"],
+	["a turn that Enter queues behind", { willQueue: true, canSteer: true }, "enter", "queue", /^Queue a follow-up, or (⌘|Ctrl\+)Enter to steer$/, /^Folgenachricht einreihen oder mit (⌘|Ctrl\+)Enter steuern$/],
+	["a turn that the next message queues behind", { willQueue: true, canSteer: true }, "mod-enter", "queue", "Next message you send will be queued", "Deine nächste Nachricht wird in die Warteschlange gestellt"],
+	["a turn that cannot be steered", { willQueue: true }, "enter", "queue", "Next message you send will be queued", "Deine nächste Nachricht wird in die Warteschlange gestellt"],
+	["an agent that is not connected", { disabled: true }, "enter", "queue", "The controller is not connected", "Der Controller ist nicht verbunden"],
+] as const)("says what the message box is for in the selected language: %s", async (_name, props, chatSendKeyMode, chatFollowUpMode, english, german) => {
+	const before = useUiStore.getState();
+	useUiStore.setState({ chatSendKeyMode, chatFollowUpMode });
+	const view = render(<ChatComposer onSend={vi.fn()} onSteer={vi.fn()} {...props} />);
+	try {
+		const field = screen.getByLabelText("Message the agent");
+		expect(field).toHaveAccessibleDescription(english);
+		await act(async () => { await appI18n.changeLanguage("de"); });
+		expect(field).toHaveAccessibleDescription(german);
+		// The old words fade out first.
+		await waitFor(() => expect(drawnPlaceholder(field)).toMatch(german));
+	} finally {
+		view.unmount();
+		await appI18n.changeLanguage("en");
+		useUiStore.setState({ chatSendKeyMode: before.chatSendKeyMode, chatFollowUpMode: before.chatFollowUpMode });
+	}
+});
+
 it("shows restored composer recovery notices and actions in the selected language", async () => {
 	const sessionId = "composer-localized-recovery";
 	prepareChatComposerDelivery(sessionId, { kind: "send", composerText: "bonjour", attachments: [], requestText: "bonjour", clientMessageId: "fr-recovery" });

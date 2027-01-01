@@ -340,14 +340,15 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// wait still makes this daemon exit 75.
 	installerShutdownTimeout := max(cfg.ShutdownTimeout, cmp.Or(cfg.InstallerShutdownTimeout, systeminstall.DefaultShutdownTimeout()))
 	steps.done(stepPrepare)
-	dataDirLock, err := lockDataDir(context.Background(), cfg.DataDir, dataDirTakeoverWait(cfg.ShutdownTimeout, installerShutdownTimeout), log)
+	status := newStartupStatus(cfg.RunFilePath, log)
+	dataDirLock, err := lockDataDirReporting(context.Background(), cfg.DataDir, dataDirTakeoverWait(cfg.ShutdownTimeout, installerShutdownTimeout), log, status.reportLockWait)
+	status.clear()
 	if err != nil {
 		return err
 	}
 	steps.done(stepLockWait)
 	openLogFile(cfg.DataDir)
 	defer func() { _ = dataDirLock.Release() }()
-	status := newStartupStatus(cfg.RunFilePath, log)
 	status.clearLeftover(dataDirLock)
 
 	// Only the exclusive daemon can reclaim profiles left by an interrupted helper.
@@ -3024,6 +3025,11 @@ func dataDirTakeoverWait(shutdownTimeout, installerShutdownTimeout time.Duration
 // to wait for that process to exit, then refuses to start. On a file system
 // that cannot lock it returns a nil lock (Release is a no-op) and no error.
 func lockDataDir(ctx context.Context, dataDir string, wait time.Duration, log *slog.Logger) (*datadirlock.Lock, error) {
+	return lockDataDirReporting(ctx, dataDir, wait, log, func() {})
+}
+
+// lockDataDirReporting also calls onWait once when it has to wait.
+func lockDataDirReporting(ctx context.Context, dataDir string, wait time.Duration, log *slog.Logger, onWait func()) (*datadirlock.Lock, error) {
 	lock, err := datadirlock.Acquire(ctx, dataDir, 0)
 	if errors.Is(err, datadirlock.ErrUnsupported) {
 		// Some NFS, SMB and FUSE mounts cannot lock files. Start unguarded, as AO
@@ -3035,6 +3041,7 @@ func lockDataDir(ctx context.Context, dataDir string, wait time.Duration, log *s
 		return lock, err
 	}
 	log.Warn("waiting for another AO process to release the data dir", "err", err, "wait", wait)
+	onWait()
 	start := time.Now()
 	lock, err = datadirlock.Acquire(ctx, dataDir, wait)
 	if errors.Is(err, datadirlock.ErrLocked) {

@@ -6,8 +6,10 @@
 ## Description
 
 <!-- max-chars: 40 -->
-<!--- Say what changed in a few words. Show the rest with the diagram that fits: sequence, class, state or -->
-<!--- architecture (boxes and arrows). A mermaid code block is easiest: GitHub draws it and it is not counted. -->
+<!--- Say what changed in a few words. Show how it works with the UML diagram that fits, in a mermaid code block: -->
+<!--- sequenceDiagram, stateDiagram-v2, classDiagram or erDiagram. It is not counted. No flowchart, no notes. -->
+<!--- Nothing to draw? Leave the diagram out. -->
+<!--- Test results, known gaps and the strongest objection go in one comment on the pull request, not here. -->
 <!--- Architecture guide (attach an exported picture): https://sequencediagram.org/architectureinstructions.html -->
 
 ## How Has This Been Tested?

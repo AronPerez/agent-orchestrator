@@ -6,7 +6,7 @@ export const SLOW_DAEMON_START_MESSAGE =
 export const STARTUP_PROGRESS_FILE = "starting.json";
 export const STARTUP_PROGRESS_FRESH_MS = 15_000;
 
-export type DaemonStartupProgress = { phase: "database_backup"; percent: number | null };
+export type DaemonStartupProgress = { phase: NonNullable<DaemonStatus["startupPhase"]>; percent: number | null };
 
 type SlowDaemonStartupInput = {
 	output: string;
@@ -46,7 +46,8 @@ export function parseStartupProgress(contents: string, nowMs: number): DaemonSta
 	} catch {
 		return null;
 	}
-	if (file?.phase !== "database_backup" || typeof file.updatedAt !== "string") return null;
+	if (file?.phase !== "database_backup" && file?.phase !== "lock_wait") return null;
+	if (typeof file.updatedAt !== "string") return null;
 	const ageMs = nowMs - Date.parse(file.updatedAt);
 	// Written so that an unparseable date (NaN) is rejected too.
 	if (!(Math.abs(ageMs) <= STARTUP_PROGRESS_FRESH_MS)) return null;
@@ -66,12 +67,6 @@ export function withStartupProgress(status: DaemonStatus, progress: DaemonStartu
 		...(phase === undefined ? {} : { startupPhase: phase }),
 		...(percent === undefined ? {} : { startupPercent: percent }),
 	};
-}
-
-export function startupProgressMessage(progress: DaemonStartupProgress): string {
-	return progress.percent === null
-		? "AO is backing up its database before updating. A large database can take a few minutes."
-		: `AO is backing up its database before updating: ${progress.percent}% done.`;
 }
 
 function startupDetails(input: SlowDaemonStartupInput): string {

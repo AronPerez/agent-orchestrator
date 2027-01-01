@@ -856,8 +856,18 @@ describe("SettingsDialog", () => {
 		renderSettingsDialog();
 
 		expect(await screen.findByTestId("settings-page")).toBeInTheDocument();
-		await userEvent.keyboard("{Escape}");
-		await vi.waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+		const leaked = vi.fn();
+		const onWindowEscape = (event: KeyboardEvent) => {
+			if (event.key === "Escape" && !event.defaultPrevented) leaked();
+		};
+		window.addEventListener("keydown", onWindowEscape);
+		try {
+			await userEvent.keyboard("{Escape}");
+			await vi.waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+			expect(leaked).not.toHaveBeenCalled();
+		} finally {
+			window.removeEventListener("keydown", onWindowEscape);
+		}
 
 		useUiStore.getState().openGlobalSettings("general");
 		await screen.findByRole("button", { name: "Back" });

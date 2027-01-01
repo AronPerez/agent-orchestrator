@@ -66,7 +66,7 @@ Review the draft and attachments before submitting. A clear observation is usefu
 
 ### Pull requests
 
-GitHub fills in a [template](.github/pull_request_template.md). Keep its four headings, write a few words under each and explain the rest in a diagram. The [guide](.agents/skills/pr-description/SKILL.md) says what a reviewer needs to know.
+GitHub fills in a [template](.github/pull_request_template.md). Keep its four headings, write a few words under each, show how it works in a UML diagram and put the details in one comment. The [guide](.agents/skills/pr-description/SKILL.md) says what a reviewer needs to know.
 Also follow **PR hygiene** in [AGENTS.md](AGENTS.md): branch from `main`, one issue per PR, conventional commits, explain intentional omissions, and keep CI green for the area you touched.
 
 #### The PR description check
@@ -78,6 +78,11 @@ Every PR into `develop` runs the **PR description** check. It fails when:
   today. Only what a reader sees counts: mermaid diagrams, pictures, attached
   videos, link addresses, table lines, bold and code marks, comments and the
   closing "Generated with Claude Code" line are free. Change a limit in the template.
+- a mermaid diagram is not a `sequenceDiagram`, `stateDiagram-v2`,
+  `classDiagram` or `erDiagram`, holds a note, or has a line over 80
+  characters. Leave the diagram out when there is nothing to draw. For an
+  architecture overview, attach a picture. Test results,
+  known gaps and objections go in one comment on the PR, which is not checked.
 - a ready PR changes a screen (a `.tsx` or `.css` file in the desktop renderer,
   the mobile app or the shared UI, tests aside) without a picture or recording.
   Attach one with `gh pr edit <number> --attach ./after.png`, or write a line
@@ -89,7 +94,7 @@ job: it still has the old text. PRs opened before the start time in
 `chore: sync ...` PR needs the headings but no picture.
 
 From that start time, Claude Code and Codex also refuse a `gh pr create` whose
-`--body-file` lacks a heading or is over a limit, before the PR is public.
+`--body-file` breaks one of the first three rules, before the PR is public.
 Codex skips the hook until you trust it, once per computer: run `codex` in
 your main checkout, open `/hooks` and trust it. Codex accounts added in
 Orchestrator share that trust. Everything else relies on the check.

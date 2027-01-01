@@ -77,6 +77,9 @@ func RedactError(err error, configured map[string]string) error {
 			UpdateCommand: tooOld.UpdateCommand,
 		}
 	}
+	if setting, value, refused := ports.RefusedChatSetting(err); refused {
+		redacted.refused = &ports.ChatStartRefusedError{Setting: setting, Value: RedactValues(value, configured), Cause: errors.New(message)}
+	}
 	// A failure cause is a fixed name chosen by AO, never user text, so it is
 	// copied across for spawn telemetry. Only an error that had one gets the
 	// method: callers treat any FailureCause they find as real.
@@ -89,11 +92,12 @@ func RedactError(err error, configured map[string]string) error {
 
 // redactedError deliberately has no Unwrap so the original cannot be reached.
 // agentVersion is a redacted copy, so an agent too old for Chat still maps to
-// its update-required response.
+// its update-required response. refused is one too, for the answer to a review.
 type redactedError struct {
 	message      string
 	cause        error
 	agentVersion *ports.ChatAgentVersionError
+	refused      *ports.ChatStartRefusedError
 }
 
 func (e redactedError) Error() string { return e.message }
@@ -101,6 +105,10 @@ func (e redactedError) Error() string { return e.message }
 func (e redactedError) Is(target error) bool { return errors.Is(e.cause, target) }
 
 func (e redactedError) As(target any) bool {
+	if refused, ok := target.(**ports.ChatStartRefusedError); ok && e.refused != nil {
+		*refused = e.refused
+		return true
+	}
 	tooOld, ok := target.(**ports.ChatAgentVersionError)
 	if !ok || e.agentVersion == nil {
 		return false

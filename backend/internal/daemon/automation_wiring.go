@@ -51,6 +51,10 @@ type automationSessions struct {
 	manager sessionLifecycle
 }
 
+func (s automationSessions) StoppedAgentMayRun(rec domain.SessionRecord) bool {
+	return s.manager.StoppedAgentMayRun(rec)
+}
+
 func (s automationSessions) SendAutomationPrompt(ctx context.Context, id domain.SessionID, message, clientMessageID, automationName, ownerID string) error {
 	return s.manager.SendAutomationPrompt(ctx, id, message, clientMessageID, automationName, ownerID)
 }
