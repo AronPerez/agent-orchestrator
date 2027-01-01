@@ -219,6 +219,7 @@ func daemonShutdownContext() (ctx context.Context, cancelWorkers, stopSignals co
 // Run starts the daemon and blocks until it exits. SIGINT/SIGTERM drive
 // graceful shutdown through the HTTP server and background workers.
 func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr error) {
+	serviceStartedAt := time.Now().UTC()
 	// ao.daemon.ready's steps start here, so config loading and data
 	// directory preparation count toward the prepare step.
 	steps := newStartupSteps(time.Now(), time.Now)
@@ -403,7 +404,9 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 			}
 		}
 	}()
-	if _, err := store.RequeueClaimedReports(context.Background()); err != nil {
+	if _, err := store.RecoverReportClaims(context.Background(), serviceStartedAt, func(id domain.SessionID, turn string) bool {
+		return sessionmanager.MovedQueueHasTurn(cfg.DataDir, id, turn)
+	}); err != nil {
 		return errors.Errorf("recover report delivery claims: %w", err)
 	}
 	steps.done(stepStoreOpen)
@@ -1241,9 +1244,10 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		unregister: sessionSvc.UnregisterArtifact,
 	}
 	reportCoordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{
-		Store:    store,
-		Delivery: reportSemanticDelivery{chat: chatSvc, sessions: reportSessions, store: store, delivered: chatSvc},
-		Held:     orchestratorevent.PausedCheck(store, settingsSvc.OrchestratorMode),
+		Store:            store,
+		Delivery:         reportSemanticDelivery{chat: chatSvc, sessions: reportSessions, store: store, delivered: chatSvc},
+		ServiceStartedAt: serviceStartedAt,
+		Held:             orchestratorevent.PausedCheck(store, settingsSvc.OrchestratorMode),
 		ArtifactDir: func(id domain.SessionID) string {
 			return sessionartifacts.Dir(cfg.DataDir, id)
 		},

@@ -136,7 +136,7 @@ type HoldReportsOfMovedTurnParams struct {
 
 // A move took this message out of the queue with its reports in the text. They
 // stay claimed, still naming it, so that nothing sends them while it is away and
-// the next start puts them back (RequeueClaimedReports).
+// a restart keeps them while the move is underway, for at most an hour.
 func (q *Queries) HoldReportsOfMovedTurn(ctx context.Context, arg HoldReportsOfMovedTurnParams) error {
 	_, err := q.db.ExecContext(ctx, holdReportsOfMovedTurn, arg.TurnID, arg.ClaimedAt)
 	return err
