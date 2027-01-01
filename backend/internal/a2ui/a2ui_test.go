@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 // surface builds a one-surface payload from components and an optional data model.
@@ -86,7 +88,7 @@ func TestChatCatalogContract(t *testing.T) {
 		Components map[string]schema `json:"components"`
 		Defs       map[string]schema `json:"$defs"`
 	}
-	raw, err := os.ReadFile("../../../frontend/src/renderer/components/chat/a2ui/catalog.json")
+	raw, err := os.ReadFile(repofile.Path(t, "frontend/src/renderer/components/chat/a2ui/catalog.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

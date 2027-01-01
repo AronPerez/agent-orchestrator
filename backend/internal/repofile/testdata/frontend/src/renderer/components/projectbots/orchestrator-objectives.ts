@@ -1,0 +1,1 @@
+../../../../../../../../../frontend/src/renderer/components/projectbots/orchestrator-objectives.ts

@@ -21,6 +21,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/httpd"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 	reviewsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/review"
 )
 
@@ -54,7 +55,7 @@ func (p *reviewPasses) request(head string) (answer reviewAnswer) {
 // shows a person (SessionInspector.review-answer.test.tsx).
 func wantAnswer(t *testing.T, name string, answer reviewAnswer) {
 	t.Helper()
-	raw, err := os.ReadFile("../../../../frontend/src/renderer/test/review-start-answers.json")
+	raw, err := os.ReadFile(repofile.Path(t, "frontend/src/renderer/test/review-start-answers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

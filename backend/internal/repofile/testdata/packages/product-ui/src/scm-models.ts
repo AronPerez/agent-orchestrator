@@ -1,0 +1,1 @@
+../../../../../../../packages/product-ui/src/scm-models.ts

@@ -3,14 +3,13 @@ package contract_test
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"testing"
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 	"github.com/aoagents/agent-orchestrator/backend/pkg/contract"
 )
 
@@ -77,13 +76,7 @@ func TestAgentProfileJSONKeepsPolicyInAvailability(t *testing.T) {
 }
 
 func TestSharedAgentVocabulariesMatchGo(t *testing.T) {
-	_, currentFile, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("locate test file")
-	}
-	repoRoot := filepath.Join(filepath.Dir(currentFile), "..", "..", "..")
-	specPath := filepath.Join(repoRoot, "contracts", "cloud", "openapi.yaml")
-	data, err := os.ReadFile(specPath)
+	data, err := os.ReadFile(repofile.Path(t, "contracts/cloud/openapi.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,8 +97,7 @@ func TestSharedAgentVocabulariesMatchGo(t *testing.T) {
 		capabilities[i] = string(capability)
 	}
 
-	productPath := filepath.Join(repoRoot, "packages", "product-ui", "src", "agent-capabilities.ts")
-	data, err = os.ReadFile(productPath)
+	data, err = os.ReadFile(repofile.Path(t, "packages/product-ui/src/agent-capabilities.ts"))
 	if err != nil {
 		t.Fatal(err)
 	}

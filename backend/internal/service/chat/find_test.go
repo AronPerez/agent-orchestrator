@@ -11,10 +11,11 @@ import (
 	"testing"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 func TestFindSharedFixtures(t *testing.T) {
-	data, err := os.ReadFile("../../../../test/chat-find.json")
+	data, err := os.ReadFile(repofile.Path(t, "test/chat-find.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

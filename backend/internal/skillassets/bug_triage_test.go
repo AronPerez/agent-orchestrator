@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/repofile"
 )
 
 func TestInstallWritesBugTriageBesideUsingAO(t *testing.T) {
@@ -35,7 +37,7 @@ func TestInstallWritesBugTriageBesideUsingAO(t *testing.T) {
 }
 
 func TestBugTriageEmbeddedCopyMatchesCanonicalToPreventDrift(t *testing.T) {
-	canonical, err := os.ReadFile("../../../.agents/skills/bug-triage/SKILL.md")
+	canonical, err := os.ReadFile(repofile.Path(t, ".agents/skills/bug-triage/SKILL.md"))
 	if err != nil {
 		t.Fatal(err)
 	}

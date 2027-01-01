@@ -1,0 +1,1 @@
+../../../../../../frontend/scripts/browser-boundary.integration.cjs
