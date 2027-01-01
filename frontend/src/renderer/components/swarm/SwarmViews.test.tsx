@@ -159,12 +159,35 @@ describe("Swarm conversations", () => {
 		expect(within(list()).getByRole("button", { name: "Check status" })).toBeVisible();
 	});
 
-	it("says when a question was withdrawn", async () => {
-		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "withdrawn", text: "Retry?" }));
+	it.each([
+		["decline", "resolved", "Skipped"],
+		["cancel", "failed", "This question was withdrawn. No answer is needed."],
+	])("shows %s and %s for a stored question", async (action, state, outcome) => {
+		waitingWorkerQuestion();
+		settleWorkerQuestion(action);
+		const page = fake.conversation as { activities: Record<string, unknown>[] };
+		fake.conversation = { ...page, activities: [{ ...page.activities[0]!, status: state }] };
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state, text: "Retry?" }));
 		panel();
 		await openTab("Updates");
 		await openConversation(/^Size filter, You/);
-		expect(within(list()).getByText("This question was withdrawn. No answer is needed.")).toBeVisible();
+		expect(await within(list()).findByText(outcome)).toBeVisible();
+		expect(within(list()).queryByText("Question · Answered")).not.toBeInTheDocument();
+	});
+
+	it.each([["decline", "resolved", "Skipped"], ["cancel", "failed", "This question was withdrawn. No answer is needed."]])("checks %s and %s after a late answer", async (action, state, outcome) => {
+		waitingWorkerQuestion();
+		fake.post = () => {
+			settleWorkerQuestion(action);
+			const page = fake.conversation as { activities: Record<string, unknown>[] };
+			fake.conversation = { ...page, activities: [{ ...page.activities[0]!, status: state }] };
+			return { error: { code: "CHAT_REQUEST_NOT_PENDING" } };
+		};
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText(outcome)).toBeVisible();
 	});
 
 	it("keeps an unloaded worker question reachable in its conversation", async () => {

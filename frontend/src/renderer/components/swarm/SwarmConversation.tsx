@@ -132,7 +132,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 									<time className="whitespace-nowrap tabular-nums" dateTime={update.at}>
 										{words.time(update)}
 									</time>
-									<span className="text-right">{words.kind(update)}</span>
+									<span className="text-right">{update.kind === "question" ? t("swarm.feed.question") : words.kind(update)}</span>
 								</span>
 							</>
 						);
@@ -152,7 +152,6 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 									<div className={row}>{content}</div>
 								)}
 								{update.kind === "question" ? renderQuestion(update) : null}
-								{update.kind === "question" && update.state === "withdrawn" ? <p role="status" className="px-2 text-sm text-muted-foreground">{t("swarm.question.withdrawn")}</p> : null}
 							</li>
 						);
 					})}

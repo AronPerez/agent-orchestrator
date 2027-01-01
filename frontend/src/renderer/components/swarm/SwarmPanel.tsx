@@ -112,6 +112,7 @@ function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWor
 }
 
 function ConversationQuestion({ update, asker, hostId, onOpen }: { update: SwarmUpdate; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void }) {
+	const { t } = useTranslation();
 	const sessionId = update.from.sessionId;
 	const page = useQuery({
 		queryKey: swarmPageKey(hostId, sessionId),
@@ -123,7 +124,7 @@ function ConversationQuestion({ update, asker, hostId, onOpen }: { update: Swarm
 		retry: false,
 	});
 	const activity = page.data?.activities.find((item) => `question:${item.id}` === update.id);
-	return activity ? <Question question={{ sessionId, activity }} asker={asker} hostId={hostId} onOpen={onOpen} inline /> : null;
+	return activity ? <Question question={{ sessionId, activity }} asker={asker} hostId={hostId} onOpen={onOpen} inline /> : !page.isPending && update.state === "resolved" ? <p role="status" className="px-2 text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null;
 }
 
 function Question({ question, asker, hostId, onOpen, inline = false }: { question: SwarmQuestion; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void; inline?: boolean }) {
@@ -152,7 +153,8 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 				const value = card && content?.[card.name];
 				return { state: "answered" as const, choice: typeof value === "string" ? card?.options.find((option) => option.value === value)?.label ?? value : undefined };
 			}
-			if (saved.status === "cancelled" || (saved.status === "resolved" && (detail?.action === "cancel" || detail?.action === "decline" || detail?.resolvedBy === "provider"))) return { state: "withdrawn" as const };
+			if (saved.status === "resolved" && detail?.action === "decline") return { state: "skipped" as const };
+			if (saved.status === "cancelled" || saved.status === "failed" || (saved.status === "resolved" && (detail?.action === "cancel" || detail?.resolvedBy === "provider"))) return { state: "withdrawn" as const };
 			return { state: "unconfirmed" as const };
 		},
 	});
@@ -184,7 +186,7 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 	});
 	const stored = question.activity.detail as Record<string, unknown> | undefined;
 	const savedChoice = card && (stored?.content as Record<string, unknown> | undefined)?.[card.name];
-	const historical = question.activity.status === "resolved" && stored?.action === "accept" ? "answered" : question.activity.status === "cancelled" || (question.activity.status === "resolved" && (stored?.action === "cancel" || stored?.action === "decline" || stored?.resolvedBy === "provider")) ? "withdrawn" : undefined;
+	const historical = question.activity.status === "resolved" && stored?.action === "accept" ? "answered" : question.activity.status === "resolved" && stored?.action === "decline" ? "skipped" : question.activity.status === "cancelled" || question.activity.status === "failed" || (question.activity.status === "resolved" && (stored?.action === "cancel" || stored?.resolvedBy === "provider")) ? "withdrawn" : undefined;
 	const hardUnconfirmed = answer.data === "delivery";
 	const status = hardUnconfirmed ? "unconfirmed" : check.data?.state ?? (!answer.data ? historical : undefined);
 	const canAnswer = question.activity.status === "pending" && !answer.isPending && !check.isPending && (!answer.data || answer.data === "refused" || (answer.data === "unconfirmed" && status === "pending"));
@@ -212,6 +214,7 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")} · {card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables}</p> : null}
 			{status === "answered" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}{check.data?.choice ? ` · ${check.data.choice}` : typeof savedChoice === "string" ? ` · ${card?.options.find((option) => option.value === savedChoice)?.label ?? savedChoice}` : null}</p> : null}
 			{status === "withdrawn" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.question.withdrawn")}</p> : null}
+			{status === "skipped" ? <p role="status" className="text-sm text-muted-foreground">{t("bots.question.skipped")}</p> : null}
 			{card && canAnswer ? (
 				<div className="flex flex-wrap gap-2">
 					{card.options.map((option) => (
@@ -223,9 +226,9 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 			) : null}
 			{answer.data === "refused" ? <p role="alert" className="text-sm text-destructive">{t("bots.question.sendFailed")}</p> : null}
 			{(answer.data === "unconfirmed" || answer.data === "delivery" || answer.data === "closed") && !check.isPending && (!status || status === "unconfirmed" || (status === "pending" && answer.data !== "unconfirmed")) ? (
-				<div role="alert" className="flex flex-col items-start gap-2 text-sm text-destructive">
+				<div role="alert" className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
 					<p>{t("swarm.question.unconfirmed", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables ?? "" })}</p>
-					<Button size="sm" type="button" variant="secondary" className="max-md:min-h-11" onClick={() => check.mutate()}>{t("swarm.question.checkStatus")}</Button>
+					<Button size="sm" type="button" className="max-md:min-h-11" onClick={() => check.mutate()}>{t("swarm.question.checkStatus")}</Button>
 				</div>
 			) : null}
 		</div>
