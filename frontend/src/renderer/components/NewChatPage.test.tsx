@@ -22,6 +22,7 @@ import { NEW_TASK_GOAL_KEY, useNewTaskGoalStore } from "../stores/new-task-goal-
 import { useUiStore } from "../stores/ui-store";
 import type { SwarmBox } from "./swarm/SwarmBoxContext";
 import { useSwarmStore } from "./swarm/swarm-request";
+import { TooltipProvider } from "./ui/tooltip";
 import { publishSavedRemoteHosts } from "../lib/saved-remote-hosts";
 import { rememberStandaloneAgent } from "../lib/cloud-standalone-agents";
 import * as launchRequests from "../lib/new-task-launch-requests";
@@ -235,7 +236,7 @@ function renderPage(hostId?: string) {
 	const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	let mount = 0;
 	const page = (projectId: string) => <QueryClientProvider client={queryClient}><NewChatPage key={mount} projectId={projectId} hostId={hostId} /></QueryClientProvider>;
-	const { rerender, unmount } = render(page("proj-1"));
+	const { rerender, unmount } = render(page("proj-1"), { wrapper: TooltipProvider });
 	return Object.assign(queryClient, {
 		unmount,
 		showProject: (projectId: string) => rerender(page(projectId)),
