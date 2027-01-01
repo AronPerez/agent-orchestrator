@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { cloneElement, type ReactNode } from "react";
 import { expect, test, vi } from "vitest";
 import { aoBridge } from "../lib/bridge";
 import type { WorkspaceSession } from "../types/workspace";
@@ -36,6 +36,16 @@ test("offers to delete a cloud session's artifacts", async () => {
 	await userEvent.click(within(dialog).getByRole("button", { name: "Confirm, archive session" }));
 
 	expect(onConfirm).toHaveBeenCalledWith({ deleteArtifacts: true });
+});
+
+test("starts on Confirm, unless the caller asks for Cancel", () => {
+	const dialog = <SessionArchiveDialog open onOpenChange={vi.fn()} onConfirm={vi.fn()} session={{ ...cloudSession, artifactFiles: [] }} />;
+	const { unmount } = render(withQueries(dialog));
+	expect(screen.getByRole("button", { name: "Confirm, archive session" })).toHaveFocus();
+	unmount();
+
+	render(withQueries(cloneElement(dialog, { initialFocus: "cancel" })));
+	expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
 });
 
 test("says how many of the artifacts are published, since their links stop working with them", () => {

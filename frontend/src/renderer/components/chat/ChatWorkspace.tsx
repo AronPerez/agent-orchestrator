@@ -260,6 +260,9 @@ import {
 	BatchedReportsContext,
 	type BatchedReports,
 	placeBatchedReports,
+	returnedReports,
+	updatesDrawnAt,
+	updatesDrawnUnder,
 	ReportsLine,
 	SubagentSessionsContext,
 	type WorkerUpdate,
@@ -6175,7 +6178,11 @@ export function Timeline({
 		const known = underQuestion.length > 0 ? withAnswers(timelineItems, underQuestion) : timelineItems;
 		const unqueued = queuedInline ? known.map((item) => item.kind === "message" && item.delivery === "queued" ? { ...item, delivery: undefined } : item) : known;
 		const kept = dropped.size > 0 ? unqueued.map((item) => outlivingAction(item, dropped)) : unqueued;
-		const carried = atCarrier(kept, snapshot.batchedDeliveries ?? [], batchedReports.moved);
+		// Orchestrator V2 already draws only the newest report of a worker that needs the user.
+		const returned = hideWakeTurns ? {} : returnedReports(timelineItems, snapshot.turns,
+			new Set([...dropped, ...(wakeTurnIds ?? []), ...snapshot.turns.filter((turn) => turn.state === "cancelled").map((turn) => turn.id)]), batchedReports, workerUpdates);
+		const standing = kept.filter((item) => workerUpdatesOf(item).length === 0 || updatesDrawnAt(item, returned).length > 0);
+		const carried = atCarrier(standing, snapshot.batchedDeliveries ?? [], batchedReports.moved);
 		const reports = workerUpdateIndex?.latest;
 		const items = withLaunchHarness(reports ? withSpawnedSessions(carried, reports, subagentSessions) : carried, find.gapBeforeSequence);
 		const pendingTurns = new Set(snapshot.turns.filter((turn) => turn.agentPending).map((turn) => turn.id));
@@ -6261,11 +6268,13 @@ export function Timeline({
 					.filter(stillDraws);
 			}
 		}
-		if (!workerUpdates) return { listed: cleaned, every };
+		if (!workerUpdates) return { listed: cleaned, every, returned };
 		const folded = foldBackground(cleaned, workerUpdateIndex, endedSpawns, new Set(snapshot.turns.map((turn) => turn.id)), runKeys.current, batchedReports.under, find.gapBeforeSequence, queued);
 		runKeys.current = new Map(folded.flatMap((group) => group.folded ? group.folded.members.map((member) => [member.key, group.key] as const) : []));
-		return { listed: folded, every };
+		return { listed: folded, every, returned };
 	}, [batchedReports, collapseEmptyTurns, drawsBubbles, controllerStopped, editingQueuedTurnId, endedSpawns, find.gapBeforeSequence, hideWakeTurns, openingPending, openingStartedAt, openingStartupLabel, openingTurnId, pendingTurnLabel, queued, queuedInline, queuedWaits, snapshot, wakeTurnIds, subagentSessions, timelineItems, workerUpdateIndex, workerUpdates]);
+	const returned = useStableValue(grouped.returned);
+	const placedReports = useMemo(() => ({ ...batchedReports, returned }), [batchedReports, returned]);
 	const { visibleGroups, tailBot } = useMemo(() => {
 		const collapsed = collapseEmptyModeSwitches(grouped.listed);
 		const sharing = drawsBubbles ? collapsed.visibleGroups : withOneLiveRow(collapsed.visibleGroups, hideWakeTurns);
@@ -6377,11 +6386,7 @@ export function Timeline({
 	);
 	const plainJoinedAbove = useMemo(() => {
 		const isBubbleTurn = (index: number) => Boolean(bubbleChatEnabled && botEraGroups[index]);
-		const hasWaitingReports = (item: ConversationItem) => Boolean(
-			workerUpdates &&
-			(item.kind === "message" ? item.role === "user" : isSteer(item)) &&
-			[...piggybackedUpdates(item), ...(batchedReports.under.get(item.id) ?? [])].some((update) => needsYouNow(workerUpdateIndex, update)),
-		);
+		const hasWaitingReports = (item: ConversationItem) => workerUpdates && updatesDrawnUnder(item, placedReports, workerUpdateIndex).length > 0;
 		const canJoinItem = (group: TimelineGroup, item: ConversationItem, direction: "above" | "below"): boolean => {
 			if (workerUpdates && (workerUpdatesOf(item).length > 0 || Boolean(botReactionOf(item)))) return false;
 			if (direction === "below" && hasWaitingReports(item)) return false;
@@ -6427,7 +6432,7 @@ export function Timeline({
 			const current = edges[index]?.leading;
 			return Boolean(above && current && canClubUserPair(above, current));
 		});
-	}, [batchedReports, botEraGroups, branchPoints, bubbleChatEnabled, canActivateBranch, endedSpawns, findGapGroupKey, groups, loginLines, messageEdit, queued, queuedInline, queuedPromptActions, startupGroupKey, workerUpdateIndex, workerUpdates]);
+	}, [placedReports, botEraGroups, branchPoints, bubbleChatEnabled, canActivateBranch, endedSpawns, findGapGroupKey, groups, loginLines, messageEdit, queued, queuedInline, queuedPromptActions, startupGroupKey, workerUpdateIndex, workerUpdates]);
 	const paddedRows = bubbleChatEnabled || plainJoinedAbove.some(Boolean);
 	const turnGap = paddedRows ? 0 : CHAT_TURN_GAP;
 	const groupKeysRef = useRef<string[]>([]);
@@ -8260,7 +8265,7 @@ export function Timeline({
 								<WorkerUpdateIndexContext.Provider value={workerUpdateIndex}>
 								<SubagentSessionsContext.Provider value={subagentSessions}>
 								<EndedSpawnsContext.Provider value={endedSpawns}>
-								<BatchedReportsContext.Provider value={batchedReports}>
+								<BatchedReportsContext.Provider value={placedReports}>
 								<LatestForkTurnContext.Provider value={latestForkTurnId}>
 								<BotEraGroup look={botEraLook} bot={botEraGroups[index] ?? false} bubbles={bubbleReplies}>
 								{group.folded ? (
@@ -9002,7 +9007,7 @@ const TurnGroup = memo(function TurnGroup({
 	);
 	const renderWorkerRun = (run: TimelineRun, userCluster?: UserMessageCluster): ReactNode | ReactNode[] => {
 		const item = run.kind === "single" ? run.items[0] : undefined;
-		const updates = item ? workerUpdatesOf(item) : [];
+		const updates = item ? updatesDrawnAt(item, batched?.returned) : [];
 		// Any chat draws its subagents' results as that line.
 		if (!item || (!workerUpdates && !updates[0]?.state)) return renderRun(run, userCluster);
 		// Orchestrator V2 shows worker traffic only where a worker needs the user.
@@ -9021,22 +9026,14 @@ const TurnGroup = memo(function TurnGroup({
 		if (updates.length > 0) return reportsLine(run.key, updates);
 		const namedTitle = isTaskTitleUpdate(item) ? renamedTitle(group.items) : undefined;
 		if (namedTitle) return <TaskNamedLine key={run.key} title={namedTitle} />;
-		// Reports delivered with a human message or steer draw only where a worker still needs the user.
-		const waiting = (item.kind === "message" ? item.role === "user" : isSteer(item))
-			? [...piggybackedUpdates(item), ...(batched?.under.get(item.id) ?? [])].filter((update) => needsYouNow(updateIndex, update))
-			: [];
+		const waiting = updatesDrawnUnder(item, batched, updateIndex);
 		if (botReactionOf(item)) return waiting.length ? reportsLine(`${run.key}:waiting`, waiting) : [];
 		if (waiting.length === 0) return renderRun(run, userCluster);
 		return [renderRun(run, userCluster), reportsLine(`${run.key}:waiting`, waiting)];
 	};
 	const hasWaitingReportsUnder = (run: TimelineRun): boolean => {
 		const item = run.items[0];
-		return Boolean(
-			workerUpdates &&
-			item &&
-			(item.kind === "message" ? item.role === "user" : isSteer(item)) &&
-			[...piggybackedUpdates(item), ...(batched?.under.get(item.id) ?? [])].some((update) => needsYouNow(updateIndex, update)),
-		);
+		return Boolean(workerUpdates && item && updatesDrawnUnder(item, batched, updateIndex).length > 0);
 	};
 	const userRunCanJoin = (run: TimelineRun | undefined, direction: "above" | "below"): boolean => {
 		const item = run?.kind === "single" ? run.items[0] : undefined;

@@ -30,7 +30,7 @@ import {
 	summarizeDrift,
 } from "./dev-cache.mjs";
 import { normalizeGoEnv } from "./dev-prepare.mjs";
-import { dependencyFields, depsKeyParts, npmSelection, parseArgs } from "./dev-warm.mjs";
+import { dependencyFields, depsKeyParts, npmSelection, parseArgs, seedStore } from "./dev-warm.mjs";
 
 const temps = [];
 function tempDir() {
@@ -418,6 +418,26 @@ describe("dev-warm", () => {
 		});
 		assert.throws(() => parseArgs(["--worktree"]), /needs a path/);
 		assert.throws(() => parseArgs(["--fast"]), /unknown argument/);
+	});
+
+	test("never stores an install that lacks a locked package", () => {
+		const root = tempDir();
+		const store = path.join(root, "store");
+		const frontend = path.join(root, "frontend");
+		const nodeModules = path.join(frontend, "node_modules");
+		const react = { "node_modules/react": { version: "19.0.0" } };
+		const all = JSON.stringify({ packages: { ...react, "node_modules/vite": { version: "7.0.0", dev: true } } });
+		mkdirSync(path.join(nodeModules, "react"), { recursive: true });
+		writeFileSync(path.join(frontend, "package-lock.json"), all);
+		// `npm ci` with omit=dev in .npmrc leaves this behind and exits 0.
+		writeFileSync(path.join(nodeModules, ".package-lock.json"), JSON.stringify({ packages: react }));
+		seedStore(store, "k", frontend, nodeModules);
+		assert.equal(lookupEntry(store, "node_modules", "k"), null);
+
+		mkdirSync(path.join(nodeModules, "vite"));
+		writeFileSync(path.join(nodeModules, ".package-lock.json"), all);
+		seedStore(store, "k", frontend, nodeModules);
+		assert.notEqual(lookupEntry(store, "node_modules", "k"), null);
 	});
 
 	test("the install key follows the lockfile and dependencies, not scripts", () => {

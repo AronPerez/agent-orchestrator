@@ -4155,6 +4155,7 @@ func sessionView(r *http.Request, hostID string, s domain.Session) SessionView {
 		}(),
 		PRs:                           sessionPRFacts(s.PRs),
 		ArtifactFiles:                 sessionArtifactFiles(r, s),
+		ArtifactFilesUnreadable:       s.ArtifactFilesUnreadable,
 		ArtifactDeleteKeepsOtherFiles: true,
 		LatestDoneReport: func() *SessionDoneReportResponse {
 			if s.LatestDoneReport == nil {

@@ -665,7 +665,9 @@ function ActiveSettingsBridge({
 	useLayoutEffect(() => () => store.set(null), [store]);
 	useEffect(() => {
 		if (!isOpen) return;
-		return () => restoreSettingsOpenerFocus(openerRef.current);
+		return () => {
+			if (!useUiStore.getState().settingsLeftFromSearch) restoreSettingsOpenerFocus(openerRef.current);
+		};
 	}, [isOpen]);
 	// Settings sections follow the app's navigation chords while the page is
 	// open: previous/next (⌘⇧[ ⌘⇧], ⌃Tab, ⌘⌥←/→) step through the section list and
@@ -716,6 +718,7 @@ function ActiveSettingsBridge({
 				activeRef.current.setSearchQuery("");
 				return;
 			}
+			event.preventDefault();
 			activeRef.current?.close();
 		};
 		// Capture phase so a field that handles its own Escape cannot swallow the close.

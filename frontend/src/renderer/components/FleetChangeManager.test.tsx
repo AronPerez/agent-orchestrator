@@ -1,10 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteHost } from "../hooks/useRemoteHosts";
 import { remoteWorkspaceQueryKey, workspaceQueryKey } from "../hooks/useWorkspaceQuery";
-import { setApiBaseUrl } from "../lib/api-client";
+import { apiClient, setApiBaseUrl } from "../lib/api-client";
 import { LOCAL_HOST } from "../lib/hosts";
 import { queryClient } from "../lib/query-client";
 import { useUiStore } from "../stores/ui-store";
@@ -16,11 +16,12 @@ type Overrides = Partial<WorkspaceSession>;
 type Call = { params?: { path: { sessionId: string } }; body: Record<string, string | null> };
 type Answer = { data?: unknown; error?: unknown; response: { status: number } };
 
-const api = vi.hoisted(() => ({ CAN: vi.fn(), GET: vi.fn(), PUT: vi.fn(), POST: vi.fn() }));
+const api = vi.hoisted(() => ({ CAN: vi.fn(), GET: vi.fn(), PUT: vi.fn(), POST: vi.fn(), KILL: vi.fn() }));
 /** Every request, in the order it was sent: which computer, how, and what. */
 const sent = vi.hoisted(() => [] as string[]);
 vi.mock("../lib/host-clients", async (original) => ({
 	...await original<typeof import("../lib/host-clients")>(),
+	clientForHost: (hostId: string) => ({ POST: (_: string, call: Call) => api.KILL(hostId, call.params!.path.sessionId, call.body) as Promise<Answer> }),
 	clientForSessionHost: (hostId?: string) => {
 		const send = (method: string, path: string) => sent.push(`${hostId ?? "here"} ${method} ${path}`);
 		return {
@@ -54,21 +55,22 @@ const box: RemoteHost = { hostId: "box", label: "Build box", status: "connected"
 /** What the services have stored: a read answers with it. */
 let stored: Record<"here" | "box", WorkspaceSession[]>;
 const workspaceOf = (sessions: WorkspaceSession[], hostId?: string): WorkspaceSummary[] =>
-	sessions.length ? [{ id: "store", name: "Storefront", path: "/code/store", hostId, sessions: sessions.map((each) => ({ ...each })) }] : [];
+	[...new Map(sessions.map(({ workspaceId, workspaceName }) => [workspaceId, workspaceName]))].map(([id, name]) => (
+		{ id, name, path: `/code/${id}`, hostId, sessions: sessions.filter(({ workspaceId }) => workspaceId === id).map((each) => ({ ...each })) }));
 const give = (list: "here" | "box", sessionId: string, managerSessionId?: string) => {
 	stored[list] = stored[list].map((each) => each.id === sessionId ? { ...each, managerSessionId } : each);
 };
 
 type Scope = Parameters<typeof FleetOverview>[0]["scope"];
-function Page({ remoteHosts = [], pending = false, open = true, scope }: { remoteHosts?: RemoteHost[]; pending?: boolean; open?: boolean; scope?: Scope }) {
+function Page({ remoteHosts = [], pending = false, open = true, scope, archiveFailureToast }: { remoteHosts?: RemoteHost[]; pending?: boolean; open?: boolean; scope?: Scope; archiveFailureToast?: boolean }) {
 	const here = useQuery({ queryKey: workspaceQueryKey, queryFn: async () => workspaceOf(stored.here), staleTime: Infinity }, queryClient);
 	const there = useQuery({ queryKey: remoteWorkspaceQueryKey("box"), queryFn: async () => workspaceOf(stored.box, "box"), staleTime: Infinity }, queryClient);
 	return (
-		<>
-			{open ? <FleetOverview localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteLoadedProjectHostIds={["box"]} remoteLoadedSessionHostIds={pending ? [] : ["box"]} remoteWorkspaces={there.data ?? []} scope={scope} /> : null}
+		<QueryClientProvider client={queryClient}>
+			{open ? <FleetOverview archiveFailureToast={archiveFailureToast} localWorkspaces={here.data ?? []} onOpen={vi.fn()} remoteHosts={remoteHosts} remoteLoadedProjectHostIds={["box"]} remoteLoadedSessionHostIds={pending ? [] : ["box"]} remoteWorkspaces={there.data ?? []} scope={scope} /> : null}
 			<input aria-label="Elsewhere" />
 			<GlobalToast />
-		</>
+		</QueryClientProvider>
 	);
 }
 async function show(sessions: WorkspaceSession[] = team, props: Parameters<typeof Page>[0] = {}, there: WorkspaceSession[] = []) {
@@ -118,6 +120,12 @@ beforeEach(() => {
 		give(list, sessionId, managerSessionId ?? undefined);
 		return { data: { managerSessionId, previousManagerSessionId: previous }, response: { status: 200 } };
 	});
+	api.KILL.mockImplementation(async (hostId: string | undefined, sessionId: string) => {
+		const list = hostId ? "box" : "here";
+		stored[list] = stored[list].map((each) => each.id === sessionId ? { ...each, ...closed } : each);
+		return { data: {}, response: { status: 200 } };
+	});
+	vi.spyOn(apiClient, "POST").mockImplementation(((_: string, call: Call) => api.KILL(undefined, call.params!.path.sessionId, call.body)) as never);
 });
 
 afterEach(() => {
@@ -130,7 +138,7 @@ describe("Change manager", () => {
 		it("in a card's menu under the session's name, by right-click and by Shift+F10", async () => {
 			await show();
 			const menu = await menuOf("Audit the footer");
-			expect(menu.textContent).toMatch(/^Audit the footerChange managerSearch fleet/);
+			expect(menu.textContent).toMatch(/^Audit the footerChange managerArchive sessionSearch fleet/);
 			await userEvent.keyboard("{Escape}");
 			act(() => card("Search team").focus());
 			fireEvent.keyDown(card("Search team"), { key: "F10", shiftKey: true });
@@ -614,7 +622,7 @@ describe("New task for this manager", () => {
 	it("stands after Change manager in a manager's menu, by right-click and by Shift+F10, and opens New task for it", async () => {
 		await show();
 		const menu = await menuOf("Checkout release");
-		expect(menu.textContent).toMatch(/^Checkout releaseChange managerNew task for this managerSearch fleet/);
+		expect(menu.textContent).toMatch(/^Checkout releaseChange managerNew task for this managerArchive sessionSearch fleet/);
 		await userEvent.click(within(menu).getByRole("menuitem", { name: entry }));
 		expect(useUiStore.getState().newTaskRequest).toMatchObject({ projectId: "store", hostId: undefined, managerId: "release" });
 
@@ -643,7 +651,7 @@ describe("New task for this manager", () => {
 	it("needs no right to change managers", async () => {
 		api.POST.mockResolvedValue({ data: { allowed: false }, response: { status: 200 } });
 		await show();
-		expect((await menuOf("Checkout release")).textContent).toMatch(/^Checkout releaseNew task for this managerSearch fleet/);
+		expect((await menuOf("Checkout release")).textContent).toMatch(/^Checkout releaseNew task for this managerArchive sessionSearch fleet/);
 	});
 
 	it.each([
@@ -667,5 +675,167 @@ describe("New task for this manager", () => {
 		await show(team, { remoteHosts: [box] }, [session("bake", "Bakery release"), session("oven", "Watch the oven", "bake")]);
 		await userEvent.click(card("Checkout release"));
 		expect(api.CAN.mock.calls).toEqual([[undefined], ["box"]]);
+	});
+});
+
+describe("Archive session", () => {
+	const entry = (menu: HTMLElement) => within(menu).queryByRole("menuitem", { name: "Archive session" });
+	const question = () => screen.findByRole("dialog", { name: "Are you sure you want to archive this session?" });
+	const confirm = async () => userEvent.click(within(await question()).getByRole("button", { name: "Confirm, archive session" }));
+	const archive = async (name: string) => {
+		await userEvent.click(entry(await menuOf(name))!);
+		return question();
+	};
+	/** What the menu holds above the map's own options, with its lines. */
+	const blockOf = (menu: HTMLElement) => {
+		const rows = [...menu.children].map((row) => row.getAttribute("role") === "separator" ? "-" : row.textContent);
+		return rows.slice(0, rows.indexOf("Search fleet"));
+	};
+	const changed = (id: string, change: Overrides) => team.map((each) => each.id === id ? { ...each, ...change } : each);
+	const showArchived = async () => {
+		fireEvent.contextMenu(screen.getByRole("tree"));
+		await userEvent.click(within(await screen.findByRole("menu", { name: "Fleet options" })).getByRole("menuitemcheckbox", { name: "Show archived" }));
+	};
+
+	it("is last in a session's part of the menu, under a line, by right-click and by the keyboard", async () => {
+		await show();
+		expect(blockOf(await menuOf("Audit the footer"))).toEqual(["Audit the footer", "Change manager", "-", "Archive session", "-"]);
+		await userEvent.keyboard("{Escape}");
+		for (const key of [{ key: "F10", shiftKey: true }, { key: "ContextMenu" }]) {
+			act(() => card("Search team").focus());
+			fireEvent.keyDown(card("Search team"), key);
+			expect(entry(await screen.findByRole("menu", { name: "Fleet options" }))).toBeInTheDocument();
+			await userEvent.keyboard("{Escape}");
+		}
+	});
+
+	it("stands alone for a session that can neither change manager nor take a task", async () => {
+		await show(changed("audit", { cloud: { orgId: "org" } }));
+		expect(blockOf(await menuOf("Audit the footer"))).toEqual(["Audit the footer", "Archive session", "-"]);
+	});
+
+	it("is in the menu of both lists", async () => {
+		await show();
+		for (const list of ["By status", "Team list"]) {
+			fireEvent.contextMenu(screen.queryByRole("tree") ?? screen.getAllByRole("button", { name: /^Audit the footer/ })[0]!);
+			await userEvent.click(within(await screen.findByRole("menu", { name: "Fleet options" })).getByRole("menuitem", { name: /^Group sessions/ }));
+			await userEvent.click(within(await screen.findByRole("menu", { name: /^Group sessions/ })).getByRole("menuitemradio", { name: list }));
+			fireEvent.contextMenu(screen.getAllByRole("button", { name: /^Audit the footer/ })[0]!);
+			expect(entry(await screen.findByRole("menu", { name: "Fleet options" }))).toBeInTheDocument();
+			await userEvent.keyboard("{Escape}");
+		}
+	});
+
+	it.each([
+		["an orchestrator", "store-9", team],
+		["an archived session", "Checkout release", changed("release", closed)],
+		["a session shared with this person as a guest", "Audit the footer", changed("audit", { cloud: { orgId: "org", shared: true } })],
+	])("is not there for %s", async (_, name, sessions) => {
+		await show(sessions);
+		expect(blockOf(await menuOf(name))).toEqual([]);
+	});
+
+	it("is not there for a session on a computer that cannot be reached", async () => {
+		await show(team, { remoteHosts: [{ ...box, status: "offline" }] }, [session("oven", "Watch the oven")]);
+		expect(blockOf(await menuOf("Watch the oven"))).toEqual([]);
+	});
+
+	it("archives after the confirmation only, and leaves the keyboard on the map", async () => {
+		await show(team, { archiveFailureToast: true });
+		await archive("Audit the footer");
+		expect(api.KILL).not.toHaveBeenCalled();
+		await confirm();
+		await waitFor(() => expect(outline()).not.toContain("      Audit the footer"));
+		expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+		expect(api.KILL.mock.calls).toEqual([[undefined, "audit", undefined]]);
+		expect(useUiStore.getState().globalToasts).toEqual([]);
+		await waitFor(() => expect(screen.getAllByRole("treeitem")).toContain(document.activeElement));
+	});
+
+	it("starts on Cancel, so a repeated Enter archives nothing", async () => {
+		await show(changed("audit", { cloud: { orgId: "org" } }));
+		act(() => card("Audit the footer").focus());
+		fireEvent.keyDown(card("Audit the footer"), { key: "F10", shiftKey: true });
+		await waitFor(() => expect(entry(screen.getByRole("menu", { name: "Fleet options" }))).toHaveFocus());
+		await userEvent.keyboard("{Enter}");
+		expect(within(await question()).getByRole("button", { name: "Cancel" })).toHaveFocus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		expect(card("Audit the footer")).toHaveFocus();
+		expect(api.KILL).not.toHaveBeenCalled();
+	});
+
+	it("keeps the keyboard on a card that stays as Archived", async () => {
+		await show();
+		await showArchived();
+		await archive("Audit the footer");
+		await confirm();
+		await waitFor(() => expect(card("Audit the footer")).toHaveAccessibleName(/Archived/));
+		await waitFor(() => expect(card("Audit the footer")).toHaveFocus());
+	});
+
+	it.each(["Cancel", "Escape"])("sends nothing on %s, and the keyboard returns to the card", async (way) => {
+		await show();
+		const dialog = await archive("Audit the footer");
+		if (way === "Escape") await userEvent.keyboard("{Escape}");
+		else await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		await waitFor(() => expect(card("Audit the footer")).toHaveFocus());
+		expect(api.KILL).not.toHaveBeenCalled();
+	});
+
+	it("archives on the session's own computer, not one with the same ID here", async () => {
+		await show(team, { remoteHosts: [box] }, [session("audit", "Watch the oven")]);
+		await archive("Watch the oven");
+		await confirm();
+		await waitFor(() => expect(outline().join()).not.toContain("Watch the oven"));
+		expect(api.KILL.mock.calls).toEqual([["box", "audit", undefined]]);
+		expect(outline()).toContain("      Audit the footer");
+	});
+
+	it.each([
+		["says so with the reason where the page has no archive message of its own", true],
+		["leaves it to the page's own message", false],
+	])("that is refused brings the card back and %s", async (_, archiveFailureToast) => {
+		api.KILL.mockResolvedValue({ error: { code: "INTERNAL", message: "The service is shutting down." }, response: { status: 500 } });
+		await show(team, { archiveFailureToast });
+		await archive("Audit the footer");
+		await confirm();
+		await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+		await waitFor(() => expect(card("Audit the footer")).toBeInTheDocument());
+		expect(useUiStore.getState().globalToasts.map(({ title, body, tone }) => ({ title, body, tone }))).toEqual(archiveFailureToast
+			? [{ title: "Could not archive Audit the footer", body: "The service is shutting down.", tone: "error" }]
+			: []);
+	});
+
+	it.each([
+		["computer", "box", [lead, session("crumbs", "Sweep the crumbs", "oven", { parentHostId: "box" })], [session("oven", "Watch the oven")]],
+		["project", LOCAL_HOST, [session("oven", "Watch the oven"), session("crumbs", "Sweep the crumbs", "oven", { workspaceId: "docs", workspaceName: "Docs" })], []],
+	] as const)("that is refused says so on a project's board only for a session of another %s, which the board's own message leaves out", async (_, machineId, here, there) => {
+		api.KILL.mockResolvedValue({ error: { code: "INTERNAL", message: "The service is shutting down." }, response: { status: 500 } });
+		await show([...here], { remoteHosts: [box], scope: { projectId: "store", machineId } }, [...there]);
+		await archive("Sweep the crumbs");
+		await confirm();
+		await waitFor(() => expect(useUiStore.getState().globalToasts.map(({ title, body }) => ({ title, body }))).toEqual([
+			{ title: "Could not archive Sweep the crumbs", body: "The service is shutting down." },
+		]));
+
+		act(() => useUiStore.setState({ globalToasts: [] }));
+		await archive("Watch the oven");
+		await confirm();
+		await waitFor(() => expect(api.KILL).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+		expect(card("Watch the oven")).toBeInTheDocument();
+		expect(useUiStore.getState().globalToasts).toEqual([]);
+	});
+
+	it("asks no more once the session was archived elsewhere", async () => {
+		await show();
+		await archive("Audit the footer");
+		stored.here = changed("audit", closed);
+		await act(() => queryClient.invalidateQueries({ queryKey: workspaceQueryKey }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		await waitFor(() => expect(screen.getAllByRole("treeitem")).toContain(document.activeElement));
+		expect(api.KILL).not.toHaveBeenCalled();
 	});
 });

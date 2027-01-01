@@ -443,6 +443,23 @@ describe("inspector tabs", () => {
 		expect(held()?.agentViewsWaiting).toBeUndefined();
 	});
 
+	it("takes the preview's tab back under the browser tab it got meanwhile, unless one was open before", () => {
+		useUiStore.setState({ inspectorSessions: {} });
+		const store = useUiStore.getState();
+		const held = () => useUiStore.getState().inspectorSessions["sess-held"];
+		store.holdAgentView("sess-held", "browser");
+		store.setInspectorView("sess-held", "browser:t1");
+		store.releaseAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "summary", openTabs: ["summary"] });
+
+		store.setInspectorView("sess-held", "browser");
+		store.setInspectorView("sess-held", "summary");
+		store.holdAgentView("sess-held", "browser");
+		store.setInspectorView("sess-held", "browser:t1");
+		store.releaseAgentView("sess-held", "browser");
+		expect(held()).toMatchObject({ view: "summary", openTabs: ["summary", "browser:t1"] });
+	});
+
 	it("counts a background task opened first as opening the panel", () => {
 		useUiStore.setState({ inspectorSessions: {} });
 		useUiStore.getState().holdAgentView("sess-held", "browser");
@@ -524,6 +541,73 @@ describe("chat send key preference", () => {
 		expect(useUiStore.getState().chatSendKeyMode).toBe(mode);
 		expect(window.localStorage.getItem("ao.chatSendKeyMode")).toBe(mode);
 		expect((await bootStore()).getState().chatSendKeyMode).toBe(mode);
+	});
+});
+
+describe("what an agent left waiting, across a page refresh", () => {
+	const waitingKey = "ao.agentViewsWaiting";
+	const held = (store: typeof useUiStore) => store.getState().inspectorSessions["sess-held"];
+
+	beforeEach(() => {
+		window.sessionStorage.clear();
+		vi.resetModules();
+		useUiStore.setState({ inspectorSessions: {} });
+	});
+	afterEach(() => vi.restoreAllMocks());
+
+	it("still waits, with the panel closed and the newest in front", async () => {
+		useUiStore.getState().setInspectorView("sess-held", "files");
+		useUiStore.getState().holdAgentView("sess-held", "browser");
+		useUiStore.getState().holdAgentView("sess-held", "artifacts", { files: ["a1"] });
+
+		const store = await bootStore();
+		store.getState().initializeInspectorSession("sess-held", true, true);
+		expect(held(store)).toMatchObject({ isOpen: false, view: "artifacts", browserUnseen: true, artifactsUnseen: true, agentViewsWaiting: { views: ["browser", "artifacts"], files: ["a1"] } });
+
+		// The rest of the panel starts over on a refresh, so that is what it goes back to.
+		store.getState().releaseAgentView("sess-held", "artifacts");
+		store.getState().releaseAgentView("sess-held", "browser");
+		expect(held(store)).toMatchObject({ view: "summary", openTabs: ["summary"], agentViewsWaiting: undefined });
+		expect(window.sessionStorage.getItem(waitingKey)).toBeNull();
+	});
+
+	it("is not marked again once the panel showed it", async () => {
+		useUiStore.getState().holdAgentView("sess-held", "browser");
+		useUiStore.getState().setInspectorOpen("sess-held", true);
+		expect(held(await bootStore())).toBeUndefined();
+	});
+
+	it.each([
+		["not JSON", "{"],
+		["null", "null"],
+		["a list", "[1]"],
+		["a session with no views", JSON.stringify({ "sess-held": null })],
+		["views of the wrong kind", JSON.stringify({ "sess-held": { views: "browser", files: [] } })],
+		["a view no agent opens", JSON.stringify({ "sess-held": { views: ["gone", 4], files: [] } })],
+	])("starts with nothing waiting when the stored value is %s", async (_, stored) => {
+		window.sessionStorage.setItem(waitingKey, stored);
+		expect(held(await bootStore())).toBeUndefined();
+	});
+
+	it.each(["missing", "blocked"])("keeps working for this visit when session storage is %s", async (kind) => {
+		vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+			if (kind === "blocked") throw new DOMException("denied", "SecurityError");
+			return undefined as unknown as Storage;
+		});
+		const store = await bootStore();
+		store.getState().holdAgentView("sess-held", "browser");
+		expect(held(store)).toMatchObject({ view: "browser", agentViewsWaiting: { views: ["browser"] } });
+		store.getState().setInspectorOpen("sess-held", true);
+		expect(held(store)).toMatchObject({ isOpen: true, agentViewsWaiting: undefined });
+	});
+
+	it("keeps working for this visit when session storage is full", async () => {
+		vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+			throw new DOMException("full", "QuotaExceededError");
+		});
+		const store = await bootStore();
+		store.getState().holdAgentView("sess-held", "browser");
+		expect(held(store)).toMatchObject({ view: "browser", agentViewsWaiting: { views: ["browser"] } });
 	});
 });
 

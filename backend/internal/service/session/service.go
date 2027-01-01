@@ -2713,9 +2713,11 @@ func (s *Service) toSessionWithFactsCached(ctx context.Context, rec domain.Sessi
 		}
 	}
 	artifactFiles, err := s.listArtifacts(ctx, rec, artifactRows)
+	artifactFilesUnreadable := err != nil
 	if err != nil {
 		// An unwalkable artifact root must not fail the session read (and with
-		// it the whole board); the artifact list is simply empty for this read.
+		// it the whole board); the artifact list is empty for this read, and
+		// the session says that it could not be read.
 		if s.logger != nil {
 			s.logger.Warn("list session artifacts", "session", rec.ID, "err", err)
 		}
@@ -2761,7 +2763,9 @@ func (s *Service) toSessionWithFactsCached(ctx context.Context, rec domain.Sessi
 			contractStalled = !waiting
 		}
 	}
-	return s.buildSession(rec, prs, runs, interrupted, artifactFiles, cleanup, contractStalled, overlay), nil
+	sess := s.buildSession(rec, prs, runs, interrupted, artifactFiles, cleanup, contractStalled, overlay)
+	sess.ArtifactFilesUnreadable = artifactFilesUnreadable
+	return sess, nil
 }
 
 func (s *Service) buildSession(rec domain.SessionRecord, prs []domain.PRFacts, runs []domain.CurrentHeadReviewRun, interrupted bool, artifactFiles []domain.SessionArtifactFile, cleanup domain.SessionCleanupRecord, contractStalled bool, overlay map[domain.SessionID]domain.ActivityState) domain.Session {
