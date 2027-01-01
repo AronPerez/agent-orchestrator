@@ -121,7 +121,7 @@ function FolderSignalMarks({ signal }: { signal: FolderSignal }) {
 			{signal.waiting > 0 ? (
 				<span className="inline-flex items-center gap-0.5" data-folder-waiting="">
 					<SessionMarkerIcon marker="input" />
-					<span className="text-caption tabular-nums text-status-in-review">{signal.waiting}</span>
+					<span className="text-caption tabular-nums text-status-in-review-text">{signal.waiting}</span>
 				</span>
 			) : null}
 			{signal.working ? <SessionActivityGlyph state={signal.working} /> : null}

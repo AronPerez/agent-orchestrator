@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/testenv"
 )
 
@@ -315,6 +316,11 @@ func TestE2E_SecondDaemonOnSameDataDir(t *testing.T) {
 
 	second := newEnv(t)
 	second.dataDir = first.dataDir
+	// PID 2147483647 is never alive. Only the daemon that holds the data dir may remove its file.
+	leftover := filepath.Join(filepath.Dir(second.runFile), "starting.json")
+	if err := os.WriteFile(leftover, []byte(`{"pid":2147483647,"phase":"database_backup","updatedAt":"2020-01-01T00:00:00Z"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	const shutdownTimeout = 100 * time.Millisecond
 	const installerTimeout = shutdownTimeout
 	wait := 8*shutdownTimeout + installerTimeout + 18*time.Second
@@ -339,6 +345,9 @@ func TestE2E_SecondDaemonOnSameDataDir(t *testing.T) {
 	if _, err := os.Stat(second.runFile); !os.IsNotExist(err) {
 		t.Fatal("the refused daemon must not write a run-file")
 	}
+	if _, err := os.Stat(leftover); err != nil {
+		t.Fatalf("the refused daemon must leave starting.json alone: %v", err)
+	}
 	out, _ = first.run(t, "status", "--json")
 	mustContain(t, out, `"state": "ready"`)
 
@@ -346,6 +355,33 @@ func TestE2E_SecondDaemonOnSameDataDir(t *testing.T) {
 		t.Fatalf("stop first daemon: exit %d, out %s", code, out)
 	}
 	second.startDaemon(t)
+	if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+		t.Fatalf("a ready daemon left an exited one's starting.json: %v", err)
+	}
+}
+
+// The desktop app reads starting.json to say why a daemon is not ready yet.
+func TestE2E_WaitingDaemonReportsTheLockWait(t *testing.T) {
+	e := newEnv(t)
+	held, err := datadirlock.Acquire(context.Background(), e.dataDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusFile := filepath.Join(filepath.Dir(e.runFile), "starting.json")
+	seen := make(chan string, 1)
+	go func() {
+		var data []byte
+		for deadline := time.Now().Add(8 * time.Second); len(data) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			data, _ = os.ReadFile(statusFile)
+		}
+		_ = held.Release()
+		seen <- string(data)
+	}()
+	e.startDaemon(t)
+	mustContain(t, <-seen, `"phase":"lock_wait"`)
+	if _, err := os.Stat(statusFile); !os.IsNotExist(err) {
+		t.Fatalf("a ready daemon left its starting.json: %v", err)
+	}
 }
 
 func TestE2E_StaleRunFile(t *testing.T) {

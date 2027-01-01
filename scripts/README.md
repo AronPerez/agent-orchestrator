@@ -13,9 +13,81 @@ scripts/ao-lab.sh clean "$lab_root"
 ```
 
 Use the exact canonical root printed by `start`. The lab gets its own home, data
-directory, run file and loopback port under the system temp directory. The
-registration and log stay in that root after `end`. Set `AO_LAB_PARENT` to an
-existing mode-0700 canonical directory inside `/tmp` to use a separate registry.
+directory, run file and loopback port under the system temp directory, or under
+the scratch root if you name one. The registration and log stay in that root
+after `end`. Set `AO_LAB_PARENT` to an existing mode-0700 canonical directory
+inside `/tmp` or the scratch root to use a separate registry.
+
+### Keep labs on another drive
+
+Set `AO_SCRATCH_ROOT` to one existing folder, for example on a data drive. Labs
+then go to `$AO_SCRATCH_ROOT/ao-labs-<uid>`, and `AO_LAB_PARENT` may name a
+registry anywhere under that root. Registries under `/tmp` keep working, and
+without the setting nothing changes.
+
+- The root and every folder between it and the registry must be yours and not
+  writable by other users. The path must not go through a link.
+- The root must not overlap `~/.ao`, or a folder that `~/.ao` or `~/.ao/data`
+  links to.
+- The drive must be local and must not ignore file ownership. External drives
+  often do. Turn it off in Finder > Get Info > "Ignore ownership on this volume".
+- `start` refuses a registry inside a repository or worktree.
+- `start` refuses a registry path longer than 67 bytes. macOS limits a socket
+  path to 103 bytes, and the service keeps two sockets in the lab. Two agents
+  keep longer ones, which nothing checks: for Prime Agent use at most 47 bytes,
+  for Pi at most 53 minus the length of the session ID.
+
+Only the current root counts. To reach labs made before the setting changed,
+name the old place for that one command:
+
+```sh
+AO_LAB_PARENT="/private/tmp/ao-labs-$(id -u)" scripts/ao-lab.sh list
+AO_SCRATCH_ROOT="$old_root" AO_LAB_PARENT="$old_root/ao-labs-$(id -u)" scripts/ao-lab.sh end "$lab_root"
+```
+
+If a drive was disconnected while it held labs, `end` and `clean` can refuse
+them afterwards, because macOS may give the drive a new device number. Nothing
+is deleted. Check that no process uses the lab, then remove its folder yourself.
+
+### Labs share one dependency store
+
+`start` makes the folder `dependencies` beside the labs of a registry and names it
+to each lab: finished installs (`AO_WARM_DIR`) and the npm cache in `npm-cache`.
+The first `npm run dev:warm` in a lab session downloads, and the next ones copy
+that install. Your `~/.ao/warm`, `~/.npm`, `.npmrc` and sign-ins are neither read
+nor changed. A registry of its own has a store of its own.
+
+An install that code under test puts there is reused by later labs. Delete the
+store before a proof that must not depend on earlier labs.
+
+A test home that you set up yourself can use the same store. Name it before you
+change `HOME`:
+
+```sh
+store="${AO_LAB_PARENT:-${AO_SCRATCH_ROOT:-/private/tmp}/ao-labs-$(id -u)}/dependencies"
+python3 -I scripts/ao-lab-store.py &&
+  (umask 077; mkdir -p "$store/npm-cache" "$store/.ao-cache-v2/node_modules") &&
+  export AO_WARM_DIR="$store" npm_config_cache="$store/npm-cache"
+```
+
+The first command refuses a store that is a link, belongs to somebody else or is
+open to other users. It does not check the folders inside. Only `start` does.
+
+Each install takes about 1.3 GB. The store keeps the three that were used last,
+and the npm cache starts at about 0.3 GB and only grows. Keep the checkouts on the
+same drive, because a copy to another drive takes the full space again. You can
+delete the store at any time no install runs. The command below refuses while a
+lab runs, but it does not notice an install in a test home outside a lab. It also
+refuses for a lab that cannot be verified: check that none of its programs runs,
+then move its folder out of the scratch root, and never remove it. `end` and
+`clean` never delete the store: whoever ran the QA round does that afterwards.
+
+```sh
+python3 -I scripts/ao-lab-store.py           # shows the path and size, deletes nothing
+python3 -I scripts/ao-lab-store.py delete    # refused while a lab of this registry runs
+```
+
+### What teardown and cleanup check
 
 Teardown checks the registered launch and the identity of owned descendants,
 including chat and PTY hosts that start separate process sessions. An

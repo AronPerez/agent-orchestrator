@@ -431,7 +431,7 @@ export function DecisionsView({ view, state, callId, query, project, stream, tab
 					<LoadError error={board.error} fallback={t("decisionInbox.loadFailed")} onRetry={() => void board.refetch()} className={REFRESH_ERROR_CLASS} />
 				) : null}
 				{unreachable.length > 0 ? (
-					<p className="mx-auto w-full max-w-3xl px-(--space-4_5) pt-3 text-sm text-status-in-review">
+					<p className="mx-auto w-full max-w-3xl px-(--space-4_5) pt-3 text-sm text-status-in-review-text">
 						{unreachable.map((part, index) => <span key={`${part.machine}-${index}`}>{index > 0 ? " · " : null}<UnreachableText machine={part.machine} detail={part.detail} now={new Date(now)} /></span>)}
 					</p>
 				) : null}

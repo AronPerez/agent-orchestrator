@@ -85,7 +85,7 @@ import { WorkerLabelContext } from "./WorkerLabelContext";
 import { useCopyToClipboard, useSessionMenuEntries } from "./SessionContextMenuItems";
 import type { MenuEntry } from "./menu-model";
 import { useSplitPanesEnabled } from "../lib/split-panes";
-import { isDialogOrMenuOpen, queryShown } from "../lib/dom-selectors";
+import { isDialogOrMenuOpen, queryFocusable } from "../lib/dom-selectors";
 import { COMPOSER_SELECTOR } from "../hooks/useRestoreFocusOnClose";
 import { LOCAL_HOST } from "../lib/hosts";
 import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
@@ -1048,8 +1048,8 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			if (active && active !== document.body) return;
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
 			// A back link reopens Search and is gone with its page: the message
-			// box, which stood aside for Search, gets the caret.
-			else if (reopened) queryShown<HTMLElement>(COMPOSER_SELECTOR)?.focus();
+			// box or visible terminal, which stood aside for Search, gets the caret.
+			else if (reopened) (queryFocusable(COMPOSER_SELECTOR) ?? queryFocusable(".xterm-helper-textarea"))?.focus();
 		}, 160);
 		focusReturnTimers.add(timer);
 	}, [focusReturnTimers, resetTransient, setOpen]);
@@ -1064,6 +1064,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		setCreateProjectFlowOpenSignal((current) => current + 1);
 	}, [createProjectFlowMounted, createProjectFlowPendingOpen]);
 	const openNewProject = useCallback(() => {
+		useUiStore.getState().leaveSettings();
 		closePalette();
 		// In V2 the sidebar's New orchestrator dialog answers the same request as ⌘N.
 		if (orchestrators) {
@@ -1083,6 +1084,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 		(path: string) => {
 			const workspace = workspaces.find((candidate) => candidate.path === path);
 			if (!workspace) return;
+			useUiStore.getState().leaveSettings();
 			closePalette();
 			void navigate({ to: "/projects/$projectId", params: { projectId: workspace.id } });
 		},
@@ -1156,6 +1158,9 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 
 	const navigateToTarget = useCallback(
 		(target: NavigateTarget) => {
+			if (target.to !== "/settings" && target.to !== "/projects/$projectId/settings") {
+				useUiStore.getState().leaveSettings();
+			}
 			switch (target.to) {
 				case "/":
 				case "/usage":
@@ -1322,6 +1327,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						closePalette();
 						break;
 					case "open-shared-link":
+						useUiStore.getState().leaveSettings();
 						closePalette();
 						requestOpenShareLink();
 						break;
@@ -1333,6 +1339,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						break;
 					}
 				case "open-artifact":
+					useUiStore.getState().leaveSettings();
 					void navigate({ to: "/artifacts" });
 					useArtifactsViewStore.getState().requestOpenArtifact({ row: action.row, projectName: action.projectName });
 					closePalette();
@@ -1383,6 +1390,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					}
 					break;
 				case "open-workspace-file": {
+					useUiStore.getState().leaveSettings();
 					useUiStore.getState().requestWorkspaceFileOpen(
 						action.target.sessionId,
 						action.path,
@@ -1412,11 +1420,13 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					useUiStore.getState().openGlobalSettings(action.section, action.focus ? { focusSetting: action.focus } : undefined);
 					break;
 				case "open-session-import":
+					useUiStore.getState().leaveSettings();
 					closePalette();
 					if (action.projectId) useSessionImportStore.getState().openProjectImport(action.projectId);
 					else useSessionImportStore.getState().openFolderImport();
 					break;
 				case "run-shortcut": {
+					if (action.shortcut === "new-session") useUiStore.getState().leaveSettings();
 					closePalette();
 					// After the palette has closed, so the action sees the screen
 					// it was asked about, not the palette.
@@ -1455,6 +1465,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						if (blockedByRestart(action.projectId)) break;
 						// New task opens the new chat page (a cloud project, the New task
 						// modal), like ⌘N, after the palette closes.
+						useUiStore.getState().leaveSettings();
 						closePalette();
 						openNewTask({
 							projectId: action.projectId,
@@ -1474,6 +1485,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 						// Over the current page, with no navigation. The palette's own
 						// focus goes with it, so the modal returns to where the palette
 						// was opened from (a composer, a terminal) when it closes.
+						useUiStore.getState().leaveSettings();
 						const returnFocus = returnFocusRef.current;
 						useUiStore.getState().openArchive({
 							...(action.projectId ? { projectId: action.projectId } : {}),

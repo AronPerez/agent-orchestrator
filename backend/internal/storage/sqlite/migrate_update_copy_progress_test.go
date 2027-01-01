@@ -3,6 +3,7 @@
 package sqlite
 
 import (
+	"context"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,7 +87,7 @@ func TestUpdateCopyKeepsRetryTrackingWhenTheWALHadRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := migrateWithUpdateCopy(db, dataDir, nil, nil); err != nil {
+	if err := migrateWithUpdateCopyContext(context.Background(), db, dataDir, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := readUpdateCopyReceipt(filepath.Dir(databaseCopyPath(dataDir)))

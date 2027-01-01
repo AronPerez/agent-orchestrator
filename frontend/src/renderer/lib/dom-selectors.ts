@@ -55,6 +55,23 @@ export function queryShown<T extends Element = HTMLElement>(selector: string, ro
 	return null;
 }
 
+/** The first match that can take focus. queryShown is not enough: a parked terminal is inert and hidden by visibility, not by display. */
+export function queryFocusable(selector: string): HTMLElement | null {
+	for (const element of document.querySelectorAll<HTMLElement>(selector)) {
+		if (isFocusableTarget(element)) return element;
+	}
+	return null;
+}
+
+function isFocusableTarget(element: HTMLElement): boolean {
+	for (let node: Element | null = element; node; node = node.parentElement) {
+		if (node instanceof HTMLElement) {
+			if (node.hidden || node.inert || node.style.display === "none" || node.style.visibility === "hidden") return false;
+		}
+	}
+	return true;
+}
+
 /** Every match of `selector` outside a hidden <Activity>, in document order. */
 export function queryAllShown<T extends Element = HTMLElement>(selector: string, root: ParentNode = document): T[] {
 	return Array.from(root.querySelectorAll<T>(selector)).filter((element) => !inHiddenActivity(element));

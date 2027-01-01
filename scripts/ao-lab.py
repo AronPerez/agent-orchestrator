@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import secrets
 import signal
@@ -37,6 +38,12 @@ BSD_INFO_SIZE = 136
 UNIQUE_INFO_SIZE = 56
 SHORT_INFO_SIZE = 64
 SZOMB = 5
+SCRATCH_ROOT = "AO_SCRATCH_ROOT"
+MNT_LOCAL = 0x00001000
+MNT_IGNORE_OWNERSHIP = 0x00200000
+# The longest socket that every lab service opens below its registry. Darwin allows 103 bytes and a NUL.
+LAB_SOCKET = "/lab-xxxxxxxx/data/run/fx-herdr.sock"
+SOCKET_PATH_MAX = 103
 LIB = None
 
 
@@ -138,10 +145,96 @@ def validate_registry_path(parent):
         raise Refused("lab registry overlaps real service state")
 
 
+def same_folder(first, second):
+    try:
+        return os.path.samefile(first, second)
+    except (FileNotFoundError, NotADirectoryError):
+        return first == second
+
+
+def inside(path, folder):
+    # By identity, not text: other letter case and /System/Volumes/Data name the same folder.
+    return any(same_folder(entry, folder) for entry in (path, *path.parents))
+
+
+def service_places():
+    # A lab or a test often runs with its own HOME. The account's home still holds the real service.
+    for home in {Path.home(), Path(pwd.getpwuid(os.getuid()).pw_dir)}:
+        state = home / ".ao"
+        yield state.resolve()
+        # Service data can be linked to the drive that the scratch root is on.
+        for folder in (state, state / "data"):
+            if folder.is_dir():
+                yield from (entry.resolve() for entry in folder.iterdir() if entry.is_symlink())
+
+
+def overlaps_service(root, parent):
+    if any(inside(root, place) or inside(place, root) for place in service_places()):
+        return True
+    # Workers keep their own data, run file and registry side by side in the scratch root,
+    # so these two are compared with the registry only.
+    if data := os.environ.get("AO_DATA_DIR"):
+        data = Path(data).resolve()
+        if inside(parent, data) or inside(data, parent):
+            return True
+    run_file = os.environ.get("AO_RUN_FILE")
+    return bool(run_file) and inside(Path(run_file).resolve().parent, parent)
+
+
+def volume(path):
+    buf = ctypes.create_string_buffer(4096)
+    statfs = getattr(LIB, "statfs$INODE64", None) or LIB.statfs
+    if statfs(os.fsencode(path), buf):
+        raise Refused(f"could not read the drive of {path}")
+    flags, = struct.unpack_from("=I", buf, 64)
+    return flags, os.fsdecode(buf.raw[88:88 + 1024].partition(b"\0")[0])
+
+
+def validate_scratch_registry(root, parent):
+    if not beneath(parent, root) or root.resolve() != root or parent.resolve() != parent:
+        raise Refused(f"lab registry must be a canonical directory inside system temp or {SCRATCH_ROOT}")
+    if not root.is_dir():
+        raise Refused(f"{SCRATCH_ROOT} {root} is not available. Connect its drive or name another folder")
+    if overlaps_service(root, parent):
+        raise Refused("lab registry overlaps real service state")
+    for folder in parent.parents:
+        info = folder.lstat()
+        if inside(folder, root) and (info.st_uid != os.getuid() or info.st_mode & 0o022):
+            raise Refused(f"{folder} must be a private folder: yours, and not writable by other users")
+        if info.st_mode & stat.S_IWOTH and not info.st_mode & stat.S_ISVTX:
+            raise Refused(f"everyone can write to {folder}, which is above {SCRATCH_ROOT}")
+    flags, drive = volume(parent if parent.exists() else root)
+    if not flags & MNT_LOCAL:
+        raise Refused(f"{drive} is not a local drive")
+    if flags & MNT_IGNORE_OWNERSHIP:
+        raise Refused(f"{drive} ignores file ownership, so a lab there is not private. In Finder, open Get Info "
+                      'for that drive and turn off "Ignore ownership on this volume"')
+
+
+def refuse_repository(parent):
+    for folder in (parent, *parent.parents):
+        if os.path.lexists(folder / ".git"):
+            raise Refused(f"lab registry is inside the repository or worktree {folder}")
+
+
+def validate_placement(parent):
+    refuse_repository(parent)
+    limit = SOCKET_PATH_MAX - len(LAB_SOCKET)
+    if len(os.fsencode(parent)) > limit:
+        raise Refused(f"lab sockets would be longer than {SOCKET_PATH_MAX} bytes. "
+                      f"The registry path may have at most {limit} bytes: {parent}")
+
+
 def registry(create):
-    default = TEMP / f"ao-labs-{os.getuid()}"
+    named = os.environ.get(SCRATCH_ROOT)
+    default = (Path(named) if named else TEMP) / f"ao-labs-{os.getuid()}"
     parent = Path(os.environ.get("AO_LAB_PARENT", default))
-    validate_registry_path(parent)
+    if named and not beneath(parent, TEMP):
+        validate_scratch_registry(Path(named), parent)
+        if create:
+            validate_placement(parent)
+    else:
+        validate_registry_path(parent)
     if create and parent == default:
         parent.mkdir(mode=0o700, exist_ok=True)
     if parent.exists() or parent.is_symlink():
@@ -189,6 +282,9 @@ def load(parent, root):
     try:
         root_id = private_dir(root)
         manifest = read_json(root / MANIFEST)
+        if manifest["root"] != str(root) and manifest["directory"] == root_id:
+            raise Refused("unverified lab directory identity. "
+                          f"Use the path the lab was started with: {manifest['root']}")
         if manifest["root"] != str(root) or manifest["directory"] != root_id:
             raise Refused("unverified lab directory identity")
         if manifest["boot"] != boot_id():
@@ -217,6 +313,10 @@ def start(parent, binary):
     real_state = (Path.home() / ".ao").resolve()
     if beneath(path, real_state) or not path.is_file() or not os.access(path, os.X_OK):
         raise Refused("expected an executable lab binary outside real service state")
+    store = parent / "dependencies"
+    for folder in (store, store / "npm-cache", store / ".ao-cache-v2", store / ".ao-cache-v2" / "node_modules"):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        private_dir(folder)
     root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     for name in STATE_DIRS:
         (root / name).mkdir(mode=0o700)
@@ -234,6 +334,8 @@ def start(parent, binary):
         "AO_PORT": str(port),
         "AO_TELEMETRY_REMOTE": "off",
         "AO_HARNESS_UPDATE_CHECKS": "off",
+        "AO_WARM_DIR": str(store),
+        "npm_config_cache": str(store / "npm-cache"),
     }
     boot = boot_id()
     lock = os.open(root / "lock", os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -363,12 +465,17 @@ def registered_elsewhere(root, identity, peer_processes):
         if len(run_files) != 1:
             return None
         peer = Path(os.fsdecode(run_files[0])).parent
-        if (root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP)
+        if (root == peer or not peer.name.startswith("lab-")
                 or not any(field.startswith(b"AO_LAB_OWNER=") for field in environment)
                 or os.fsencode(f"AO_DATA_DIR={peer / 'data'}") not in environment
                 or run_files[0] != os.fsencode(peer / "running.json")):
             return None
-        validate_registry_path(peer.parent)
+        if beneath(peer.parent, TEMP):
+            validate_registry_path(peer.parent)
+        else:
+            # Its root may be unknown here. The folder above a registry passes the same checks as the root.
+            validate_scratch_registry(peer.parent.parent, peer.parent)
+            refuse_repository(peer.parent)
         private_dir(peer.parent)
         registration = load(peer.parent, peer)
         if registration.get("ended") or not launch_matches(peer, registration, identity, environment):

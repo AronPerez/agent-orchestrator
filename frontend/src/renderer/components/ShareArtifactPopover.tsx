@@ -1215,7 +1215,7 @@ function SharePanel({
 		);
 	};
 	const note = (text: string) => (
-		<p role="status" className="rounded-md bg-status-in-review/10 px-2.5 py-2 text-caption leading-4 text-status-in-review" data-share-note="">{text}</p>
+		<p role="status" className="rounded-md bg-status-in-review/10 px-2.5 py-2 text-caption leading-4 text-status-in-review-text" data-share-note="">{text}</p>
 	);
 	// Buttons and inputs inherit their font (styles.css), so the row sets the
 	// buttons' size and meta() the smaller secondary text. Labels too long for

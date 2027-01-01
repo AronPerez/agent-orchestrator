@@ -1195,6 +1195,38 @@ describe("CommandPalette actions", () => {
 		}
 	});
 
+	it("closes Settings for New task off a project, and keeps it for another shortcut's row", async () => {
+		const ran: string[] = [];
+		const disposers = [
+			onDedicatedShortcut("new-session", () => () => {}, () => ran.push("new-session")),
+			onDedicatedShortcut("toggle-sidebar", () => () => {}, () => ran.push("toggle-sidebar")),
+		];
+		try {
+			ctx.params = {};
+			renderPalette();
+			const pick = async (row: string, words: string) => {
+				act(() => {
+					useUiStore.getState().openGlobalSettings("general");
+					useUiStore.getState().setCommandPaletteOpen(true);
+				});
+				fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: words } });
+				await waitFor(() => expect(document.querySelector(`[cmdk-item][data-value="${row}"]`)).not.toBeNull());
+				fireEvent.click(document.querySelector(`[cmdk-item][data-value="${row}"]`)!);
+			};
+
+			await pick("shortcut:toggle-sidebar", "sidebar");
+			await waitFor(() => expect(ran).toEqual(["toggle-sidebar"]));
+			expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global" });
+
+			await pick("current-new-task", "New task");
+			await waitFor(() => expect(ran).toEqual(["toggle-sidebar", "new-session"]));
+			expect(useUiStore.getState().settingsModal).toBeNull();
+		} finally {
+			disposers.forEach((dispose) => dispose());
+			act(() => useUiStore.getState().leaveSettings());
+		}
+	});
+
 	it("does not spawn Open orchestrator while the project is restarting", async () => {
 		ctx.params = { projectId: "proj-1" };
 		act(() => useUiStore.setState({ restartingProjectIds: new Set(["proj-1"]) }));
@@ -2863,6 +2895,36 @@ describe("CommandPalette swarms", () => {
 		box.remove();
 	});
 
+	it("gives the visible terminal the caret when a reopened Search closes, skipping parked terminals and a hidden composer", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		const hiddenChat = document.body.appendChild(document.createElement("div"));
+		hiddenChat.hidden = true;
+		hiddenChat.inert = true;
+		const hiddenBox = hiddenChat.appendChild(document.createElement("div"));
+		hiddenBox.setAttribute("aria-label", "Message the agent");
+		hiddenBox.tabIndex = 0;
+
+		const parked = document.body.appendChild(document.createElement("div"));
+		parked.inert = true;
+		parked.style.visibility = "hidden";
+		const parkedInput = parked.appendChild(document.createElement("textarea"));
+		parkedInput.className = "xterm-helper-textarea";
+
+		const activeTerminal = document.body.appendChild(document.createElement("textarea"));
+		activeTerminal.className = "xterm-helper-textarea";
+
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		pressEscape();
+
+		await waitFor(() => expect(activeTerminal).toHaveFocus());
+		hiddenChat.remove();
+		parked.remove();
+		activeTerminal.remove();
+	});
+
 	it("lets a dialog opened over a reopened Search keep focus", async () => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		useSwarmListStore.setState({ paletteQuery: "holiday" });
@@ -2882,6 +2944,36 @@ describe("CommandPalette swarms", () => {
 		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
 		expect(taken).toBeLessThan(20);
 		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
+	it("closes Settings when picking a swarm or navigation row from Search, while keeping Settings open for a settings pick", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useUiStore.getState().openGlobalSettings("general");
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+
+		fireEvent.change(paletteInput()!, { target: { value: "holiday" } });
+		await waitFor(() => expect(titles()).toEqual(["Check the holiday pages."]));
+		const swarmOption = document.querySelector<HTMLElement>('[data-value="swarm:a"]')!;
+		await waitFor(() => expect(swarmOption).not.toHaveAttribute("aria-disabled", "true"));
+		fireEvent.click(swarmOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+
+		useUiStore.getState().openGlobalSettings("general");
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		fireEvent.change(paletteInput()!, { target: { value: "Usage" } });
+		const usageOption = await screen.findByRole("option", { name: /Usage/ });
+		fireEvent.click(usageOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toBeNull());
+
+		useUiStore.getState().openGlobalSettings("mobile");
+		act(() => useUiStore.getState().setCommandPaletteOpen(true));
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		fireEvent.change(paletteInput()!, { target: { value: "Appearance" } });
+		const appearanceOption = await screen.findByRole("option", { name: /Appearance/ });
+		fireEvent.click(appearanceOption);
+		await waitFor(() => expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "general" }));
 	});
 
 	it("does not give focus back once it is gone", async () => {

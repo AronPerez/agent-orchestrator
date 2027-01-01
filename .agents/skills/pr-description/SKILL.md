@@ -33,13 +33,33 @@ The [examples](examples.md) show different ways to do this.
 Use counts when they explain review effort. Verify additions plus deletions
 with `git diff --numstat <base>...HEAD` or the final PR file list.
 
-Choose your own form. A table, image or measurement can replace paragraphs.
+Keep the template's four headings. CI checks them, and allows 40 visible
+characters under each. So write the impact as one short line under
+Description, and show how the change works in a UML diagram below it.
+Everything else this guide asks for goes in **one comment on the PR**: your
+confidence, the strongest objection, the proof and its gaps. Post it right
+after creating the PR and edit it later instead of adding another. The
+[examples](examples.md) predate the limit: they show what that comment says.
+
+Pick the diagram by what changed. It may hold no notes and no line over 80
+characters, and CI refuses any other type, flowcharts included:
+
+| What changed | Mermaid type |
+| --- | --- |
+| who calls whom, and in what order | `sequenceDiagram` |
+| what happens when, including yes/no choices | `stateDiagram-v2` |
+| parts of the code and how they depend on each other | `classDiagram` |
+| stored data and its links | `erDiagram` |
+
+Name real files, functions, screens or tables, and say on each arrow what
+happens there. Leave the diagram out when nothing moves, such as a wording fix.
+
 Anticipate the follow-up. What still works? What bounds disk growth?
 Will older clients break? Keep blockers, rollout order and irreversible costs up front.
 
 For someone with two minutes, add whatever helps them go deeper, such as
-design choices, omissions, a diagram or where to start reading. Collapse
-long notes with `<details>`.
+design choices, omissions or where to start reading, to that comment.
+Collapse long notes there with `<details>`.
 
 ## Evidence and privacy
 

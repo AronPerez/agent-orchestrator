@@ -241,6 +241,8 @@ func (s *recordingSpawner) ResumeAutomationAgent(_ context.Context, id domain.Se
 	return nil
 }
 
+func (*recordingSpawner) StoppedAgentMayRun(domain.SessionRecord) bool { return false }
+
 func (s *recordingSpawner) SendAutomationPrompt(_ context.Context, id domain.SessionID, message, clientMessageID, automationName, ownerID string) error {
 	s.sentName = automationName
 	s.sentOwner = ownerID

@@ -270,3 +270,26 @@ func TestWrapCommandKeepsEnvPrefixInFront(t *testing.T) {
 		})
 	}
 }
+
+// A reviewer's answer names the setting its agent refused, also when an unrelated
+// project variable occurs in the technical text.
+func TestRedactErrorKeepsTheRefusedSetting(t *testing.T) {
+	configured := map[string]string{"DEBUG": "1", "TOKEN": "long-secret"}
+	for name, refusal := range map[string]error{
+		"at a start":     &ports.ChatStartRefusedError{Setting: "model", Value: "Sample long-secret", Cause: errors.New("code 1: long-secret")},
+		"with a message": &ports.ChatSettingRefusedError{Setting: "model", Value: "Sample long-secret", Cause: errors.New("code 1: long-secret")},
+	} {
+		redacted := RedactError(fmt.Errorf("launch 1: %w", refusal), configured)
+		setting, value, refused := ports.RefusedChatSetting(redacted)
+		if !refused || setting != "model" || value != "Sample [REDACTED]" {
+			t.Errorf("%s: got %q %q %v, want the refused model with the secret hidden", name, setting, value, refused)
+		}
+		var reached interface{ Unwrap() error }
+		if errors.As(redacted, &reached) || strings.Contains(redacted.Error(), "long-secret") {
+			t.Errorf("%s: the redacted error %q exposes its original cause", name, redacted)
+		}
+	}
+	if _, _, refused := ports.RefusedChatSetting(RedactError(errors.New("code 1"), configured)); refused {
+		t.Error("another redacted failure counts as a refused setting")
+	}
+}
