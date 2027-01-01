@@ -624,7 +624,7 @@ func TestFailedExitKeepsWaitingMessageWhenClosedProviderRefuses(t *testing.T) {
 	}
 }
 
-func TestFailedExitDrainsTurnCompletedDuringClose(t *testing.T) {
+func TestFailedExitHoldsCompletedQueueUntilNextMessage(t *testing.T) {
 	base := newFakeConversation()
 	h := newHarnessWithConversation(t, &closeErrorAfterCompletion{base})
 	t.Cleanup(func() { base.closeOnce.Do(func() { close(base.events) }) })
@@ -636,7 +636,7 @@ func TestFailedExitDrainsTurnCompletedDuringClose(t *testing.T) {
 	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
 		return turnStateByText(t, s)["running"] == domain.TurnStateRunning
 	})
-	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "waiting", ClientMessageID: "waiting"}); err != nil {
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "waiting", ClientMessageID: "waiting", Origin: domain.MessageOriginHuman}); err != nil {
 		t.Fatal(err)
 	}
 	stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -644,17 +644,54 @@ func TestFailedExitDrainsTurnCompletedDuringClose(t *testing.T) {
 	if err := h.svc.ExitChat(stopCtx, testSession); err == nil {
 		t.Fatal("exit unexpectedly succeeded")
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return turnStateByText(t, s)["running"] == domain.TurnStateCompleted
+	})
+	if sent := base.sentTexts(); len(sent) != 1 {
+		t.Fatalf("sent after failed exit = %v, want waiting message held", sent)
+	}
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "next", ClientMessageID: "next", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatalf("next message: %v", err)
+	}
+	if sent := base.sentTexts(); len(sent) != 2 || !strings.Contains(sent[1], "waiting") || !strings.Contains(sent[1], "next") {
+		t.Fatalf("sent after next message = %v, want both messages", sent)
+	}
+}
+
+func TestFailedExitKeepsAutomaticMessageAfterCompletion(t *testing.T) {
+	base := newFakeConversation()
+	h := newHarnessWithConversation(t, &closeErrorAfterCompletion{base})
+	t.Cleanup(func() { base.closeOnce.Do(func() { close(base.events) }) })
+	ctx := context.Background()
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "running", ClientMessageID: "running", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	base.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return turnStateByText(t, s)["running"] == domain.TurnStateRunning
+	})
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "report", ClientMessageID: "report", Origin: domain.MessageOriginAutomation}); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := h.svc.ExitChat(stopCtx, testSession); err == nil {
+		t.Fatal("exit unexpectedly succeeded")
+	}
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return turnStateByText(t, s)["running"] == domain.TurnStateCompleted
+	})
+	deadline := time.Now().Add(500 * time.Millisecond)
 	for time.Now().Before(deadline) {
-		if sent := base.sentTexts(); len(sent) == 2 {
-			if sent[1] != "waiting" {
-				t.Fatalf("sent = %v", sent)
-			}
-			return
+		if sent := base.sentTexts(); len(sent) != 1 {
+			t.Fatalf("automatic message sent without another event: %v", sent)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("waiting message stranded after failed exit: %v", base.sentTexts())
+	snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
+	if err != nil || turnStateByText(t, snapshot)["report"] != domain.TurnStateQueued {
+		t.Fatalf("automatic message after failed exit = %+v, %v", snapshot.Turns, err)
+	}
 }
 
 func TestExitTimeoutWithoutCloseErrorKeepsQueue(t *testing.T) {
