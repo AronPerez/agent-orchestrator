@@ -71,6 +71,8 @@ FROM dbstat WHERE aggregate = TRUE ORDER BY pgsize DESC LIMIT 40;"
 
 # cleared: contents already removed. ended_7d: contents kept, session ended 7 or
 # more days ago. prunable: of those, the ones the service's own rule accepts.
+# no_id: events without a provider id, except turn.completed. deletable: of
+# those, the ones the same rule accepts, cleared or not.
 query "raw provider events by age, counted back from the newest event" "
 WITH ref AS MATERIALIZED (
     SELECT substr(max(received_at), 1, 19) AS newest FROM conversation_provider_events
@@ -119,6 +121,7 @@ WITH ref AS MATERIALIZED (
     SELECT julianday(newest) - julianday(substr(e.received_at, 1, 19)) AS age,
            e.payload_json IN ('null', '{}') AS cleared,
            ended.id IS NOT NULL AS ended,
+           e.provider_event_id = '' AND e.method <> 'turn.completed' AS no_id,
            ok.branch_id IS NOT NULL AND substr(e.received_at, 1, 19) <= ok.terminated_at
                AND (e.review_id IS NULL OR e.review_id = ok.review_id) AS accepted
     FROM conversation_provider_events AS e CROSS JOIN ref
@@ -132,7 +135,8 @@ SELECT CASE WHEN age IS NULL THEN 'no valid time'
             ELSE '30 days or more' END AS age_bucket,
        count(*) AS rows, sum(cleared) AS cleared,
        sum(NOT cleared AND ended) AS ended_7d,
-       sum(NOT cleared AND ended AND accepted AND age >= 7) AS prunable
+       sum(NOT cleared AND ended AND accepted AND age >= 7) AS prunable,
+       sum(no_id) AS no_id, sum(no_id AND accepted AND age >= 7) AS deletable
 FROM event GROUP BY 1 ORDER BY min(age);"
 
 snapshot >"$work/after"
