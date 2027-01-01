@@ -41,7 +41,7 @@ const swarm = (state: "open" | "done") => ({
 	],
 });
 
-async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open") {
+async function openChatWithSwarm(page: Page, width: number, state: "open" | "done" = "open", feedAnswers?: Promise<void>) {
 	const record = swarm(state);
 	await page.emulateMedia({ reducedMotion: "reduce" });
 	await page.setViewportSize({ width, height: 844 });
@@ -66,6 +66,7 @@ async function openChatWithSwarm(page: Page, width: number, state: "open" | "don
 		else if (pathname === `/api/v1/projects/${projectId}`) json = { status: "ok", project: { id: projectId, agent: "claude-code", config: {} } };
 		else if (pathname === "/api/v1/swarms") json = { swarms: [record] };
 		else if (pathname === `/api/v1/swarms/${record.id}/feed`) {
+			await feedAnswers;
 			json = {
 				entries: [{ id: "report-1", kind: "report", at, from: { sessionId: "worker-backoff", name: "Backoff timing" }, state: "done", text: "Retries now wait longer each time.", mayBeOtherWork: false, truncated: false }],
 				gaps: { deletedSessions: [], reportsMayBeMissing: false },
@@ -198,8 +199,55 @@ test("@P1 a wide window keeps the swarm panel beside the chat", async ({ page })
 	const split = (await page.getByTestId("panel-group").boundingBox())!;
 	expect((await panel.boundingBox())!.width).toBeLessThan(split.width);
 	await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
-	await expect(panel.getByRole("button", { name: "Maximize" })).toBeVisible();
+	await expect(panel.getByRole("button", { name: "Maximize" })).toHaveCount(0);
 	await expect(page.getByTestId("inspector-resize-handle")).toBeVisible();
 	await expect(page.getByTestId("panel-topbar-controls")).toBeVisible();
 	await expect(page.locator('[data-slot="titlebar-nav"]')).toBeVisible();
 });
+
+test("@P1 a session left with its swarm open reopens with the chat and its message box ready", async ({ page }) => {
+	await openChatWithSwarm(page, 1280);
+	await page.reload();
+	await expect(page.getByRole("button", { name: "View swarm" }).first()).toBeInViewport();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.getByLabel("Message the agent")).toBeFocused();
+});
+
+for (const width of [390, 1280]) {
+	test(`@P1 the worker rows stay where they are when the swarm's updates arrive at ${width} px`, async ({ page }) => {
+		let answer = () => {};
+		await openChatWithSwarm(page, width, "open", new Promise((resolve) => (answer = resolve)));
+		const panel = page.getByTestId("swarm-panel");
+		await expect(panel.getByRole("tab", { name: "Workers", exact: true })).toHaveAttribute("aria-selected", "true");
+		const row = panel.getByRole("button", { name: /Backoff timing/ });
+		const before = (await row.boundingBox())!;
+		const answered = page.waitForResponse((response) => response.url().includes("/feed"));
+		answer();
+		await answered;
+		await panel.getByRole("tab", { name: "Updates", exact: true }).click();
+		await expect(panel.getByText("Retries now wait longer each time.")).toBeVisible();
+		await panel.getByRole("tab", { name: "Workers", exact: true }).click();
+		expect(await row.boundingBox()).toEqual(before);
+	});
+}
+
+for (const width of [320, 390, 768, 1280, 1920]) {
+	test(`@P1 the swarm panel's header holds its state alone at ${width} px, with nothing cut or sideways`, async ({ page }) => {
+		await openChatWithSwarm(page, width);
+		const panel = page.getByTestId("swarm-panel");
+		await expect(panel.getByRole("status")).toHaveText("In progress");
+		await expect(panel.locator("header").getByRole("button")).toHaveCount(0);
+		await expect(panel.getByText("Make the upload client retry a dropped connection.")).toHaveCount(0);
+		const phone = width < 768;
+		const header = (await panel.locator("header").boundingBox())!;
+		for (const name of ["Workers", "Updates", "Replay"]) {
+			const tab = panel.getByRole("tab", { name, exact: true });
+			await expect(tab).toBeInViewport({ ratio: 1 });
+			const box = (await tab.boundingBox())!;
+			expect(box.y).toBeGreaterThanOrEqual(header.y + header.height);
+			if (phone) expect(box.height).toBeGreaterThanOrEqual(44);
+			await tab.click();
+			expect(await panel.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+		}
+	});
+}
