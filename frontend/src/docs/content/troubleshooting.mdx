@@ -63,7 +63,7 @@ ao doctor --json
 
 		It leaves behind, in `backups`: the saved copy, usually `ao-before-update.db`, and a folder `ao-after-failed-update-…` that holds a second copy of it. The install can save one more, `ao-before-update-<number>.db`. Each can be as large as your database.
 
-		**Or go back to the version before.** Move `ao.db`, `ao.db-wal`, `ao.db-shm` and `ao.db-journal` (those that exist) out of the data folder. Do not leave one behind: an old `ao.db-wal` can undo the copy you put back, and an old `ao.db-journal` can damage it. Copy the saved copy that was made when the failed update started (check its date) from `backups` to `ao.db`. Then run the setup script with `--upgrade`, naming the older version the same way.
+		**Or go back to the version before.** If you tried the install above, stop the service again first, with the same command: that install starts it. Move `ao.db`, `ao.db-wal`, `ao.db-shm` and `ao.db-journal` (those that exist) out of the data folder. Do not leave one behind: an old `ao.db-wal` can undo the copy you put back, and an old `ao.db-journal` can damage it. Copy the saved copy that was made when the failed update started (check its date) from `backups` to `ao.db`. Then run the setup script with `--upgrade`, naming the older version the same way.
 
 		It leaves behind: the files you moved, which are the only place for anything saved after the update, so keep them; and the same items in `backups`.
 	</Accordion>
