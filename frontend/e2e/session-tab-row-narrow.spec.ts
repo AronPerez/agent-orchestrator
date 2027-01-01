@@ -109,6 +109,19 @@ const narrow = [{ width: 390, zoom: 1 }, { width: 700, zoom: 1 }, { width: 640, 
 /** The width macOS keeps for the window buttons, whatever the zoom. */
 const WINDOW_BUTTONS = 84;
 
+test("browser address stays focused when a background panel tab closes @T0", async ({ page }) => {
+	await openSession(page, "chat", 1400);
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await page.getByTestId("inspector-add-tab").click();
+	await page.getByTestId("inspector-launcher-item-browser").click();
+	const address = page.getByRole("textbox", { name: "Browser URL" });
+	await address.fill("https://example.test/unsent");
+	await page.getByRole("tab", { name: "Summary" }).hover();
+	await page.getByRole("button", { name: "Close Summary" }).click();
+	await expect(address).toBeFocused();
+	await expect(address).toHaveValue("https://example.test/unsent");
+});
+
 test("side panel tab closing keeps keyboard focus and tabs remain draggable @T0", async ({ page }) => {
 	await openSession(page, "chat", 1400);
 	await page.getByRole("button", { name: "Open inspector panel" }).click();

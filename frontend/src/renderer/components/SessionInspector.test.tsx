@@ -10717,6 +10717,53 @@ describe("SessionInspector without the PR view", () => {
 });
 
 describe("SessionInspector modular sidebar", () => {
+  it("returns focus when closing a session tab from its message box", async () => {
+    const user = userEvent.setup();
+    leaveInspectorShortcutScope();
+    const worker = session([], { id: "worker-a", title: "Worker chat" });
+    function Controlled() {
+      const [view, setView] = useState<NonNullable<ComponentProps<typeof SessionInspector>["view"]>>("session:worker-a");
+      return <SessionInspector isInspectorVisible onViewChange={setView} orchestrator session={session([])} sessionTabs={{ sessions: [worker], pending: false, render: () => <input aria-label="Worker message" />, onOpenPage: vi.fn() }} view={view} />;
+    }
+    renderWithQuery(<div data-testid="panel-inspector"><Controlled /></div>);
+    const input = await screen.findByRole("textbox", { name: "Worker message" });
+    await user.click(input);
+    act(() => runAppShortcut({ id: "close-shell-terminal" }));
+    expect(input.isConnected).toBe(false);
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
+  it.each([false, true])("moves focus after shortcut closes the active panel; last=%s", async (last) => {
+    const user = userEvent.setup();
+    leaveInspectorShortcutScope();
+    renderWithQuery(<div data-testid="session-detail"><button data-telemetry-id="topbar.inspector">Panel</button><div data-testid="panel-inspector"><SessionInspector isInspectorVisible filesView={<input aria-label="Files search" />} session={session([], { outputType: "pr" })} /></div></div>);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    if (last) fireEvent.click(screen.getByRole("button", { name: "Close Summary" }));
+    await user.click(screen.getByRole("textbox", { name: "Files search" }));
+    act(() => runAppShortcut({ id: "close-shell-terminal" }));
+    expect(last ? screen.getByRole("button", { name: "Panel" }) : screen.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
+  it.each(["left", "middle"])("keeps panel field focus when a background tab closes with %s click", async (button) => {
+    const user = userEvent.setup();
+    renderWithQuery(<SessionInspector filesView={<input aria-label="Files search" />} session={session([], { outputType: "pr" })} />);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    const search = screen.getByRole("textbox", { name: "Files search" });
+    await user.type(search, "unsent search");
+    if (button === "left") {
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Close Summary" }), { button: 0 });
+      fireEvent.click(screen.getByRole("button", { name: "Close Summary" }));
+    } else {
+      const frame = screen.getByTestId("inspector-tab-summary");
+      fireEvent.mouseDown(frame, { button: 1 });
+      fireEvent(frame, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    }
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("unsent search");
+  });
+
   it("returns keyboard focus to the selected tab after closing a tab", async () => {
     const user = userEvent.setup();
     renderWithQuery(<SessionInspector session={session([], { outputType: "pr" })} />);

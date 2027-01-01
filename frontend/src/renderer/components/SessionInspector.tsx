@@ -978,7 +978,7 @@ export const SessionInspector = memo(function SessionInspector({
 	const closeSidebarRef = useRef(closeSidebar);
 	closeSidebarRef.current = closeSidebar;
 	const inspectorRef = useRef<HTMLDivElement>(null);
-	const pendingCloseFocus = useRef<{ target: InspectorView; active: Element; last: boolean } | null>(null);
+	const pendingCloseFocus = useRef<{ target: InspectorView; last: boolean } | null>(null);
 	const restoredTabFocus = useRef<HTMLElement | null>(null);
 	useLayoutEffect(() => {
 		const pending = pendingCloseFocus.current;
@@ -996,7 +996,8 @@ export const SessionInspector = memo(function SessionInspector({
 		}
 		if (!pending) return;
 		const active = document.activeElement;
-		if (active !== pending.active && active !== document.body) {
+		const activeTab = active?.closest<HTMLElement>('[data-testid^="inspector-tab-"]');
+		if (active !== document.body && active?.isConnected && activeTab?.dataset.testid !== `inspector-tab-${pending.target}` && !active.closest('[hidden], [inert], [aria-hidden="true"]')) {
 			pendingCloseFocus.current = null;
 			return;
 		}
@@ -1041,7 +1042,7 @@ export const SessionInspector = memo(function SessionInspector({
 		}
 		const nextTabIds = openTabIds.filter((id) => !matchesTarget(id));
 		if (inspectorRef.current?.contains(document.activeElement) && document.activeElement) {
-			pendingCloseFocus.current = { target, active: document.activeElement, last: nextTabIds.length === 0 };
+			pendingCloseFocus.current = { target, last: nextTabIds.length === 0 };
 		}
 		if (!closingBrowserTabId) {
 			closedTabsRef.current = [...closedTabsRef.current.filter((id) => id !== target), target].slice(-20);
