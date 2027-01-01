@@ -428,15 +428,24 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	// A checkpoint that fails or is blocked leaves rows in the WAL, which
 	// clonableDatabaseFiles refuses.
 	checkpointErr := checkpointLiveWAL(ctx, conn, liveDataDir)
+	live, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = live.Rollback() }()
+	// This read, not BEGIN, takes SQLite's read lock. Until it ends, SQLite moves no row
+	// into ao.db that the WAL does not still hold, and restarts the WAL only if ao.db
+	// already had all its rows and can get no more. So the two clones fit together in
+	// either order, even when another connection writes between them.
+	var bytes int64
+	if err := live.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
+		return err
+	}
 	before, err := clonableDatabaseFiles(ctx, liveDataDir)
 	if err != nil {
 		if checkpointErr != nil {
 			return errors.Errorf("%w (checkpoint refused: %w)", err, checkpointErr)
 		}
-		return err
-	}
-	var bytes int64
-	if err := conn.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
 		return err
 	}
 	if err := checkFullCopyFits(filepath.Dir(partial), bytes); err != nil {
@@ -458,7 +467,7 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	if err != nil {
 		return err
 	}
-	if !maps.EqualFunc(after, before, sameExchangedDatabase) {
+	if !maps.Equal(after, before) {
 		return errors.New("database changed while cloning it")
 	}
 	if _, ok := before["-wal"]; ok {
@@ -473,7 +482,7 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	if info.Size() != bytes {
 		return errors.New("cloned database size does not match its source")
 	}
-	want, err := migrationLedgerDigest(ctx, conn)
+	want, err := migrationLedgerDigest(ctx, live)
 	if err != nil {
 		return err
 	}
