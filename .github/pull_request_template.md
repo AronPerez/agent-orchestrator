@@ -1,11 +1,26 @@
-<!--
-Write for someone new to this PR. Lead with one line on who benefits, what changes and why it matters.
-Would you merge now? Give your confidence, the strongest objection, any judgment call and what could break.
-Explain why the diff is this size, where behavior changes and any extra scope. Use counts if helpful.
-Show the check and result, including gaps. UI changes need matched before and after images.
-Tests kept: none, or the serious regression other checks would miss.
+## Ticket
 
-Choose your own format. Add notes or visuals wherever they help.
-Public context only. Describe security fixes as hardening without exploit steps. Omit session links and IDs.
-Guide and examples: https://github.com/OrchestratorInc/agent-orchestrator/blob/main/.agents/skills/pr-description/SKILL.md
--->
+<!-- max-chars: 40 -->
+<!--- Put the ticket or issue and link it, such as Fixes #123. Write None when there is no ticket. -->
+
+## Description
+
+<!-- max-chars: 40 -->
+<!--- Say what changed in a few words. Show how it works with the UML diagram that fits, in a mermaid code block: -->
+<!--- sequenceDiagram, stateDiagram-v2, classDiagram or erDiagram. It is not counted. No flowchart, no notes. -->
+<!--- Nothing to draw? Leave the diagram out. -->
+<!--- Test results, known gaps and the strongest objection go in one comment on the pull request, not here. -->
+<!--- Architecture guide (attach an exported picture): https://sequencediagram.org/architectureinstructions.html -->
+
+## How Has This Been Tested?
+
+<!-- max-chars: 40 -->
+<!--- Say how you tested it, in a few words. -->
+
+## Artifacts (if appropriate):
+
+<!-- max-chars: 40 -->
+<!--- Include videos and pictures that validate your work, or write None. -->
+<!--- A change to a screen needs a picture here, showing made-up data only. -->
+<!--- gh pr create --attach ./shot.png uploads it. A link to a ticket or comment does not count. -->
+<!--- Nothing to see (types only, config)? Write instead: No visible change: <why> -->

@@ -130,6 +130,7 @@
 	--color-status-needs-you: #f06445;
 	--color-status-validating: #e58bb5;
 	--color-status-in-review: #f59e0b;
+	--color-status-in-review-text: var(--color-status-in-review);
 	--color-status-ready: #4ade80;
 	--color-status-merged: #c084fc;
 	/* GitHub's own dark status colours, for PR checks and reviews, so they read as they do on GitHub. */
@@ -834,6 +835,7 @@
 	--color-status-needs-you: #c2412d;
 	--color-status-validating: #9b4871;
 	--color-status-in-review: #d97706;
+	--color-status-in-review-text: #9c4a11; /* words only: 4.5:1 or more on every light surface */
 	--color-status-ready: #16a34a;
 	--color-status-merged: #892fdb;
 	/* GitHub's light status colours, for the same. */
