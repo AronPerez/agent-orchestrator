@@ -1132,6 +1132,51 @@ for _ in range(600):
                 finally:
                     restore()
 
+    def recognition_of(self, service):
+        # The recognition only compares the path of the lab to end, so that lab need not exist.
+        places = {"HOME": str(self.home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+        with mock.patch.dict(os.environ, places), mock.patch.dict(self.lab, signal_process=self.fail):
+            return self.lab["registered_elsewhere"](self.parent / "registry" / "lab-near", service, {})
+
+    @hosted_only
+    def test_recognition_refuses_a_process_number_that_was_used_again(self):
+        _, _, far_daemon, _ = self.start_lab_outside_system_temp()
+        service = self.process(far_daemon)
+        self.assertEqual(self.recognition_of(service), service["unique"])
+        # service is the first reading, and it was just accepted. The replaced reader answers only the second
+        # reading, the one in launch_matches: by then another program has the number.
+        another = {**service, "unique": service["unique"] + 1, "generation": service["generation"] + 1}
+        with mock.patch.dict(self.lab, process=lambda pid: another):
+            self.assertIsNone(self.recognition_of(service), "the process was accepted")
+
+    @hosted_only
+    def test_scratch_root_of_another_user_is_refused(self):
+        scratch, far, far_daemon, _ = self.start_lab_outside_system_temp()
+        service = self.process(far_daemon)
+        named = {"HOME": str(self.home), "AO_SCRATCH_ROOT": str(scratch), "AO_LAB_PARENT": str(far.parent)}
+        read = pathlib.Path.lstat
+
+        def another_owner(path):
+            info = read(path)
+            if path != scratch:
+                return info
+            # Mode, device, inode and every other field stay real, so only the owner can be the reason.
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return mock.Mock(**{**fields, "st_uid": info.st_uid + 1})
+
+        def named_root():
+            with mock.patch.dict(os.environ, named):
+                return self.lab["registry"](create=False)
+
+        self.assertEqual(named_root(), far.parent)
+        self.assertEqual(self.recognition_of(service), service["unique"])
+        with mock.patch.object(pathlib.Path, "lstat", another_owner):
+            with self.subTest(reached_from="named root"), \
+                    self.assertRaisesRegex(self.lab["Refused"], "must be a private folder"):
+                named_root()
+            with self.subTest(reached_from="recognition"):
+                self.assertIsNone(self.recognition_of(service), "the lab was accepted")
+
     def test_system_temp_registry_does_not_depend_on_the_scratch_root(self):
         default = pathlib.Path("/tmp").resolve() / f"ao-labs-{os.getuid()}"
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
