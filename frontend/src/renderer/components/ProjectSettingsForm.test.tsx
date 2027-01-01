@@ -527,6 +527,30 @@ describe("ProjectSettingsForm", () => {
 		}
 	});
 
+	it.each(["rules", "user routine", "objective routine"])("protects changes between identity reads (%s)", async (change) => {
+		const initial = { id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "", configRevision: "A", identity: { name: "Release Bot" }, config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, identity: { name: "Release Bot" }, agentRules: "Old worker instructions" } };
+		const routine = { id: "daily", name: "Daily check", instruction: "Check CI", schedule: "0 9 * * *", objectiveManaged: change === "objective routine" };
+		mockProject(initial);
+		patchMock.mockImplementation(async () => {
+			mockProject({ ...initial, configRevision: "B", identity: { name: "Ops Bot" }, config: { ...initial.config, identity: { name: "Ops Bot" }, ...(change === "rules" ? { agentRules: "Latest worker instructions" } : { routines: [routine] }) } });
+			return { data: { project: {} } };
+		});
+		renderSettings("shop", undefined, "general", true);
+		const name = await beginEdit("Name");
+		await userEvent.clear(name);
+		await userEvent.type(name, "Ops Bot");
+		submitSettings();
+		if (change === "user routine") {
+			expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+			expect(putMock).not.toHaveBeenCalled();
+		} else {
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe("B");
+			if (change === "rules") expect(putMock.mock.calls[0][1].body.config.agentRules).toBe("Latest worker instructions");
+			else expect(putMock.mock.calls[0][1].body.config.routines).toEqual([routine]);
+		}
+	});
+
 	describe("the text fields of an Orchestrator V2 page", () => {
 		let stored: { identity: Record<string, unknown>; config: Record<string, unknown> } & Record<string, unknown>;
 		let revision: number;
@@ -661,6 +685,18 @@ describe("ProjectSettingsForm", () => {
 				expect(putMock.mock.calls[0][1].body.config.routines).toEqual(freshConfig.routines);
 				await screen.findByText("Saved");
 			}
+		});
+
+		it.each(["agentRules", "orchestratorRules"])("keeps server instructions with an unchanged page cache (%s)", async (field) => {
+			const client = renderSettings("shop", undefined, undefined, true);
+			const summary = await screen.findByRole("switch", { name: "Show background updates" });
+			const cachedRules = stored.config[field];
+			stored = { ...stored, config: { ...stored.config, [field]: "Latest server instructions" }, configRevision: `r${++revision}` };
+			expect(client.getQueryData<{ config: Record<string, unknown> }>(projectQueryKey("shop"))?.config[field]).toBe(cachedRules);
+			await userEvent.click(summary);
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.config[field]).toBe("Latest server instructions");
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe("r1");
 		});
 
 		it("carries the stored instructions over, and a later settings save keeps an edit to them", async () => {

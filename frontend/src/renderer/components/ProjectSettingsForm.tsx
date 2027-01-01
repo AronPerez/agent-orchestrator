@@ -359,7 +359,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 					}),
 				};
 		// The instructions save on their own, and this write replaces the whole config.
-		const latestConfig = queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId))?.config ?? config;
+		const latestConfig = snapshot.configRevision ? config : queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId))?.config ?? config;
 		next.agentRules = latestConfig.agentRules;
 		next.orchestratorRules = latestConfig.orchestratorRules;
 		next.browserTemporary = values.browserTemporary || undefined;
@@ -421,6 +421,9 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 				}
 			}
 			if (canonicalConfig(before) !== canonicalConfig(after)) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			next.agentRules = latest.config?.agentRules;
+			next.orchestratorRules = latest.config?.orchestratorRules;
+			next.routines = latest.config?.routines;
 			savedProject.current = latest;
 		}
 		const { data, error } = await client.PUT("/api/v1/projects/{id}", {
@@ -489,8 +492,8 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 }
 
 function canonicalConfig(config: ProjectConfig) {
-	const value = { ...config, identity: config.identity?.name ? { name: config.identity.name } : undefined };
-	delete value.routines;
+	const routines = config.routines?.filter((routine) => !routine.objectiveManaged);
+	const value = { ...config, identity: config.identity?.name ? { name: config.identity.name } : undefined, routines: routines?.length ? routines : undefined };
 	delete value.agentRules;
 	delete value.orchestratorRules;
 	return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
