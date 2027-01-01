@@ -92,6 +92,13 @@ func (s *Service) queueWithoutAgent(ctx context.Context, record domain.SessionRe
 	return s.queueWithoutController(ctx, record, msg, false, true, false)
 }
 
+// awaitAgentlessSaves returns once what an ended wake let in is saved.
+func (s *Service) awaitAgentlessSaves(id domain.SessionID) {
+	queue := s.agentlessQueue(id)
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+}
+
 // beginAppendWhileWaking counts a message being saved, as for a sleeping chat,
 // unless no wake runs or messages are held back.
 func (s *Service) beginAppendWhileWaking(id domain.SessionID) bool {
