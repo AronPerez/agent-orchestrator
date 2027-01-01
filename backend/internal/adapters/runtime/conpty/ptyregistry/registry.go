@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty/agentgroup"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
@@ -20,6 +21,39 @@ type Entry struct {
 	PipePath     string `json:"pipePath"`
 	LaunchID     string `json:"launchId,omitempty"`
 	RegisteredAt string `json:"registeredAt"` // RFC3339; set by caller
+
+	// The agent and when it and its host started, as agentgroup.Process has them.
+	// Empty for a shell that starts on attach, and in entries of older versions.
+	AgentPID   int    `json:"agentPid,omitempty"`
+	AgentStart string `json:"agentStart,omitempty"`
+	HostStart  string `json:"hostStart,omitempty"`
+}
+
+// Agent is the process the host started, which can outlive it.
+func (e Entry) Agent() agentgroup.Process {
+	return agentgroup.Process{PID: e.AgentPID, Start: e.AgentStart}
+}
+
+// HostEnded reports that the host is proven gone. Without a recorded agent its
+// number is all there is to tell it by.
+func (e Entry) HostEnded() bool {
+	if !pidAlive(e.PtyHostPID) {
+		return true
+	}
+	if e.AgentPID == 0 {
+		return false
+	}
+	ended, err := agentgroup.Process{PID: e.PtyHostPID, Start: e.HostStart}.Ended()
+	return err == nil && ended
+}
+
+// ended reports that neither the host nor its agent runs any more.
+func (e Entry) ended() bool {
+	if !e.HostEnded() {
+		return false
+	}
+	ended, err := e.Agent().GroupEnded()
+	return err == nil && ended
 }
 
 // pidAlive is the PID-liveness probe. Tests replace it with a fake.
@@ -264,7 +298,8 @@ func Unregister(ctx context.Context, sessionID string) error {
 	return writeRaw(ctx, next)
 }
 
-// Scan returns the live registry entries and whether the scan is complete.
+// Scan returns the live registry entries and whether the scan is complete. An
+// entry lives until its host and the agent it names are gone.
 // Dead entries are pruned only after a complete read and parse. Any read,
 // parse, or prune-write failure returns incomplete evidence.
 func Scan(ctx context.Context) (entries []Entry, complete bool, err error) {
@@ -293,7 +328,7 @@ func scanLocked(ctx context.Context) (entries []Entry, complete bool, err error)
 			// A prelaunch reservation has no PID to probe. Retain it until an
 			// exact owner replaces or explicitly unregisters the reservation.
 			live = append(live, e)
-		} else if pidAlive(e.PtyHostPID) {
+		} else if !e.ended() {
 			live = append(live, e)
 		}
 		if err := ctx.Err(); err != nil {

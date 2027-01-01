@@ -106,6 +106,14 @@ func defaultSpawnHost(ctx context.Context, sessionID, cwd string, argv []string,
 		// in a goroutine does not tie the child's lifetime to the parent; Setsid
 		// still lets it survive daemon exit, after which init/launchd adopts it.
 		go func() { _ = cmd.Wait() }()
+		// Without the agent's number a later stop could not tell whether it still
+		// runs. Its host is up, so the caller can have the host end both.
+		if result.pid == 0 && !opts.StartOnAttach {
+			return result.addr, pid, errors.Errorf("%s pty spawn: pty-host names no process it started", runtime.GOOS)
+		}
+		if opts.AgentPID != nil {
+			*opts.AgentPID = result.pid
+		}
 		return result.addr, pid, nil
 	case <-timer.C:
 		stopFailedUnixSpawn(cmd, stdout, stderrFile)

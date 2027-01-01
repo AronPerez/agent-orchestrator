@@ -23,6 +23,9 @@ type HostOptions struct {
 	Cols, Rows  uint16
 	ReplayFile  string
 	OutputLines int
+	// AgentPID, when set, receives the number of the process the host started,
+	// which is 0 while the host waits for its first client.
+	AgentPID *int
 }
 
 // hostSpawner starts a detached pty-host for the session and returns its

@@ -5,11 +5,14 @@ package conpty
 
 import (
 	"context"
+	"log/slog"
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty/agentgroup"
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/runtime/conpty/ptyregistry"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -20,6 +23,9 @@ import (
 const (
 	runtimeLaunchIDEnv    = "AO_RUNTIME_LAUNCH_ID"
 	unresolvedHostAddress = ptyregistry.UnresolvedPipePath
+
+	// agentGrace is how long an agent without its pty-host has to end, as its host gives it.
+	agentGrace = 500 * time.Millisecond
 )
 
 // Ensure Runtime satisfies the port at compile time (Attach in attach.go).
@@ -54,6 +60,16 @@ type hostSession struct {
 	addr     string
 	pid      int
 	launchID string
+	// hostStart and agent tell the pty-host and its agent from later programs
+	// with their numbers. Both are empty when no agent was recorded.
+	hostStart string
+	agent     agentgroup.Process
+	// lost marks a pty-host that was gone when this service found its entry: only
+	// its agent is left, and its address may be another host's by now.
+	lost bool
+	// orphaned is set once a stop killed the pty-host of a running agent, which
+	// left the agent to that stop and, should it fail, to the next one.
+	orphaned atomic.Bool
 	// startedBy is the latest moment the pty-host at pid can have started:
 	// when spawn returned it, or (recovered after a restart) when it was
 	// registered. A process at pid that started later reused the pid.
@@ -95,8 +111,10 @@ type Runtime struct {
 	registerHost   func(context.Context, ptyregistry.Entry) error
 	unregisterHost func(context.Context, string) error
 	handlePrefix   string
-	destroyWait    time.Duration
-	destroyPoll    time.Duration
+	// recordAgents is off for an injected spawner, whose hosts name no real agent.
+	recordAgents bool
+	destroyWait  time.Duration
+	destroyPoll  time.Duration
 	// processTable reads every process, for RunningWorkloadCommands.
 	processTable func(context.Context) ([]procmem.Process, error)
 
@@ -108,8 +126,15 @@ type Runtime struct {
 func New(opts Options) *Runtime {
 	ptyregistry.SetRunFilePath(opts.RunFilePath)
 	sp := opts.Spawner
+	recordAgents := sp == nil && agentgroup.Supported
 	if sp == nil {
 		sp = defaultSpawnHost
+	}
+	destroyWait := 500 * time.Millisecond
+	if agentgroup.Supported {
+		// A pty-host takes up to a second to end an agent that ignores terminate.
+		// Killed before that, it leaves the agent running without its group's leader.
+		destroyWait = 2 * time.Second
 	}
 	unregisterHost := ptyregistry.Unregister
 	if opts.UnregisterHost != nil {
@@ -123,7 +148,8 @@ func New(opts Options) *Runtime {
 		registerHost:   ptyregistry.Register,
 		unregisterHost: unregisterHost,
 		handlePrefix:   opts.HandlePrefix,
-		destroyWait:    500 * time.Millisecond,
+		recordAgents:   recordAgents,
+		destroyWait:    destroyWait,
 		destroyPoll:    25 * time.Millisecond,
 		processTable:   snapshotProcesses,
 		sessions:       make(map[string]*hostSession),
@@ -184,8 +210,12 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		return ports.RuntimeHandle{}, conptyCreateFailure(errors.Errorf("conpty: reserve pty-host ownership for %q: %w", id, err))
 	}
 
-	addr, pid, err := r.spawner(ctx, id, cfg.WorkspacePath, cfg.Argv, cfg.Env,
-		HostOptions{StartOnAttach: cfg.StartOnAttach, LazySurface: cfg.LazyStyledOutput, Cols: cfg.InitialCols, Rows: cfg.InitialRows, ReplayFile: cfg.ReplayFile, OutputLines: cfg.OutputLines})
+	opts := HostOptions{StartOnAttach: cfg.StartOnAttach, LazySurface: cfg.LazyStyledOutput, Cols: cfg.InitialCols, Rows: cfg.InitialRows, ReplayFile: cfg.ReplayFile, OutputLines: cfg.OutputLines}
+	agentPID := 0
+	if r.recordAgents {
+		opts.AgentPID = &agentPID
+	}
+	addr, pid, err := r.spawner(ctx, id, cfg.WorkspacePath, cfg.Argv, cfg.Env, opts)
 	spawnedBy := time.Now()
 	if err != nil {
 		cause := errors.Errorf("conpty: spawn pty-host for %q: %w", id, err)
@@ -233,7 +263,7 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		r.mu.Lock()
 		r.sessions[id] = &hostSession{addr: addr, pid: pid, launchID: cfg.Env[runtimeLaunchIDEnv], currentOwner: true, startedBy: spawnedBy}
 		r.mu.Unlock()
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*r.destroyWait+time.Second)
 		cleanupErr := r.Destroy(cleanupCtx, handle)
 		cancel()
 		if cleanupErr != nil {
@@ -246,6 +276,9 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		addr: addr, pid: pid, launchID: cfg.Env[runtimeLaunchIDEnv], currentOwner: true,
 		protocolVersion: conPTYHostProtocolVersion, protocolResolved: true, startedBy: spawnedBy,
 	}
+	if agentPID > 0 {
+		sess.hostStart, sess.agent = agentgroup.Of(pid).Start, agentgroup.Of(agentPID)
+	}
 
 	r.mu.Lock()
 	r.sessions[id] = sess
@@ -257,9 +290,12 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		PipePath:     addr, // ponytail: reuse PipePath field for loopback addr
 		LaunchID:     sess.launchID,
 		RegisteredAt: time.Now().UTC().Format(time.RFC3339),
+		AgentPID:     sess.agent.PID,
+		AgentStart:   sess.agent.Start,
+		HostStart:    sess.hostStart,
 	}); err != nil {
 		handle := ports.RuntimeHandle{ID: r.handlePrefix + id}
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*r.destroyWait+time.Second)
 		cleanupErr := r.Destroy(cleanupCtx, handle)
 		cancel()
 		cause := errors.Errorf("conpty: register pty-host for %q: %w", id, err)
@@ -285,9 +321,21 @@ func (r *Runtime) LaunchCandidates(cfg ports.RuntimeConfig) ([]ports.RuntimeHand
 // Destroy gracefully kills the pty-host, then force-kills it when necessary.
 // The session remains registered until its PID is confirmed gone so callers
 // never receive a false-success teardown while a provider may still be alive.
-// Unknown/already-gone sessions remain idempotent.
+// Unknown/already-gone sessions remain idempotent. A pty-host that ends by
+// itself ends its agent; one that has to be killed leaves that here, as far as the
+// agent can be told apart for certain.
 func (r *Runtime) Destroy(ctx context.Context, handle ports.RuntimeHandle) error {
-	sess, err := r.resolveWithEvidence(ctx, handle.ID)
+	return r.destroy(ctx, handle, false)
+}
+
+// DestroyWithLostAgent is Destroy that also ends the agent of a pty-host that
+// something else ended, which Destroy takes to have ended with its host.
+func (r *Runtime) DestroyWithLostAgent(ctx context.Context, handle ports.RuntimeHandle) error {
+	return r.destroy(ctx, handle, true)
+}
+
+func (r *Runtime) destroy(ctx context.Context, handle ports.RuntimeHandle, lostAgent bool) error {
+	sess, err := r.resolveRecorded(ctx, handle.ID)
 	if err != nil {
 		return errors.Join(ports.ErrRuntimeProbeInconclusive, errors.Errorf("conpty: resolve runtime %q for destroy: %w", handle.ID, err))
 	}
@@ -298,33 +346,58 @@ func (r *Runtime) Destroy(ctx context.Context, handle ports.RuntimeHandle) error
 		return errors.Errorf("conpty: recovered unresolved ownership for %q cannot be safely killed by PID alone: %w", handle.ID, ports.ErrRuntimeProbeInconclusive)
 	}
 
+	gone, agentRuns := false, false
+	if sess.agent.PID > 0 {
+		if gone, err = r.hostEnded(sess, lostAgent); err != nil {
+			return errors.Errorf("conpty: stop %q: %w: %w", handle.ID, err, ports.ErrRuntimeProbeInconclusive)
+		}
+		// One that ended before is not this stop's to answer for.
+		ended, err := sess.agent.Ended()
+		agentRuns = err == nil && !ended
+	}
 	// Ask a READY host to shut down gracefully (triggers shutdown() in Serve).
 	// A startup-unresolved host has no safe address; retain the PID fence and
 	// proceed directly to the force-kill path.
 	var gracefulErr error
-	if sess.addr != unresolvedHostAddress {
+	if sess.addr != unresolvedHostAddress && !gone {
 		gracefulErr = r.killHost(sess.addr)
 	}
-	exited, waitErr := r.waitForPIDExit(ctx, sess.pid)
+	exited, waitErr := r.waitForHostExit(ctx, sess, lostAgent)
 	if waitErr != nil {
 		return errors.Join(gracefulErr, waitErr)
 	}
 
 	var forceErr error
 	if !exited {
+		if agentRuns {
+			sess.orphaned.Store(true)
+		}
 		process, findErr := r.processFinder(sess.pid)
 		if findErr != nil {
 			forceErr = errors.Errorf("find pty-host pid %d: %w", sess.pid, findErr)
 		} else if err := process.Kill(); err != nil {
 			forceErr = errors.Errorf("force-kill pty-host pid %d: %w", sess.pid, err)
 		}
-		exited, waitErr = r.waitForPIDExit(ctx, sess.pid)
+		exited, waitErr = r.waitForHostExit(ctx, sess, lostAgent)
 		if waitErr != nil {
 			return errors.Join(gracefulErr, forceErr, waitErr)
 		}
 	}
 	if !exited {
 		return errors.Join(gracefulErr, forceErr, errors.Errorf("conpty: pty-host pid %d is still alive after teardown", sess.pid))
+	}
+	// A cancelled move answers for all that is left of its agent's group, whoever
+	// ended the host or the group's leader.
+	if lostAgent || sess.orphaned.Load() {
+		if err := sess.agent.EndGroup(ctx, agentGrace); err != nil {
+			err = errors.Errorf("conpty: end agent process %d of %q, which outlived its pty-host: %w: %w", sess.agent.PID, handle.ID, err, ports.ErrRuntimeProbeInconclusive)
+			if lostAgent {
+				return err
+			}
+			// Only a cancelled move has to answer for its agent. Any other stop ends
+			// the session, as it does where no agent was recorded.
+			slog.WarnContext(ctx, "conpty: a stopped session may have left its agent running", "error", err)
+		}
 	}
 
 	id := r.sessionID(handle.ID)
@@ -338,12 +411,21 @@ func (r *Runtime) Destroy(ctx context.Context, handle ports.RuntimeHandle) error
 	return nil
 }
 
-func (r *Runtime) waitForPIDExit(ctx context.Context, pid int) (bool, error) {
-	if pid <= 0 {
-		return true, nil
+// hostEnded reports whether the recorded pty-host has exited. When its start cannot
+// tell, it fails if proof is asked for and goes by the host's number otherwise.
+func (r *Runtime) hostEnded(sess *hostSession, proof bool) (bool, error) {
+	if sess.agent.PID > 0 && sess.pid > 0 {
+		ended, err := agentgroup.Process{PID: sess.pid, Start: sess.hostStart}.Ended()
+		if err == nil || proof {
+			return ended, err
+		}
 	}
-	if !r.pidIsAlive(pid) {
-		return true, nil
+	return sess.pid <= 0 || !r.pidIsAlive(sess.pid), nil
+}
+
+func (r *Runtime) waitForHostExit(ctx context.Context, sess *hostSession, proof bool) (bool, error) {
+	if ended, err := r.hostEnded(sess, proof); ended || err != nil {
+		return ended, err
 	}
 	wait := r.destroyWait
 	if wait <= 0 {
@@ -362,10 +444,10 @@ func (r *Runtime) waitForPIDExit(ctx context.Context, pid int) (bool, error) {
 		case <-ctx.Done():
 			return false, ctx.Err()
 		case <-timer.C:
-			return !r.pidIsAlive(pid), nil
+			return r.hostEnded(sess, proof)
 		case <-ticker.C:
-			if !r.pidIsAlive(pid) {
-				return true, nil
+			if ended, err := r.hostEnded(sess, proof); ended || err != nil {
+				return ended, err
 			}
 		}
 	}
@@ -686,8 +768,19 @@ func (r *Runtime) sessionID(handleID string) string {
 
 // resolveWithEvidence looks up a session by handle or session id: first the
 // in-memory map, then the B2 registry (for daemon-restart recovery). It returns nil only when a
-// complete, uncancelled registry scan proves the session is absent.
+// complete, uncancelled registry scan proves the session is absent, or that its
+// pty-host was gone when this service found it.
 func (r *Runtime) resolveWithEvidence(ctx context.Context, id string) (*hostSession, error) {
+	sess, err := r.resolveRecorded(ctx, id)
+	if err != nil || sess == nil || sess.lost {
+		return nil, err
+	}
+	return sess, nil
+}
+
+// resolveRecorded is resolveWithEvidence that also returns a lost pty-host, for
+// the agent it may have left running.
+func (r *Runtime) resolveRecorded(ctx context.Context, id string) (*hostSession, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -717,13 +810,17 @@ func (r *Runtime) resolveWithEvidence(ctx context.Context, id string) (*hostSess
 		if e.SessionID != id {
 			continue
 		}
-		// Re-populate the map so subsequent calls skip the file scan.
-		recovered := &hostSession{addr: e.PipePath, pid: e.PtyHostPID, launchID: e.LaunchID}
+		recovered := &hostSession{addr: e.PipePath, pid: e.PtyHostPID, launchID: e.LaunchID, hostStart: e.HostStart, agent: e.Agent()}
 		if registered, err := time.Parse(time.RFC3339, e.RegisteredAt); err == nil {
 			// RegisteredAt is truncated to the second; the host started at most
 			// within that second.
 			recovered.startedBy = registered.Add(time.Second)
 		}
+		if recovered.agent.PID > 0 && e.HostEnded() {
+			recovered.lost = true
+			return recovered, nil
+		}
+		// Re-populate the map so subsequent calls skip the file scan.
 		r.mu.Lock()
 		// Only store if another goroutine hasn't beaten us.
 		if r.sessions[id] == nil {

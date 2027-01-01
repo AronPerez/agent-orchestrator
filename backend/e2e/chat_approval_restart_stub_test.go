@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -323,7 +324,7 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 	useFakeApprovalAgent(t)
 	binDir, pidDir := t.TempDir(), t.TempDir()
 	shim := "#!/bin/sh\ncase \"$1\" in\n  auth) printf '0 credentials\\n'; exit ;;\n  --version) printf '1.0.0\\n'; exit ;;\n  models) exit 0 ;;\nesac\n" +
-		"[ -n \"$AO_SESSION_ID\" ] || exit 2\necho $$ > \"$AO_E2E_AGENT_PID_DIR/$AO_SESSION_ID.pid\"\n" +
+		"[ -n \"$AO_SESSION_ID\" ] || exit 2\n[ -e \"$AO_E2E_AGENT_PID_DIR/stubborn\" ] && trap '' HUP TERM\necho $$ > \"$AO_E2E_AGENT_PID_DIR/$AO_SESSION_ID.pid\"\n" +
 		"[ \"$1\" = acp ] && exec \"$AO_E2E_TEST_BINARY\" -test.run='^TestFakeApprovalACP$'\nexec sleep 300\n"
 	if err := os.WriteFile(filepath.Join(binDir, "opencode"), []byte(shim), 0o700); err != nil {
 		t.Fatal(err)
@@ -331,8 +332,20 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("AO_SESSION_ID", "")
 	t.Setenv("AO_E2E_AGENT_PID_DIR", pidDir)
-	for _, mode := range []string{"tui", "chat"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		// An agent that ignores the hangup outlives a terminal host that is killed too.
+		hostKilled bool
+	}{{"tui", "tui", false}, {"tui, its host killed too", "tui", true}, {"chat", "chat", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			mode := tc.mode
+			if tc.hostKilled {
+				stubborn := filepath.Join(pidDir, "stubborn")
+				if err := os.WriteFile(stubborn, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Remove(stubborn) })
+			}
 			dataDir := t.TempDir()
 			d := startDaemon(t, dataDir)
 			session := spawn(t, d, map[string]any{
@@ -348,6 +361,11 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 					t.Fatalf("the agent never started\n%s", d.tailLog())
 				}
 			}
+			t.Cleanup(func() {
+				if t.Failed() {
+					_ = syscall.Kill(pid, syscall.SIGKILL)
+				}
+			})
 			d.kill()
 			db, err := sql.Open("sqlite", filepath.Join(dataDir, "ao.db"))
 			if err != nil {
@@ -356,6 +374,10 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 			_, err = db.Exec(`UPDATE sessions SET client_request_committed = 0, runtime_handle_id = '', runtime_launch_id = '', provider_conversation_id = '' WHERE id = ?`, session)
 			if err := errors.Join(err, db.Close()); err != nil {
 				t.Fatal(err)
+			}
+			if tc.hostKilled {
+				killTerminalHost(t, dataDir, session)
+				time.Sleep(200 * time.Millisecond)
 			}
 			if !processAlive(pid) {
 				t.Fatal("the agent did not outlive its daemon")
@@ -368,4 +390,28 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func killTerminalHost(t *testing.T, dataDir, session string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dataDir, "windows-pty-hosts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts []struct {
+		SessionID  string `json:"sessionId"`
+		PtyHostPID int    `json:"ptyHostPid"`
+	}
+	if err := json.Unmarshal(data, &hosts); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range hosts {
+		if host.SessionID == session {
+			if err := syscall.Kill(host.PtyHostPID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+	}
+	t.Fatalf("no terminal host of %s in %s", session, data)
 }

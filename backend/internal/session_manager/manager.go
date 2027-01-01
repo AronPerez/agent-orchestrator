@@ -2662,6 +2662,11 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrRuntimeCreate, agentlaunch.RedactError(err, project.Config.Env))
 	}
 	metadata.RuntimeHandleID = handle.ID
+	stopRuntime := m.runtime.Destroy
+	if cfg.MovedHere {
+		// A later cancel of the move finds only an agent this leaves recorded.
+		stopRuntime = m.destroyWithLostAgent
+	}
 	if cfg.TrackerIntakeLimits != nil {
 		if err := m.reserveTrackerIntakeRuntimeHandle(ctx, id, ws, launchID, handle, deliveryPossibleAtCreate); err != nil {
 			if persistErr := m.preserveUncertainTrackerIntakeRuntime(ctx, rec, metadata); persistErr != nil {
@@ -2677,7 +2682,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 			}
 			return err
 		}
-		runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+		runtimeDestroyed := m.stopFailedSpawn(ctx, id, handle, stopRuntime)
 		if cfg.TrackerIntakeLimits != nil && !runtimeDestroyed {
 			return err
 		}
@@ -2703,7 +2708,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		if cfg.TrackerIntakeLimits != nil {
 			err = cleanupCreatedSpawn(err)
 		} else {
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+			runtimeDestroyed := m.stopFailedSpawn(ctx, id, handle, stopRuntime)
 			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
 		}
@@ -2714,7 +2719,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 		rec.Metadata = metadata
 		rec.UpdatedAt = m.clock()
 		if err := m.store.UpdateSession(ctx, rec); err != nil {
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+			runtimeDestroyed := m.stopFailedSpawn(ctx, id, handle, stopRuntime)
 			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnCommit, err)
@@ -2738,7 +2743,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 				if recoveryErr != nil || (pending && reservation.DeliveryPossible) {
 					return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 				}
-				runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+				runtimeDestroyed := m.stopFailedSpawn(ctx, id, handle, stopRuntime)
 				if !runtimeDestroyed {
 					return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 				}
@@ -2756,7 +2761,7 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 				}
 				return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
 			}
-			runtimeDestroyed := m.destroySpawnRuntimeAfterFailure(ctx, id, handle)
+			runtimeDestroyed := m.stopFailedSpawn(ctx, id, handle, stopRuntime)
 			workspaceDestroyed := m.rollbackPreparedSpawnWorkspaceAfterFailure(ctx, rec, ws, workspaceProject, runtimeDestroyed)
 			m.markSpawnFailedTerminatedAfterFailure(ctx, id, runtimeDestroyed && workspaceDestroyed)
 			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrSpawnDeliverPrompt, err)
@@ -3880,6 +3885,10 @@ func spawnRollbackContext(ctx context.Context) (context.Context, context.CancelF
 }
 
 func (m *Manager) destroySpawnRuntimeAfterFailure(ctx context.Context, id domain.SessionID, handle ports.RuntimeHandle) bool {
+	return m.stopFailedSpawn(ctx, id, handle, m.runtime.Destroy)
+}
+
+func (m *Manager) stopFailedSpawn(ctx context.Context, id domain.SessionID, handle ports.RuntimeHandle, stop func(context.Context, ports.RuntimeHandle) error) bool {
 	owner, tracked, err := m.checkTicketOwnership(ctx, id, ticketStop)
 	if err != nil {
 		return false
@@ -3897,7 +3906,18 @@ func (m *Manager) destroySpawnRuntimeAfterFailure(ctx context.Context, id domain
 	}
 	cleanupCtx, cancel := spawnRollbackContext(ctx)
 	defer cancel()
-	return m.runtime.Destroy(cleanupCtx, handle) == nil
+	return stop(cleanupCtx, handle) == nil
+}
+
+// destroyWithLostAgent stops the runtime of a move to this computer, and the agent
+// whose terminal host was killed. Every other stop takes that agent to be gone.
+func (m *Manager) destroyWithLostAgent(ctx context.Context, handle ports.RuntimeHandle) error {
+	if host, ok := m.runtime.(interface {
+		DestroyWithLostAgent(context.Context, ports.RuntimeHandle) error
+	}); ok {
+		return host.DestroyWithLostAgent(ctx, handle)
+	}
+	return m.runtime.Destroy(ctx, handle)
 }
 
 func runtimeCreateEffect(err error) (ports.RuntimeEffectError, bool) {
@@ -4651,7 +4671,11 @@ func (m *Manager) StopUnrecordedAgent(ctx context.Context, id domain.SessionID) 
 			return err
 		}
 	}
-	return m.destroySessionRuntime(ctx, ports.RuntimeHandle{ID: string(id)})
+	handle := ports.RuntimeHandle{ID: string(id)}
+	if err := m.destroyWithLostAgent(ctx, handle); err != nil {
+		return err
+	}
+	return m.destroySessionRuntime(ctx, handle)
 }
 
 // expectedWorkspaceRefusal reports a teardown refusal AO already has a name
