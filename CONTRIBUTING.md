@@ -80,7 +80,8 @@ Every PR into `develop` runs the **PR description** check. It fails when:
   closing "Generated with Claude Code" line are free. Change a limit in the template.
 - a mermaid diagram is not a `sequenceDiagram`, `stateDiagram-v2`,
   `classDiagram` or `erDiagram`, holds a note, or has a line over 80
-  characters. For an architecture overview, attach a picture. Test results,
+  characters. Leave the diagram out when there is nothing to draw. For an
+  architecture overview, attach a picture. Test results,
   known gaps and objections go in one comment on the PR, which is not checked.
 - a ready PR changes a screen (a `.tsx` or `.css` file in the desktop renderer,
   the mobile app or the shared UI, tests aside) without a picture or recording.

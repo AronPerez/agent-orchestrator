@@ -10,6 +10,7 @@ export const BLOCKS_FROM = new Date("2027-01-03T00:00:00-06:00");
 // UML types, made of parts and how they relate. A flowchart is not here: its boxes take whole paragraphs.
 const DIAGRAM_TYPES = ["sequenceDiagram", "stateDiagram-v2", "classDiagram", "erDiagram"];
 const DIAGRAM_LINE_LIMIT = 80;
+const TITLE_BLOCK = /^---$.*?^---$/ms;
 const NOTE = /^note (over|left|right|for|")/i;
 
 // What the character limits leave out, removed in this order.
@@ -54,11 +55,12 @@ function readDiagramLines(diagram) {
 }
 
 function findDiagramProblems(description) {
-	const diagrams = (description.match(NOT_COUNTED.diagrams) ?? []).map(readDiagramLines);
-	const lines = diagrams.flat();
+	const diagrams = description.match(NOT_COUNTED.diagrams) ?? [];
+	const types = diagrams.map((diagram) => readDiagramLines(diagram.replace(TITLE_BLOCK, ""))[0]);
+	const lines = diagrams.flatMap(readDiagramLines);
 	const problems = [];
 
-	if (diagrams.some(([type]) => !DIAGRAM_TYPES.includes(type))) {
+	if (types.some((type) => !DIAGRAM_TYPES.includes(type))) {
 		problems.push(`Draw each mermaid diagram as one of these: ${DIAGRAM_TYPES.join(", ")}.`);
 	}
 	if (lines.some((line) => NOTE.test(line))) {

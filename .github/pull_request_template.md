@@ -8,6 +8,7 @@
 <!-- max-chars: 40 -->
 <!--- Say what changed in a few words. Show how it works with the UML diagram that fits, in a mermaid code block: -->
 <!--- sequenceDiagram, stateDiagram-v2, classDiagram or erDiagram. It is not counted. No flowchart, no notes. -->
+<!--- Nothing to draw? Leave the diagram out. -->
 <!--- Test results, known gaps and the strongest objection go in one comment on the pull request, not here. -->
 <!--- Architecture guide (attach an exported picture): https://sequencediagram.org/architectureinstructions.html -->
 
