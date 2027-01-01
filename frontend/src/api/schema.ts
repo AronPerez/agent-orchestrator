@@ -3579,14 +3579,32 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own (V2) */
+        /** List a project's open orchestrator follow-ups and those that fired into its chat in the last 30 days, without the orchestrator's own unless asked for (V2) */
         get: operations["listProjectFollowUps"];
+        put?: never;
+        /** Set a reminder, or a pull request or worker watch, for the user (V2) */
+        post: operations["createProjectFollowUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{id}/follow-ups/{followUpId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Change the text, time or awaited event of one of a project's open follow-ups for the user (V2) */
+        patch: operations["editProjectFollowUp"];
         trace?: never;
     };
     "/api/v1/projects/{id}/follow-ups/{followUpId}/cancel": {
@@ -12723,6 +12741,24 @@ export interface components {
             replaced?: boolean;
             watch?: components["schemas"]["PRWatchResponse"];
         };
+        CreateProjectFollowUpRequest: {
+            /**
+             * Format: date-time
+             * @description Reminder only: when it is due, at most 30 days from now.
+             */
+            dueAt?: null | string;
+            /**
+             * @description What the watch waits for: done, blocked or silent of a worker, any other of a pull request.
+             * @enum {string}
+             */
+            event?: "done" | "blocked" | "silent" | "addressed" | "review_requested" | "new_commits" | "ci_finished" | "closed" | "needs_user";
+            /** @description What to remind the user of, or what to do when the watch fires. */
+            instruction: string;
+            /** @description The GitHub pull request to watch, as owner/repo#12 or its link. */
+            pr?: string;
+            /** @description The worker session to watch. */
+            workerId?: string;
+        };
         CreateReportRequest: {
             /** @description Id of an open follow-up about this worker; the report closes it, or confirms a watch's condition. */
             followUpId?: string;
@@ -13531,6 +13567,19 @@ export interface components {
             /** @enum {string} */
             state?: "queued" | "running" | "completed" | "recovered" | "interrupted" | "failed";
             turnId?: string;
+        };
+        EditProjectFollowUpRequest: {
+            /**
+             * Format: date-time
+             * @description Reminder only: its new time, at most 30 days from now.
+             */
+            dueAt?: null | string;
+            /**
+             * @description Watch only: what it waits for. Only what happens after the change counts.
+             * @enum {null|string}
+             */
+            event?: "done" | "blocked" | "silent" | "addressed" | "review_requested" | "new_commits" | "ci_finished" | "closed" | "needs_user" | null;
+            instruction?: null | string;
         };
         EditQueuedConversationMessageRequest: {
             attachments?: components["schemas"]["ConversationImageContentRequest"][];
@@ -31579,7 +31628,10 @@ export interface operations {
     };
     listProjectFollowUps: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include the open follow-ups the orchestrator set for itself. Each says so in requestedBy. */
+                own?: boolean;
+            };
             header?: never;
             path: {
                 /** @description Project identifier (registry key). */
@@ -31609,6 +31661,152 @@ export interface operations {
             };
             /** @description Not Found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    createProjectFollowUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProjectFollowUpRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FollowUpResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Implemented */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+        };
+    };
+    editProjectFollowUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Project identifier (registry key). */
+                id: string;
+                /** @description Follow-up identifier. */
+                followUpId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EditProjectFollowUpRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FollowUpResponse"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -47,9 +47,10 @@ type Store interface {
 	SetWorkerPRWatches(ctx context.Context, now time.Time) error
 	AttachNeedsUserWatch(ctx context.Context, f domain.OrchestratorFollowUp) (domain.OrchestratorFollowUp, error)
 	ListOpenPRWatches(ctx context.Context) ([]domain.OrchestratorFollowUp, error)
-	SetPRWatchSeen(ctx context.Context, id, seen string) error
-	MatchPRWatch(ctx context.Context, id, outcome, seen string, at time.Time) (bool, error)
-	CloseOrchestratorFollowUp(ctx context.Context, id string, status domain.FollowUpStatus, at time.Time) (bool, error)
+	// SetPRWatchSeen, MatchPRWatch and SatisfyPRWatch leave a watch alone that no longer waits for what f, as read, does.
+	SetPRWatchSeen(ctx context.Context, f domain.OrchestratorFollowUp, seen string) error
+	MatchPRWatch(ctx context.Context, f domain.OrchestratorFollowUp, outcome, seen string, at time.Time) (bool, error)
+	SatisfyPRWatch(ctx context.Context, f domain.OrchestratorFollowUp, at time.Time) error
 }
 
 // Deps are what a Watcher works with.
@@ -145,6 +146,9 @@ func (w *Watcher) Start(ctx context.Context) <-chan struct{} {
 // page of review threads, so comments the user just left count even if the author answers them before the first look.
 func (w *Watcher) Baseline(ctx context.Context, ref domain.PRWatchRef, event domain.FollowUpEvent) (string, error) {
 	now := w.d.Now().UTC()
+	if event == domain.PRWatchCIFinished || event == domain.PRWatchNeedsUser {
+		return w.alreadyTold(ctx, ref, event, now)
+	}
 	if event != domain.PRWatchAddressed && event != domain.PRWatchReviewRequested {
 		tracked, err := w.d.Store.ListTrackedPRs(ctx)
 		if err != nil {
@@ -256,8 +260,7 @@ func (w *Watcher) fold(ctx context.Context, f domain.OrchestratorFollowUp, now t
 	if _, err := w.d.Store.AttachNeedsUserWatch(ctx, into); err != nil {
 		return err
 	}
-	_, err := w.d.Store.CloseOrchestratorFollowUp(ctx, f.ID, domain.FollowUpSatisfied, now)
-	return err
+	return w.d.Store.SatisfyPRWatch(ctx, f, now)
 }
 
 func (w *Watcher) passPolled(ctx context.Context, open []domain.OrchestratorFollowUp, now time.Time) error {
@@ -497,8 +500,7 @@ func (w *Watcher) judge(ctx context.Context, f watch, pr ports.WatchedPR, thread
 	verdict := rules.Judge(string(f.MatchEvent), before, pr, threads, threadsRead, now)
 	f.seen = verdict.Seen
 	if verdict.Satisfied {
-		_, err := w.d.Store.CloseOrchestratorFollowUp(ctx, f.ID, domain.FollowUpSatisfied, now)
-		return false, err
+		return false, w.d.Store.SatisfyPRWatch(ctx, f.OrchestratorFollowUp, now)
 	}
 	if verdict.Outcome != "" {
 		return w.match(ctx, f, verdict.Outcome, now)
@@ -511,7 +513,7 @@ func (w *Watcher) match(ctx context.Context, f watch, outcome string, now time.T
 	if err != nil {
 		return false, errors.Errorf("encode PR watch %s: %w", f.ID, err)
 	}
-	return w.d.Store.MatchPRWatch(ctx, f.ID, outcome, string(text), now)
+	return w.d.Store.MatchPRWatch(ctx, f.OrchestratorFollowUp, outcome, string(text), now)
 }
 
 func (w *Watcher) save(ctx context.Context, f watch, before seen) error {
@@ -522,5 +524,5 @@ func (w *Watcher) save(ctx context.Context, f watch, before seen) error {
 	if err != nil {
 		return errors.Errorf("encode PR watch %s: %w", f.ID, err)
 	}
-	return w.d.Store.SetPRWatchSeen(ctx, f.ID, string(text))
+	return w.d.Store.SetPRWatchSeen(ctx, f.OrchestratorFollowUp, string(text))
 }

@@ -103,12 +103,36 @@ WHERE project_id = sqlc.arg(project_id) AND status = 'open' AND target_kind = 'p
 -- name: SetOrchestratorPRWatchSeen :exec
 UPDATE orchestrator_follow_ups
 SET pr_seen = sqlc.arg(pr_seen)
-WHERE id = sqlc.arg(id) AND status = 'open';
+WHERE id = sqlc.arg(id) AND status = 'open' AND match_event = sqlc.arg(match_event);
 
 -- name: MatchOrchestratorPRWatch :execrows
 UPDATE orchestrator_follow_ups
 SET due_at = sqlc.arg(due_at), outcome = sqlc.arg(outcome), pr_seen = sqlc.arg(pr_seen)
-WHERE id = sqlc.arg(id) AND status = 'open' AND target_kind = 'pr' AND due_at IS NULL;
+WHERE id = sqlc.arg(id) AND status = 'open' AND target_kind = 'pr' AND due_at IS NULL AND match_event = sqlc.arg(match_event);
+
+-- name: SatisfyOrchestratorPRWatch :exec
+-- Ends a watch only as it was read: the user may have changed it since.
+UPDATE orchestrator_follow_ups
+SET status = 'satisfied', closed_at = sqlc.arg(closed_at)
+WHERE id = sqlc.arg(id) AND status = 'open' AND match_event = sqlc.arg(match_event) AND instruction = sqlc.arg(instruction);
+
+-- name: DismissOrchestratorPRWatch :execrows
+UPDATE orchestrator_follow_ups
+SET status = 'canceled', closed_at = sqlc.arg(closed_at), pr_seen = sqlc.arg(pr_seen)
+WHERE id = sqlc.arg(id) AND status = 'open';
+
+-- name: EditOrchestratorFollowUp :one
+UPDATE orchestrator_follow_ups
+SET instruction = sqlc.arg(instruction), due_at = sqlc.arg(due_at), match_state = sqlc.arg(match_state),
+    match_event = sqlc.arg(match_event), pr_seen = sqlc.arg(pr_seen)
+WHERE id = sqlc.arg(id) AND status = 'open'
+RETURNING *;
+
+-- name: FireOrchestratorReportWatch :exec
+-- Fires a watch or timer only while it still waits for the state it was matched on.
+UPDATE orchestrator_follow_ups
+SET status = 'fired', closed_at = sqlc.arg(closed_at), fired_report_id = sqlc.arg(fired_report_id)
+WHERE id = sqlc.arg(id) AND status = 'open' AND match_state = sqlc.arg(match_state);
 
 -- name: ArmOrchestratorFollowUp :execrows
 -- Fires a watch on the user once: a second try for the same reply finds it armed.
