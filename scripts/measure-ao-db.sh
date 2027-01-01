@@ -41,7 +41,7 @@ state() {
 snapshot() {
 	state "$db"
 	state "$folder"
-	ls -lan "$folder" 2>/dev/null
+	ls -lAn "$folder" 2>/dev/null
 }
 snapshot >"$work/before"
 echo "file before: $(head -1 "$work/before")"
