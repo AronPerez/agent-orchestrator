@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentReadiness } from "../src/renderer/test/agent-readiness-fixtures";
 import { installFakeAgent } from "./support/fake-bridge";
+import { installFakeTerminalMux } from "./support/fake-terminal-mux";
 
 const projectId = "reading-list";
 const sessionId = "reading-list-worker";
@@ -384,4 +385,41 @@ test("renderer: Escape in Settings opened over a swarm's page closes only Settin
 	await expect(settingsHeading).toHaveCount(0);
 	await expect(swarmHeading).toBeVisible();
 	await expect(page).toHaveURL((url) => url.hash.includes(`/swarms/${swarm.id}`));
+});
+
+/** Settings from its sidebar button, then a row of Search. */
+async function pickOverSettings(page: Page, words: string, row: RegExp) {
+	await page.getByRole("button", { name: "Settings", exact: true }).click();
+	await expect(page.getByRole("heading", { name: "General" })).toBeFocused();
+	await page.keyboard.press("ControlOrMeta+k");
+	await page.keyboard.type(words);
+	await page.getByRole("dialog").getByRole("option", { name: row }).click();
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.getByRole("heading", { name: "General" })).toHaveCount(0);
+}
+
+test("renderer: a terminal session picked from Search over Settings gets what is typed @P0", async ({ page }) => {
+	const handle = `${terminalId}/terminal_0`;
+	await installFakeTerminalMux(page, { [handle]: "ready" });
+	await openApp(page, "/#/");
+	await pickOverSettings(page, "Short titles", /Short titles/);
+
+	await expect(page.locator("main .xterm-helper-textarea")).toBeFocused();
+	await page.keyboard.type("hi");
+	await expect
+		.poll(async () => (await page.evaluate(() => window.__aoFakeTerminalMux?.stats().inputs ?? {}))[handle]?.join(""))
+		.toBe("hi");
+});
+
+test("renderer: only a Search pick keeps the keyboard from the Settings button @P0", async ({ page }) => {
+	await openApp(page, "/#/");
+	const settings = page.getByRole("button", { name: "Settings", exact: true });
+	await pickOverSettings(page, "keyboard", new RegExp(goal));
+	await expect(page.getByRole("heading", { name: goal })).toBeVisible();
+	await expect(settings).not.toBeFocused();
+
+	await settings.click();
+	await expect(page.getByRole("heading", { name: "General" })).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(settings).toBeFocused();
 });
