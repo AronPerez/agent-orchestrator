@@ -829,7 +829,7 @@ export function AgentModelPicker({
 							{shownModel}
 						</span>
 						{shownEffort ? <span className={cn("composer-effort shrink-0", ultraEffort ? "ultra-text" : "text-muted-foreground")}>{shownEffort}</span> : null}
-						<span className="shrink-0 text-caption font-medium text-caution">{t("agentSwitch.pendingModel")}</span>
+						<span className="shrink-0 text-caption font-medium text-caution-text">{t("agentSwitch.pendingModel")}</span>
 					</>
 				) : (
 					<>
@@ -981,7 +981,7 @@ export function AgentModelPicker({
 													{hasSameAgentPendingDiff && shownHarness === runningTurnInfo?.harness && model.id === runningTurnInfo.modelId ? (
 														<span className="ml-2 shrink-0 text-caption text-muted-foreground">{t("agentSwitch.activeModel")}</span>
 													) : hasSameAgentPendingDiff && active ? (
-														<span className="ml-2 shrink-0 text-caption text-caution">{t("agentSwitch.pendingModel")}</span>
+														<span className="ml-2 shrink-0 text-caption text-caution-text">{t("agentSwitch.pendingModel")}</span>
 													) : model.hint ? (
 														<span className="ml-2 shrink-0 text-caption text-passive">{model.hint === "default" ? t("agentSwitch.defaultModel") : model.hint}</span>
 													) : null}

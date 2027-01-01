@@ -149,6 +149,32 @@ describe("theme tokens", () => {
 		expect(stylesCss.match(/\.onboarding-preview-stage \{\n\t--schematic-[\s\S]*?\n\}/)![0]).toContain(`${variable}: var(--schematic-text);`);
 	});
 
+	it("gives caution words a shade that reads better than the amber in every light theme, and today's amber in dark", async () => {
+		const theme = stylesCss.match(/@theme inline \{[\s\S]*?\n\}/)![0];
+		const utility = (await compile(`${theme}\n@tailwind utilities;`)).build(["text-caution-text"]);
+		expect(utility).toContain("color: var(--caution-text)");
+		const valuesOf = (name: string) => [...tokensCss.matchAll(new RegExp(`\\t${name}: ([^;]+);`, "g"))].map((match) => match[1]!);
+		const [dark, words] = valuesOf("--caution-text");
+		const [, amber] = valuesOf("--caution");
+		expect(dark).toBe("var(--caution)");
+
+		for (const { id, light: p } of THEMES) {
+			expect(deriveThemeTokens(p, "light"), id).not.toHaveProperty("--caution-text");
+			const over = (strength: number, surface: string) => overlay(withAlpha(p.text, strength), surface);
+			const surfaces = {
+				page: p.bg, card: p.panel, raised: p.element, sidebar: p.sidebar,
+				hovered: over(0.04, p.bg), hoveredInSidebar: over(0.04, p.sidebar),
+				pressed: over(0.07, p.sidebar), picked: over(0.07, p.bg), pickedAndHovered: over(0.04, over(0.07, p.bg)),
+				tint: overlay(withAlpha(amber!, 0.1), p.bg),
+			};
+			for (const [name, surface] of Object.entries(surfaces)) {
+				const contrast = contrastRatio(words!, surface);
+				expect(contrast, `${id}/${name}`).toBeGreaterThan(contrastRatio(amber!, surface));
+				if (id === THEMES[0].id) expect(contrast, name).toBeGreaterThanOrEqual(4.5);
+			}
+		}
+	});
+
 	it("resolves every derived value to a concrete hex color for xterm", () => {
 		for (const theme of THEMES) {
 			for (const mode of ["dark", "light"] as const) {

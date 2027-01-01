@@ -159,6 +159,7 @@
 	--color-warning: var(--color-status-needs-you);
 	/* Amber for "close to a limit": warning reads red in the dark theme. Fill with --caution-foreground text. */
 	--caution: #f59e0b;
+	--caution-text: var(--caution);
 	--caution-foreground: #1a1204;
 	--color-success: var(--color-status-ready);
 	--color-success-bright: var(--chart-1);
@@ -877,6 +878,7 @@
 	--color-working: var(--color-status-working);
 	--color-warning: var(--color-status-needs-you);
 	--caution: #b45309;
+	--caution-text: #9c4a11; /* words only: 4.5:1 or more on every light surface */
 	--caution-foreground: #fffbeb;
 	--color-success: var(--color-status-ready);
 	--color-success-bright: var(--chart-1);
