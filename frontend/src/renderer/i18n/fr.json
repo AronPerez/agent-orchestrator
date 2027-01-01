@@ -1417,7 +1417,7 @@
 	"daemon.details.message": "Message : {{message}}",
 	"daemon.hideDetails": "Masquer les détails",
 	"daemon.message.backingUp": "AO sauvegarde sa base de données avant la mise à jour. Avec une grande base de données, cela peut prendre quelques minutes.",
-	"daemon.message.backingUpPercent": "AO sauvegarde sa base de données avant la mise à jour : {{percent}} % terminé.",
+	"daemon.message.backingUpPercent": "AO sauvegarde sa base de données avant la mise à jour : {{percent}} % terminé.",
 	"daemon.message.notReady": "Le daemon n'est pas prêt.",
 	"daemon.message.schemaNewer": "Une version plus récente d'Orchestrator a déjà mis à jour vos données. Installez la dernière version pour les ouvrir.",
 	"daemon.message.slowStart": "Le daemon AO est encore en cours de démarrage. La restauration des sessions peut prendre un certain temps.",

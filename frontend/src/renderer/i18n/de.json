@@ -1389,7 +1389,7 @@
 	"daemon.details.message": "Nachricht: {{message}}",
 	"daemon.hideDetails": "Details ausblenden",
 	"daemon.message.backingUp": "AO sichert vor dem Update seine Datenbank. Bei einer großen Datenbank kann das einige Minuten dauern.",
-	"daemon.message.backingUpPercent": "AO sichert vor dem Update seine Datenbank: {{percent}} % fertig.",
+	"daemon.message.backingUpPercent": "AO sichert vor dem Update seine Datenbank: {{percent}} % fertig.",
 	"daemon.message.notReady": "Daemon ist nicht bereit.",
 	"daemon.message.schemaNewer": "Eine neuere Version von Orchestrator hat Ihre Daten bereits aktualisiert. Installieren Sie die neueste Version, um sie zu öffnen.",
 	"daemon.message.slowStart": "Der AO-Daemon startet noch. Das Wiederherstellen der Sitzungen kann eine Weile dauern.",
