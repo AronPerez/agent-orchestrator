@@ -1,7 +1,8 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { create } from "zustand";
 import { LOCAL_HOST, type HostId } from "../../lib/hosts";
 import type { Swarm } from "./swarm-record";
-import type { SwarmFeedEntry } from "./useSwarmFeed";
+import { isOlderEntry, isWaitingQuestion, type SwarmFeedEntry } from "./useSwarmFeed";
 
 /** The most of a text the service sends; the result is cut the same way. */
 const TEXT_LIMIT = 600;
@@ -27,26 +28,70 @@ export function swarmUpdates(swarm: Swarm, entries: SwarmFeedEntry[]): SwarmUpda
 	return updates;
 }
 
+/** An accepted answer changes its question's entry: read the feeds on screen again, those of ended swarms too. */
+export const refreshSwarmFeeds = (queryClient: QueryClient) => void queryClient.invalidateQueries({ queryKey: ["swarm-feed"] });
+
 /** Whether a session held the goal: any that is no worker and did not send it. */
 export function isSwarmOrchestrator(swarm: Swarm, sessionId: string) {
 	if (sessionId === swarm.recipientSessionId || sessionId === swarm.sentToSessionId) return true;
 	return sessionId !== swarm.askedBySessionId && !swarm.workers.some((worker) => worker.sessionId === sessionId);
 }
 
+/** Everything two sides said to each other, oldest first. */
+export type SwarmConversation = {
+	key: string;
+	sides: string[];
+	updates: SwarmUpdate[];
+	/** One of its questions still waits for the person. */
+	waiting: boolean;
+};
+
+const PERSON = "you";
+const NOBODY = "reports";
+const workerSide = (sessionId: string) => `session:${sessionId}`;
+
+/** `updates` by who spoke with whom, the one with the newest line first. Each update is in exactly one. */
+export function swarmConversations(swarm: Swarm, updates: SwarmUpdate[]): SwarmConversation[] {
+	// The goal can move between orchestrator sessions; to the person they are one.
+	const side = (sessionId: string) => (isSwarmOrchestrator(swarm, sessionId) ? "orchestrator" : workerSide(sessionId));
+	const found = new Map<string, SwarmConversation>();
+	for (const update of updates) {
+		const to = update.to ? side(update.to.sessionId) : update.kind === "question" ? PERSON : NOBODY;
+		const sides = [side(update.from.sessionId), to].sort();
+		const key = sides.join(" ");
+		const conversation = found.get(key) ?? { key, sides, updates: [], waiting: false };
+		conversation.updates.push(update);
+		conversation.waiting ||= isWaitingQuestion(update);
+		// Put back at the end, so the one spoken in last ends up last.
+		found.delete(key);
+		found.set(key, conversation);
+	}
+	return [...found.values()].reverse();
+}
+
+export const isConversationOf = (conversation: SwarmConversation, sessionId: string) => conversation.sides.includes(workerSide(sessionId));
+
 /** The chat row an entry is: its id without the name of the table it is from. */
 export const entryMessageId = (id: string) => id.slice(id.indexOf(":") + 1);
 
 export type SwarmTab = "workers" | "updates" | "fleet";
 
+/** How far someone has read. */
+export type SwarmFeedMark = { at: string; id: string };
+
+export const laterMark = (a: SwarmFeedMark | undefined, b: SwarmFeedMark | undefined) => (a && b ? (isOlderEntry(a, b) ? b : a) : (a ?? b));
+
 /** How a person left one swarm's views. Held for this window, not stored. */
 export type SwarmViewState = {
 	tab: SwarmTab;
-	/** The worker Updates shows, or every one. */
+	/** The worker whose conversations Updates shows, or every one. */
 	filter?: string;
+	/** The conversation open in Updates. */
+	open?: string;
 	/** The entry Fleet stands on; absent follows the newest. */
 	at?: string;
-	/** The newest entry seen in Updates. */
-	seen?: { at: string; id: string };
+	seen?: SwarmFeedMark;
+	read?: Record<string, SwarmFeedMark>;
 	/** Whose latest message Fleet shows in place of a step. */
 	picked?: string;
 };
@@ -59,6 +104,12 @@ export const swarmViewKey = (hostId: HostId | undefined, swarmId: string) => `${
 
 export const patchSwarmView = (key: string, patch: Partial<SwarmViewState>) =>
 	useStore.setState(({ views }) => ({ views: { ...views, [key]: { ...(views[key] ?? START), ...patch } } }));
+
+/** Showing one swarm puts the others' Updates back to every conversation. */
+export const leaveOtherSwarms = (key: string) =>
+	useStore.setState(({ views }) => ({
+		views: Object.fromEntries(Object.entries(views).map(([of, view]) => [of, of === key ? view : { ...view, filter: undefined, open: undefined }])),
+	}));
 
 export const readSwarmView = (key: string) => useStore.getState().views[key] ?? START;
 

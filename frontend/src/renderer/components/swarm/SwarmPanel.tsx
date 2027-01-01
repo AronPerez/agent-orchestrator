@@ -26,7 +26,7 @@ import { Pressable } from "../ui/pressable";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "../ui/tabs";
 import { swarmReason, workerReason } from "./swarm-failure";
 import { type Swarm, type SwarmPanelState, type SwarmQuestion, type SwarmWorkerRow, type SwarmWorkerStateWord } from "./swarm-record";
-import { entryMessageId, patchSwarmView, swarmViewKey, useSwarmView, type SwarmTab, type SwarmUpdate } from "./swarm-feed";
+import { entryMessageId, leaveOtherSwarms, patchSwarmView, refreshSwarmFeeds, swarmViewKey, useSwarmView, type SwarmTab, type SwarmUpdate } from "./swarm-feed";
 import { SwarmReplay } from "./SwarmReplay";
 import { SwarmUpdates } from "./SwarmUpdates";
 import { isWaitingQuestion, useSwarmFeed, type SwarmFeedState } from "./useSwarmFeed";
@@ -123,11 +123,13 @@ function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion
 			});
 			if (error && apiErrorCode(error) !== "CHAT_REQUEST_NOT_PENDING") throw error;
 		},
-		onSuccess: () =>
-			Promise.all([
+		onSuccess: () => {
+			refreshSwarmFeeds(queryClient);
+			return Promise.all([
 				queryClient.invalidateQueries({ queryKey: swarmPageKey(hostId, sessionId) }),
 				queryClient.invalidateQueries({ queryKey: conversationQueryKey(sessionId, hostId) }),
-			]),
+			]);
+		},
 	});
 	const name = asker?.kind === "orchestrator" ? t("swarm.orchestrator") : (asker?.title ?? sessionId);
 	return (
@@ -232,14 +234,14 @@ function SwarmQuestions({ surface, hostId }: { surface: SwarmSurface; hostId?: H
 	);
 }
 
-function SwarmWorkers({ swarm, surface }: { swarm: Swarm; surface: SwarmSurface }) {
+function SwarmWorkers({ swarm, surface, onOpen }: { swarm: Swarm; surface: SwarmSurface; onOpen: (sessionId: string) => void }) {
 	const { t } = useTranslation();
-	const { rows, open } = surface;
+	const { rows } = surface;
 	if (rows.length > 0) {
 		return (
 			<ul aria-label={t("swarm.workers")} className="-mx-2 flex flex-col divide-y divide-border">
 				{rows.map((row) => (
-					<WorkerRow key={row.key} swarm={swarm} row={row} onOpen={open} />
+					<WorkerRow key={row.key} swarm={swarm} row={row} onOpen={onOpen} />
 				))}
 			</ul>
 		);
@@ -267,7 +269,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const visible = useContext(InspectorPanelVisibleContext);
 	const viewKey = swarmViewKey(hostId, swarm.id);
 	const view = useSwarmView(viewKey);
-	const feed = useSwarmFeed(swarm, { hostId, enabled: visible, live: view.tab !== "workers", all: view.tab === "fleet" });
+	const feed = useSwarmFeed(swarm, { hostId, enabled: visible, live: view.tab !== "workers", all: view.tab !== "workers" });
 	const surface = useSwarmSurface({ swarm, hostId, onViewResult }, feed);
 	// A service without the feed has the workers alone. Until it answers, the tabs stand.
 	const tabbed = feed.supported !== false;
@@ -288,6 +290,15 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 		setTab("updates");
 		focusTab("updates");
 	};
+	// A worker's row opens what it said. Without the feed there is only its chat.
+	const takeFocus = useRef(false);
+	const showWorker = (sessionId: string) => {
+		takeFocus.current = true;
+		patchSwarmView(viewKey, { tab: "updates", picked: undefined, filter: sessionId, open: undefined });
+	};
+	useEffect(() => {
+		if (visible) leaveOtherSwarms(viewKey);
+	}, [visible, viewKey]);
 	const { state, reason } = surface;
 	return (
 		<div className="board-scrollbar h-full min-h-0 overflow-y-auto select-text" data-testid="swarm-panel">
@@ -311,10 +322,19 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 							))}
 						</TabsList>
 						<TabsContent value="workers" className="mt-2">
-							<SwarmWorkers swarm={swarm} surface={surface} />
+							<SwarmWorkers swarm={swarm} surface={surface} onOpen={showWorker} />
 						</TabsContent>
 						<TabsContent value="updates" className="mt-2 flex min-h-0 flex-col">
-							<SwarmUpdates swarm={swarm} feed={feed} viewKey={viewKey} visible={visible} onOpenEntry={surface.openEntry} />
+							<SwarmUpdates
+								key={viewKey}
+								swarm={swarm}
+								feed={feed}
+								viewKey={viewKey}
+								visible={visible}
+								orchestratorAgent={surface.sessions.get(swarm.recipientSessionId)?.provider}
+								takeFocus={takeFocus}
+								onOpenEntry={surface.openEntry}
+							/>
 						</TabsContent>
 						<TabsContent value="fleet" className="mt-2 flex flex-col">
 							<SwarmReplay swarm={swarm} feed={feed} viewKey={viewKey} gone={surface.gone} waiting={surface.waiting} onShowLatest={showLatest} />
@@ -322,7 +342,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 					</Tabs>
 				) : (
 					<div className="mt-2">
-						<SwarmWorkers swarm={swarm} surface={surface} />
+						<SwarmWorkers swarm={swarm} surface={surface} onOpen={surface.open} />
 					</div>
 				)}
 				<ViewResult swarm={swarm} surface={surface} />
