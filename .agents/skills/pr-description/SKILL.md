@@ -33,13 +33,19 @@ The [examples](examples.md) show different ways to do this.
 Use counts when they explain review effort. Verify additions plus deletions
 with `git diff --numstat <base>...HEAD` or the final PR file list.
 
-Keep the template's four headings, which CI checks. Within them choose your own form. A table, image or measurement can replace paragraphs.
+Keep the template's four headings. CI checks them, and allows 40 visible
+characters under each. So write the impact as one short line under
+Description, and put everything else this guide asks for into mermaid
+diagrams below it, which are not counted: one for how it works, one with
+boxes for what changes, your confidence, the strongest objection and the
+proof. The [examples](examples.md) predate the limit: copy their reasoning,
+not their length.
 Anticipate the follow-up. What still works? What bounds disk growth?
 Will older clients break? Keep blockers, rollout order and irreversible costs up front.
 
 For someone with two minutes, add whatever helps them go deeper, such as
-design choices, omissions, a diagram or where to start reading. Collapse
-long notes with `<details>`.
+design choices, omissions or where to start reading, as boxes in a diagram.
+Text inside `<details>` counts toward the limit.
 
 ## Evidence and privacy
 

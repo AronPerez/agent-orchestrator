@@ -1,27 +1,24 @@
-<!--
-Write for someone new to this PR. Lead with one line on who benefits, what changes and why it matters.
-CI checks that all four headings below are here and filled in. Within them, choose your own format and
-add headings, notes or visuals wherever they help.
-Public context only. Describe security fixes as hardening without exploit steps. Omit session links and IDs.
-Guide and examples: https://github.com/OrchestratorInc/agent-orchestrator/blob/main/.agents/skills/pr-description/SKILL.md
--->
-
 ## Ticket
 
-<!-- The ticket key or issue, such as AO-123 or Fixes #123. Write None when there is no ticket. -->
+<!-- max-chars: 40 -->
+<!--- Put the ticket or issue and link it, such as Fixes #123. Write None when there is no ticket. -->
 
-## What changes
+## Description
 
-<!-- What happens today and what changes. Explain why the diff is this size, where behavior changes and any extra scope. -->
+<!-- max-chars: 40 -->
+<!--- Say what changed in a few words. Show the rest with the diagram that fits: sequence, class, state or -->
+<!--- architecture (boxes and arrows). A mermaid code block is easiest: GitHub draws it and it is not counted. -->
+<!--- Architecture guide (attach an exported picture): https://sequencediagram.org/architectureinstructions.html -->
 
-## Would I merge it?
+## How Has This Been Tested?
 
-<!-- Give your confidence, the strongest objection, any judgment call and what could break. -->
+<!-- max-chars: 40 -->
+<!--- Say how you tested it, in a few words. -->
 
-## Proof
+## Artifacts (if appropriate):
 
-<!--
-Show the check and result, including gaps. Tests kept: none, or the serious regression other checks would miss.
-A screen change needs matched before and after images: gh pr create --attach ./after.png uploads them.
-Nothing to see on screen? Write: No visible change: <why>
--->
+<!-- max-chars: 40 -->
+<!--- Include videos and pictures that validate your work, or write None. -->
+<!--- A change to a screen needs a picture here, showing made-up data only. -->
+<!--- gh pr create --attach ./shot.png uploads it. A link to a ticket or comment does not count. -->
+<!--- Nothing to see (types only, config)? Write instead: No visible change: <why> -->
