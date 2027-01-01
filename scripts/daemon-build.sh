@@ -186,11 +186,29 @@ fi
 # the build succeeds, the daemon ships, and /healthz reports source "unknown"
 # forever. That is how the app-bundled daemon came to have no build identity.
 build_stamp=""
+package_file="frontend/package.json"
+version_patch=$'^diff [^\n]*\nindex [^\n]*\n--- [^\n]*\n\\+\\+\\+ [^\n]*\n@@ -[0-9]+ \\+[0-9]+ @@[^\n]*\n-\t"version": "[^"\n]*",\n\\+\t"version": "[^"\n]*",$'
+
+source_changes() {
+  git -C "${repo_root}" status --porcelain --untracked-files=no --ignore-submodules=untracked -- "$@" &&
+    git -C "${repo_root}" status --porcelain --untracked-files=normal --ignore-submodules=untracked -- "${source_paths[@]}" "$@"
+}
+
+# Release workflows write their version into the tracked package.json before they build.
+only_version_written() {
+  local patch
+  git -C "${repo_root}" diff --cached --quiet -- "${package_file}" || return 1
+  patch="$(git -C "${repo_root}" diff --no-ext-diff --no-textconv --no-color -U0 HEAD -- "${package_file}")" || return 1
+  [[ "${patch}" =~ ${version_patch} ]]
+}
+
 if git_rev="$(git -C "${repo_root}" rev-parse HEAD 2>/dev/null)" && [[ -n "${git_rev}" ]]; then
-  git_status="$(git -C "${repo_root}" status --porcelain --untracked-files=no --ignore-submodules=untracked)"
-  new_sources="$(git -C "${repo_root}" status --porcelain --untracked-files=normal --ignore-submodules=untracked -- "${source_paths[@]}")"
+  changes="$(source_changes)"
+  if [[ -n "${changes}" ]] && only_version_written; then
+    changes="$(source_changes ":(exclude)${package_file}")"
+  fi
   build_stamp="${git_rev}"
-  if [[ -n "${git_status}${new_sources}" ]]; then
+  if [[ -n "${changes}" ]]; then
     build_stamp="${build_stamp}-dirty"
   fi
 fi
