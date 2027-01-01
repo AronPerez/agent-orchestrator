@@ -66,3 +66,18 @@ func TestRestoreAndResumeMarkABlockOnlyARestartClears(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectedAgentStopFailureKeepsItsOwnError(t *testing.T) {
+	m, store, launcher := newMoveOfALostAgent(t, false)
+	launcher.live = true
+	rec := store.sessions["mer-1"]
+	rec.Activity.State = domain.ActivityActive
+	cause := errors.New("the provider stop timed out")
+	if !m.agentMayStillRun(rec) {
+		t.Fatal("fixture must have an agent that may still run")
+	}
+	err := m.settleStopWithoutHost(context.Background(), rec, cause)
+	if !errors.Is(err, cause) || errors.Is(err, ErrRestartRequired) {
+		t.Fatalf("connected agent stop = %v, want its original error without restart advice", err)
+	}
+}

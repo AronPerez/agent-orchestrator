@@ -9,6 +9,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -117,10 +118,9 @@ func TestAStopClosesNothingWhileTheAgentMayRun(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s, agent, waiting := tc.loseHost(t)
 			reads := s.record().Activity.State
-			// Only a session that reads exited is told that a restart helps.
 			if _, err := s.manager.ExitAgent(t.Context(), s.session); err == nil || errors.Is(err, sessionmanager.ErrAgentExited) ||
-				errors.Is(err, sessionmanager.ErrRestartRequired) != tc.whileRunning {
-				t.Fatalf("the stop = %v, want it refused until the computer restarts %v", err, tc.whileRunning)
+				!errors.Is(err, sessionmanager.ErrRestartRequired) {
+				t.Fatalf("the stop = %v, want it refused until the computer restarts", err)
 			}
 			if err := syscall.Kill(-agent, 0); err != nil {
 				t.Fatalf("a process nobody can tell apart was ended: %v", err)
@@ -202,5 +202,136 @@ func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
 				t.Fatalf("turns = %+v", turns)
 			}
 		})
+	}
+}
+
+func TestRefusedMoveAfterServiceRestartKeepsWaitingMessage(t *testing.T) {
+	s, _, waiting := (lostAgent{untold: true}).loseHost(t)
+	if got := s.record().Activity.State; got != domain.ActivityWaitingInput {
+		t.Fatalf("session state = %s, want waiting", got)
+	}
+	for _, stopTurn := range []bool{true, false} {
+		for range 2 {
+			_, err := s.manager.PrepareTransfer(t.Context(), s.session, "trwaiting", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, stopTurn)
+			want := sessionmanager.ErrRestartRequired
+			if !stopTurn {
+				want = sessionmanager.ErrTransferAgentBusy
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("move with stopTurn=%v = %v, want %v", stopTurn, err, want)
+			}
+			turns := s.turns()
+			if len(turns) != 2 || turns[1].ID != waiting || turns[1].State != domain.TurnStateQueued {
+				t.Fatalf("turns after refused move = %+v, want the same waiting message queued", turns)
+			}
+			if got := s.statusOf(domain.ActivityKindApproval); got != domain.ActivityStatusPending {
+				t.Fatalf("question after refused move = %s, want pending", got)
+			}
+			if _, err := os.Stat(filepath.Join(s.hostedChat.folder, "transfer-queues", string(s.session)+".json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("move saved a queue copy: %v", err)
+			}
+			s.requireCarriedReport(waiting, false)
+		}
+	}
+}
+
+func TestRefusedMoveWithoutStoppingTurnKeepsWaitingMessage(t *testing.T) {
+	s, _, waiting := (lostAgent{untold: true}).loseHost(t)
+	ctx := t.Context()
+	conversation, err := s.st.ConversationForSession(ctx, s.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.st.LoadConversationSnapshot(ctx, conversation.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, activity := range snapshot.Activities {
+		if activity.Kind == domain.ActivityKindApproval && activity.Status == domain.ActivityStatusPending {
+			if err := s.st.ResolveApproval(ctx, conversation.ID, activity.RequestID, "{}", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if pending, err := s.st.HasPendingConversationInteractions(ctx, conversation.ID); err != nil || pending {
+		t.Fatalf("pending interactions = %v, %v", pending, err)
+	}
+	for range 2 {
+		_, err := s.manager.PrepareTransfer(ctx, s.session, "trwaiting", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, false)
+		if !errors.Is(err, sessionmanager.ErrRestartRequired) {
+			t.Fatalf("move = %v, want restart advice", err)
+		}
+		turns := s.turns()
+		if len(turns) != 2 || turns[1].ID != waiting || turns[1].State != domain.TurnStateQueued {
+			t.Fatalf("turns after refused move = %+v", turns)
+		}
+		if _, err := os.Stat(filepath.Join(s.hostedChat.folder, "transfer-queues", string(s.session)+".json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("move saved a queue copy: %v", err)
+		}
+		s.requireCarriedReport(waiting, false)
+	}
+}
+
+func TestRetryWaitingMessageAfterComputerRestart(t *testing.T) {
+	s, agent, waiting := (lostAgent{untold: true}).loseHost(t)
+	ctx := t.Context()
+	if _, err := s.manager.PrepareTransfer(ctx, s.session, "trwaiting", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true); !errors.Is(err, sessionmanager.ErrRestartRequired) {
+		t.Fatalf("move = %v, want restart advice", err)
+	}
+	s.killGroup(agent)
+	s.restartComputer()
+	s.launch(0)
+	eventually(t, "waiting message not marked undelivered", func() bool {
+		turn, err := s.st.TurnByID(ctx, waiting)
+		return err == nil && turn.State == domain.TurnStateFailed && turn.ErrorMessage == domain.TurnErrorNeverDelivered
+	})
+	s.resume()
+	if _, err := s.svc.RetryTurn(ctx, s.session, waiting); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	s.waitForArrival(2)
+	if got := s.arrived(); got != 2 {
+		t.Fatalf("provider received %d messages, want original and one retry", got)
+	}
+}
+
+func TestMoveHealthyChatBeforeControllerReconnects(t *testing.T) {
+	s := newTaskWithARunningCommand(t, true)
+	s.say("second")
+	s.waitForTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+	s.svc.StopAll(t.Context())
+	s.serve()
+	if s.svc.HasLiveChatController(s.session) {
+		t.Fatal("controller reconnected before the move")
+	}
+	transfer, err := s.manager.PrepareTransfer(t.Context(), s.session, "trhealthy", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true)
+	if err != nil {
+		t.Fatalf("move healthy detached chat: %v", err)
+	}
+	if len(transfer.QueuedMessages) != 1 || transfer.QueuedMessages[0].Text != "message second" {
+		t.Fatalf("moved queue = %+v, want the waiting message once", transfer.QueuedMessages)
+	}
+	if turns := s.turns(); len(turns) != 2 || !turns[0].State.Terminal() {
+		t.Fatalf("source turns after move = %+v, want the original turn closed", turns)
+	}
+}
+
+func TestMoveHealthyChatClosesItsPendingQuestion(t *testing.T) {
+	s := newTaskWithARunningCommand(t, true)
+	s.askAndQueue()
+	s.svc.StopAll(t.Context())
+	s.serve()
+	transfer, err := s.manager.PrepareTransfer(t.Context(), s.session, "trhealthy", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true)
+	if err != nil {
+		t.Fatalf("move healthy detached chat: %v", err)
+	}
+	if len(transfer.QueuedMessages) != 2 || !strings.Contains(transfer.QueuedMessages[0].Text, "Your last turn was stopped") || transfer.QueuedMessages[1].Text != "message second" {
+		t.Fatalf("moved queue = %+v, want a question note and the waiting message once", transfer.QueuedMessages)
+	}
+	if turns := s.turns(); len(turns) != 2 || !turns[0].State.Terminal() {
+		t.Fatalf("source turns after move = %+v, want the original turn closed", turns)
+	}
+	if got := s.statusOf(domain.ActivityKindApproval); got == domain.ActivityStatusPending {
+		t.Fatalf("question after move = %s, want it closed", got)
 	}
 }

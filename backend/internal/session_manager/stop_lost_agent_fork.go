@@ -44,6 +44,9 @@ func (m *Manager) endLostAgent(ctx context.Context, rec domain.SessionRecord) er
 // the chat's host had died before it. Nobody closed then what its agent left
 // open. That is done here once the agent is gone, and the stop did not fail.
 func (m *Manager) settleStopWithoutHost(ctx context.Context, rec domain.SessionRecord, err error) error {
+	if err != nil && m.agentMayStillRun(rec) && m.chat != nil && !m.chat.HasLiveChatController(rec.ID) {
+		return errors.Join(ErrRestartRequired, err)
+	}
 	_, hostExited := persistenthost.OnlyHostExited(err)
 	sharedHostKilled := err == nil && m.needsComputerRestart(rec.ID) // That is no error.
 	if !sharedHostKilled && (!hostExited || m.agentMayStillRun(rec)) {
