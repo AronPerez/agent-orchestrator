@@ -682,7 +682,8 @@ var ErrRetryStaleBranch = errors.New("turn is not on the active conversation bra
 // acknowledged by the provider. Settling it failed was AO's safe guess rather
 // than a fact about delivery: the provider may have accepted the work. Because
 // a retry re-sends the prompt as a new turn, an uncertain source could execute
-// it twice, so these turns are refused until delivery is confirmed.
+// it twice, so these turns are refused unless provablyUnsent shows that nothing
+// was sent.
 var ErrRetryDeliveryUncertain = errors.New("turn was never confirmed as delivered to the provider")
 
 // ErrRetryContentInvalid reports durable structured prompt content that can no

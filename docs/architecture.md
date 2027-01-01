@@ -87,6 +87,31 @@ Display status like `working`, `needs_input`, `ci_failed`, `mergeable` are **com
 
 The daemon starts with Chat hibernation disabled; the desktop synchronizes its Developer Mode toggle when the daemon becomes ready. TUI sessions keep their runtime lifecycle. The Chat view renews its lease every 10 seconds; an abandoned lease expires after 30 seconds. A renewal only extends the lease: after a failed wake, reopening the view, sending work, or using the visible retry action can attempt native resume again. Hibernation records a process boundary, not a display status: the session's derived board status continues to use activity and PR facts.
 
+### Retry of a failed Chat message
+
+The daemon records in the database that it is about to send a message before it
+sends it. That record decides whether a failed message gets Retry:
+
+| Failed message | Retry? | Reason |
+| --- | --- | --- |
+| The agent confirmed it | Yes | The person asks for the same work again. |
+| A person sent it and nothing on it looks like a send, for example because the daemon stopped, or the agent could not be woken, while it waited | Yes | The agent never got it. |
+| Its send was tried but not confirmed | No | The agent may have it, and Retry would bring it twice. |
+| It is older than this database's record of sends | No | Nothing proves that it was not sent. |
+| No person sent it: a notice from the daemon or another session's message | No | The daemon sends its lost notices again, and the other session may send its message again. |
+| It carried worker reports that went back to their queue | No | Those reports arrive with the next message. |
+
+The chat's `neverSent` field on a turn and Retry itself use the same check
+(`provablyUnsent`), so the desktop never offers a Retry that the daemon refuses.
+The daemon never retries by itself: a person has to press the button.
+
+**Accepted risk.** SQLite runs with `synchronous=NORMAL`, so the last writes can be
+missing after a power cut or a crash of the whole computer. A message sent just
+before it can then look unsent, and pressing Retry can deliver it to the agent a
+second time. A normal stop, a kill or a crash of the daemon does not cause this. The
+risk was accepted on purpose: without Retry a stuck message has to be typed again,
+and a second delivery needs both the power cut and a press of Retry.
+
 ---
 
 ### Session background work
