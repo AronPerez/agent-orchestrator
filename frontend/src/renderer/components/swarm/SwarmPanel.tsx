@@ -31,7 +31,7 @@ import { entryMessageId, leaveOtherSwarms, patchSwarmView, refreshSwarmFeeds, sw
 import { SwarmReplay } from "./SwarmReplay";
 import { SwarmUpdates } from "./SwarmUpdates";
 import { isWaitingQuestion, useSwarmFeed, type SwarmFeedState } from "./useSwarmFeed";
-import { swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
+import { SWARM_POLL_MS, swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
 
 const STATE_KEYS = {
 	inProgress: "swarm.state.inProgress",
@@ -122,6 +122,10 @@ function ConversationQuestion({ update, asker, hostId, onOpen }: { update: Swarm
 			if (error || !data) throw new AoError("SWARM_CONVERSATION_UNREADABLE", "conversation unreadable");
 			return data;
 		},
+		refetchInterval: ({ state }) => {
+			const saved = state.data?.activities.find((item) => `question:${item.id}` === update.id);
+			return saved?.status === "pending" || (!saved && update.state !== "resolved") ? SWARM_POLL_MS : false;
+		},
 		retry: false,
 	});
 	const activity = page.data?.activities.find((item) => `question:${item.id}` === update.id);
@@ -196,6 +200,7 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 	return (
 		<div className={inline ? "flex min-w-0 flex-col items-start gap-2" : "flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border p-3"} role="group" aria-label={card?.prompt ?? message}>
 			{!inline ? <p className="w-full text-sm font-medium text-foreground wrap-anywhere">{card?.prompt ?? message}</p> : null}
+			{inline && card?.asked.context ? <p className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">{card.asked.context}</p> : null}
 			{/* A plan is too long to repeat here; its title already names it. */}
 			{approval && approval.plan === undefined ? (
 				<p className="line-clamp-4 w-full font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere" title={approval.subject}>

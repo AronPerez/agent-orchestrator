@@ -27,7 +27,7 @@ import {
 import { CHECK_MAX_PAGES, CHECK_PAGE_SIZE, swarmKey, useSwarmStore } from "./swarm-request";
 
 /** How often a swarm that can still change is read again. */
-const SWARM_POLL_MS = 5_000;
+export const SWARM_POLL_MS = 5_000;
 /** And how often a chat with none, so a new goal or a retry shows. */
 const SWARM_IDLE_POLL_MS = 30_000;
 /** The most the service gives in one page. */

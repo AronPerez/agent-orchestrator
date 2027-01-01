@@ -199,6 +199,23 @@ describe("Swarm conversations", () => {
 		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
 	});
 
+	it.each([true, false])("shows optional question background without repeating the question: %s", async (hasContext) => {
+		waitingWorkerQuestion();
+		const page = fake.conversation as { activities: { detail: { schema: { properties: Record<string, Record<string, unknown>> } } }[] };
+		const field = page.activities[0]!.detail.schema.properties.question_0!;
+		if (hasContext) {
+			field.description = "Retry?\n\nThe upload is safe to repeat.";
+			field._meta = { _askUserQuestionContext: "The upload is safe to repeat." };
+		}
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		const group = await within(list()).findByRole("group", { name: /Retry/ });
+		if (hasContext) expect(within(group).getByText("The upload is safe to repeat.")).toBeVisible();
+		else expect(group.querySelector("p")).toBeNull();
+		expect(within(list()).getAllByText("Retry?")).toHaveLength(1);
+	});
+
 	it("keeps the orchestrator question reachable without a worker row", async () => {
 		waitingWorkerQuestion();
 		local.current = [{ id: "storefront", name: "Storefront", path: "/s", sessions: [session("orch", { kind: "orchestrator", status: "needs_input" }), session("w1"), session("w2")] }] as WorkspaceSummary[];
@@ -285,14 +302,16 @@ describe("Swarm conversations", () => {
 
 	it("updates a question answered elsewhere while its conversation stays open", async () => {
 		waitingWorkerQuestion();
-		const { client } = panel();
+		const { client, redraw } = panel();
 		await openTab("Updates");
 		await openConversation(/^Size filter, You/);
 		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
 		settleWorkerQuestion("accept", "no");
 		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "resolved", text: "Retry?" }));
-		await act(() => Promise.all([client.invalidateQueries({ queryKey: ["swarm-session"] }), client.invalidateQueries({ queryKey: ["swarm-feed"] })]));
-		expect(await within(list()).findByText(/Answered · No/)).toBeVisible();
+		load("w1", "w2");
+		redraw(<SwarmPanel swarm={feedSwarm()} />);
+		await readAgain(client);
+		expect(await within(list()).findByText(/Answered · No/, {}, { timeout: 7500 })).toBeVisible();
 		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
 	});
 
