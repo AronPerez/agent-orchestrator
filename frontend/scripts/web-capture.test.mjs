@@ -29,6 +29,10 @@ function isAlive(child) {
 	return child.exitCode === null && child.signalCode === null;
 }
 
+async function waitForCommand(child, lastArg) {
+	await expect.poll(() => readProcessInfo(child.pid)?.argv.join(" ").includes(lastArg)).toBe(true);
+}
+
 function writeRecord(name, record) {
 	mkdirSync(stateDir, { recursive: true });
 	writeFileSync(path.join(stateDir, name), JSON.stringify({ frontendDir: ownerDir, ...record }));
@@ -49,6 +53,7 @@ describe.skipIf(process.platform === "win32")("web preview ownership", () => {
 
 	it("stops the recorded preview running in this worktree and removes its record", async () => {
 		const child = await startFakePreview(ownerDir);
+		await waitForCommand(child, "--serve");
 		writeRecord("server.json", { kind: "serve", pid: child.pid, url: "http://127.0.0.1:5999" });
 		const exited = once(child, "exit");
 
@@ -62,6 +67,7 @@ describe.skipIf(process.platform === "win32")("web preview ownership", () => {
 
 	it("never signals a live process that belongs to another worktree", async () => {
 		const foreign = await startFakePreview(otherDir);
+		await waitForCommand(foreign, "--serve");
 		writeRecord("capture-1.json", { kind: "capture", pid: foreign.pid });
 
 		const exactArgv = process.platform === "linux";
@@ -75,6 +81,7 @@ describe.skipIf(process.platform === "win32")("web preview ownership", () => {
 
 	it("never signals a process here that only mentions the script name", async () => {
 		const bystander = await startProcess(ownerDir, ["-e", "setInterval(() => {}, 1000)", "scripts/web-capture.mjs"]);
+		await waitForCommand(bystander, "scripts/web-capture.mjs");
 		writeRecord("server.json", { kind: "serve", pid: bystander.pid });
 
 		const result = await stopRecordedPreviews({ stateDir, ownerDir });
@@ -92,6 +99,7 @@ describe.skipIf(process.platform === "win32")("web preview ownership", () => {
 		writeFileSync(path.join(ownerDir, "scripts", "web-capture.mjs"), "setInterval(() => {}, 1000);\n");
 		writeFileSync(path.join(ownerDir, "hook.mjs"), "");
 		const child = await startProcess(ownerDir, args);
+		await waitForCommand(child, args.at(-1));
 		writeRecord("server.json", { kind: "serve", pid: child.pid });
 
 		const result = await stopRecordedPreviews({ stateDir, ownerDir });
