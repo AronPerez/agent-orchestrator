@@ -190,7 +190,13 @@ func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
 			if len(transfer.QueuedMessages) != 2 || transfer.QueuedMessages[0].Text != "Your last turn was stopped to move this session while it waited for the user's answer to a question or an approval. That request is closed. Ask again if you still need the answer." || !transfer.QueuedMessages[0].Sendable() || transfer.QueuedMessages[1].Text != "message second" || !transfer.QueuedMessages[1].Sendable() {
 				t.Fatalf("moved queue = %+v", transfer.QueuedMessages)
 			}
-			s.requireCarriedReport(waiting, false)
+			report, found, err := s.st.GetReport(t.Context(), "report")
+			if err != nil || !found || report.DeliveryState != domain.ReportClaimed {
+				t.Fatalf("moved report = %+v, found=%v, err=%v", report, found, err)
+			}
+			if dropped, err := s.st.QueuedTurnDropped(t.Context(), waiting); err != nil || !dropped {
+				t.Fatalf("source queued turn dropped = %v, %v; want true", dropped, err)
+			}
 			s.expectLost("after the move", domain.ActivityStatusFailed, domain.ActivityExited)
 			if turns := s.turns(); len(turns) != 2 || turns[0].State != domain.TurnStateFailed {
 				t.Fatalf("turns = %+v", turns)
