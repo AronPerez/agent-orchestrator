@@ -42,9 +42,9 @@ ao doctor --json
 	<Accordion title="Go back to the version before a database update">
 		Before an update changes the database, Orchestrator saves a copy of it. On a drive without file locking, such as some network drives, it does so only when you have artifact versions saved by an older release. Look under `~/.ao/data/backups` (or `backups` under `AO_DATA_DIR`). The usual name is `ao-before-update.db`. If that file already exists, Orchestrator keeps it and logs the path of the new copy. If saving the copy fails, for example on a full disk, startup stops before migration. The error reports how much space the copy needs.
 
-		While Orchestrator saves this copy, the app can show "AO is backing up its database before updating". You do not need to do anything. On a Mac the copy usually takes less than a second. On other systems a large database can take a few minutes.
+		While Orchestrator saves this copy, the app can show "AO is backing up its database before updating". You do not need to do anything. On a Mac the copy usually takes less than a second. On Linux with btrfs it is usually quick too. On other systems a large database can take a few minutes.
 
-		On a Mac the copy shares its disk space with the database at first, so the size shown for the file is not the extra space it uses.
+		On a Mac, and on Linux with btrfs, the copy shares its disk space with the database at first, so the size shown for the file is not the extra space it uses.
 
 		Orchestrator can remove a tracked update copy at a healthy restart after seven verified days on the new build. When a later update succeeds, Orchestrator can delete the copy from the update before it, even within those seven days. Going back restarts that window on the next verified new-build start. Orchestrator keeps the copy when it cannot verify continuity and keeps backups created before expiry tracking. If the update fails and you start the same version again, it reuses the copy it already made. If the build stamp in `ao doctor` ends in `-dirty`, the seven days never start, and a retry without automatic rollback can make a new copy. Orchestrator records the older copies and removes them after a build without `-dirty` has run for seven verified days. Save a separate copy if you need a longer rollback window.
 

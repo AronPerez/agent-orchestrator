@@ -31,9 +31,9 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 	return copyDatabaseFrom(ctx, db, target, recoverLegacyStage, "")
 }
 
-// cloneMethod is what a copy that may clone reports on this platform.
+// cloneMethod is what a copy that may clone reports on this file system.
 func cloneMethod() string {
-	if platformCloneSupported {
+	if clonesHere() {
 		return "clone"
 	}
 	return "copy"
@@ -124,12 +124,13 @@ func requireOrderedCopyReports(t *testing.T, reports []UpdateCopyProgress) {
 	}
 }
 
-// setCloneDatabaseFile replaces the clone, and turns it on where the platform has none.
+// setCloneDatabaseFile replaces the clone, and turns it on where the platform or the file
+// system has none.
 func setCloneDatabaseFile(t *testing.T, clone func(source, target string) error) {
 	t.Helper()
-	previous, supported := cloneDatabaseFile, cloneSupported
-	cloneDatabaseFile, cloneSupported = clone, true
-	t.Cleanup(func() { cloneDatabaseFile, cloneSupported = previous, supported })
+	previous, supported, fileSystem := cloneDatabaseFile, cloneSupported, cloneFileSystem
+	cloneDatabaseFile, cloneSupported, cloneFileSystem = clone, true, func(string) bool { return true }
+	t.Cleanup(func() { cloneDatabaseFile, cloneSupported, cloneFileSystem = previous, supported, fileSystem })
 }
 
 // copyDatabaseFile stands in for a clone on every platform.
@@ -281,7 +282,7 @@ func TestCopyDatabaseThroughAReadOnlyConnectionLeavesAnEmptyWALAlone(t *testing.
 	if wal, ok := databaseFiles(t, dir)["-wal"]; !ok || wal.Size != 0 {
 		t.Fatalf("fixture has no empty WAL: %+v, %t", wal, ok)
 	}
-	if !platformCloneSupported {
+	if !clonesHere() {
 		setCloneDatabaseFile(t, copyDatabaseFile)
 	}
 	before := databaseFiles(t, dir)

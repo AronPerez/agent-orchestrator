@@ -1,0 +1,83 @@
+name: Database clone on btrfs and XFS
+
+# The hosted machines have ext4, which cannot clone, so the Go workflow only ever
+# tests the copy there. This job also runs on drafts.
+on:
+  pull_request:
+    paths:
+      - "backend/internal/storage/sqlite/**"
+      - ".github/workflows/sqlite-clone-tests.yml"
+  push:
+    branches: [develop]
+    paths:
+      - "backend/internal/storage/sqlite/**"
+      - ".github/workflows/sqlite-clone-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  clone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash # with pipefail, so tee cannot hide a failed test
+        working-directory: backend/internal/storage/sqlite
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+
+      - name: Make a btrfs and an XFS disk
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends btrfs-progs xfsprogs
+          uname -r
+          cp --version | sed -n 1p
+          make_disk() {
+            local fs=$1 disk=$RUNNER_TEMP/$1
+            shift
+            truncate -s 16G "$disk.img" # sparse
+            "mkfs.$fs" "$@" "$disk.img"
+            mkdir "$disk"
+            sudo mount -o loop "$disk.img" "$disk"
+            sudo chown "$(id -u):$(id -g)" "$disk"
+            test "$(findmnt -n -o FSTYPE "$disk")" = "$fs"
+            head -c 1M /dev/urandom > "$disk/probe"
+            cp --reflink=always "$disk/probe" "$disk/probe.clone"
+            rm "$disk/probe" "$disk/probe.clone"
+          }
+          make_disk btrfs -q
+          make_disk xfs -q -m reflink=1
+          findmnt -t btrfs,xfs -o TARGET,FSTYPE,SIZE,OPTIONS
+
+      # The build stamp lets the host update tests recognise their own build; without
+      # it they skip.
+      - name: Build the tests
+        run: go test -c -o "$RUNNER_TEMP/sqlite.test" -ldflags "-X github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta.buildStamp=clone-ci" .
+
+      - name: Test the clone on both disks
+        run: |
+          status=0
+          run_tests() {
+            local disk=$1 log=$RUNNER_TEMP/tests.log passed failed skipped
+            TMPDIR=$2 "$RUNNER_TEMP/sqlite.test" -test.v -test.count=1 -test.timeout=10m -test.run "$3" 2>&1 | tee "$log" || status=1
+            passed=$(grep -c '^--- PASS' "$log" || true)
+            failed=$(grep -c '^--- FAIL' "$log" || true)
+            skipped=$(grep -c '^ *--- SKIP' "$log" || true)
+            echo "RESULT $disk: $((passed + failed)) tests ran, $passed passed, $failed failed, $skipped skipped"
+            if ((passed + failed == 0 || skipped > 0)); then status=1; fi
+          }
+          all='^Test(CopyDatabase|HostUpdate|CloneLiveDatabase|OpenReportsTheUpdateCopy|UpdateCopyKeepsRetryTracking)'
+          # What an update must do on each disk is written here, never asked of the service.
+          AO_TEST_EXPECT_METHOD=clone run_tests "btrfs, must clone" "$RUNNER_TEMP/btrfs" "$all"
+          AO_TEST_EXPECT_METHOD=copy run_tests "xfs, must copy" "$RUNNER_TEMP/xfs" "$all"
+          # The machine's own disk cannot clone: an update there stays as it was, and a clone
+          # that fails must not cost the locks either.
+          AO_TEST_EXPECT_METHOD=copy run_tests "$(findmnt -n -o FSTYPE --target "$RUNNER_TEMP"), the machine's own disk, must copy" "$RUNNER_TEMP" \
+            '^Test(CloneLiveDatabaseKeepsTheLocksOfThisProcess|CopyDatabaseNeverTriesACloneOnAnotherFileSystem)$'
+          exit "$status"

@@ -45,6 +45,18 @@ func updateCopyAvailableBytes[T ~int32 | ~int64 | ~uint32](available uint64, blo
 	return blocks * size, nil
 }
 
+// checkCloneFileSizeLimit applies the process file size limit, which a clone ignores.
+func checkCloneFileSizeLimit(bytes int64) error {
+	var limit unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_FSIZE, &limit); err != nil {
+		return errors.Errorf("could not read the file size limit: %w", err)
+	}
+	if bytes < 0 || limit.Cur < uint64(bytes) {
+		return errors.Errorf("a full copy would not fit: it needs %d bytes and the file size limit is %d", bytes, limit.Cur)
+	}
+	return nil
+}
+
 func removeUpdateCopyFile(path string, _ updateCopyFile) error { return os.Remove(path) }
 
 const updateCopyIdentitySupported = true
