@@ -13,6 +13,7 @@ import { daemonTurnIds, hidesReply, isPlaceholderTell, replacedBotNotices, shown
 import { askingTurns, hiddenTimelineTurnIds, isTurnlessQuestion, orchestratorModeMarker, type ConversationItem, type ConversationSnapshot } from "../types/conversation";
 import { botEras, withoutTag } from "./bot-chat";
 import { findBlocks } from "./chat-find";
+import type { BotRowWork } from "./bot-row-work";
 import { chatMessageWords } from "./chat-message-words";
 import { markSessionLinks, type SessionLinkTarget } from "./session-links";
 
@@ -35,6 +36,7 @@ export type BotMessagePreview = {
 	attachmentsOnly?: boolean;
 	assistantMessageTimes?: readonly number[];
 	truncated?: boolean;
+	work?: BotRowWork;
 };
 
 /**

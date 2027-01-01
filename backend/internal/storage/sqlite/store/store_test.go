@@ -3296,7 +3296,7 @@ func TestProjectConfigWritesKeepBotAndRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale, _, _ := s.GetProject(ctx, "ao")
-	if ok, err := s.SetProjectIdentity(ctx, "ao", domain.OrchestratorIdentity{Name: "Ops", Color: "green"}, nil); err != nil || !ok {
+	if ok, err := s.SetProjectIdentity(ctx, "ao", domain.OrchestratorIdentityEdit{Name: new("Ops"), Color: new("green")}); err != nil || !ok {
 		t.Fatalf("set bot: ok=%v err=%v", ok, err)
 	}
 	staleConfig := stale.Config
@@ -3342,7 +3342,7 @@ func TestProjectConfigWritesKeepBotAndRoot(t *testing.T) {
 	if err := s.SetProjectStoppedWork(ctx, "ao", stopped); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SetProjectIdentity(ctx, "ao", domain.OrchestratorIdentity{Name: "Ops", Color: "red"}, nil); err != nil {
+	if _, err := s.SetProjectIdentity(ctx, "ao", domain.OrchestratorIdentityEdit{Name: new("Ops"), Color: new("red")}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ClearProjectStoppedWork(ctx, "ao", "ao-2"); err != nil {
