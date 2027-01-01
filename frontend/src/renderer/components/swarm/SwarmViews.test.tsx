@@ -201,6 +201,87 @@ describe("Swarm conversations", () => {
 		expect(screen.queryByText("New")).not.toBeInTheDocument();
 	});
 
+	it("keeps an unread row and its New line across tabs after scrolling the list", async () => {
+		service.write(feedEntry(1));
+		const { client } = panel();
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		const scroller = screen.getByTestId("swarm-conversations");
+		scroller.scrollTop = 300;
+		fireEvent.scroll(scroller);
+		service.write(feedEntry(2));
+		await readAgain(client);
+		await waitFor(() => expect(rows()[0]).toHaveTextContent("New · Line 2"));
+		await openTab("Workers");
+		await openTab("Updates");
+		expect(rows()[0]).toHaveTextContent("New · Line 2");
+		await openConversation(/^Orchestrator, Size filter/);
+		expect(within(lines()[1]!).getByText("New")).toBeVisible();
+	});
+
+	it("keeps the New line before the first of three unread messages across tabs", async () => {
+		service.write(feedEntry(1));
+		const { client } = panel();
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		service.write(feedEntry(2), feedEntry(3), feedEntry(4));
+		await readAgain(client);
+		await waitFor(() => expect(rows()[0]).toHaveTextContent("New · Line 4"));
+		await openTab("Workers");
+		await openTab("Updates");
+		expect(rows()[0]).toHaveTextContent("New · Line 4");
+		await openConversation(/^Orchestrator, Size filter/);
+		expect(within(lines()[1]!).getByText("New")).toBeVisible();
+		expect(screen.getAllByText("New")).toHaveLength(1);
+	});
+
+	it("keeps a read conversation read after returning and changing tabs", async () => {
+		service.write(feedEntry(1));
+		const { client } = panel();
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		service.write(feedEntry(2));
+		await readAgain(client);
+		await waitFor(() => expect(rows()[0]).toHaveTextContent("New · Line 2"));
+		await openConversation(/^Orchestrator, Size filter/);
+		await userEvent.click(back());
+		await openTab("Workers");
+		await openTab("Updates");
+		expect(rows()[0]).not.toHaveTextContent("New");
+	});
+
+	it("sets the first seen line in a worker filter, keeping later other pairs new", async () => {
+		service.write(feedEntry(1));
+		const value = feedSwarm();
+		patchSwarmView(swarmViewKey(undefined, value.id), { tab: "updates", filter: "w1" });
+		const { client } = panel(value);
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		service.write(feedEntry(2, { to: keyboardWorker }));
+		await readAgain(client);
+		await userEvent.click(screen.getByRole("button", { name: "All updates" }));
+		await waitFor(() => expect(rows()).toHaveLength(2));
+		expect(rows()[0]).toHaveTextContent("New · Line 2");
+	});
+
+	it("keeps missed updates New when a retry succeeds after the swarm finishes", async () => {
+		service.write(feedEntry(1));
+		const value = feedSwarm();
+		const { client, redraw } = panel(value);
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		service.failure = { status: 500, code: "INTERNAL" };
+		await readAgain(client);
+		expect(await screen.findByRole("alert")).toBeVisible();
+		redraw(<SwarmPanel swarm={{ ...value, state: "done", result: "Finished.", endedAt: "2026-06-10T09:30:00Z" }} />);
+		service.write(feedEntry(2));
+		service.failure = undefined;
+		await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(rows().some((row) => row.textContent?.includes("New · Line 2"))).toBe(true));
+		await openTab("Workers");
+		await openTab("Updates");
+		expect(rows().some((row) => row.textContent?.includes("New · Line 2"))).toBe(true);
+	});
+
 	it("counts a look at an empty list", async () => {
 		const { client } = panel();
 		await openTab("Updates");

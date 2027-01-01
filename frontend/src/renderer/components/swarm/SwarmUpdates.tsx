@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft } from "@/components/app-icons";
 import { Button } from "../ui/button";
@@ -32,14 +32,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 	const conversations = swarmConversations(swarm, all).filter((conversation) => !filter || isConversationOf(conversation, filter));
 	const selected = conversations.find(({ key }) => key === open);
 
-	// What was newest when the list was last looked at, or on a first look what was there.
-	const [since, setSince] = useState(() => readSwarmView(viewKey).seen);
-	const wasVisible = useRef(visible);
-	useEffect(() => {
-		if ((visible && !wasVisible.current) || !since) setSince(seen);
-		wasVisible.current = visible;
-	}, [visible, since, seen]);
-	const readUpTo = (key: string) => laterMark(read?.[key], since);
+	const readUpTo = (key: string) => laterMark(read?.[key], seen);
 	const isNew = ({ key, updates }: Conversation) => {
 		const mark = readUpTo(key);
 		return Boolean(mark && isOlderEntry(mark, updates.at(-1)!));
@@ -48,10 +41,9 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 	// A list looked at while empty has seen nothing, so all that follows is new.
 	const newestAt = feed.loaded ? (newest?.at ?? NOTHING_SEEN.at) : undefined;
 	const newestId = newest?.id ?? NOTHING_SEEN.id;
-	const listed = visible && !selected && !filter;
 	useEffect(() => {
-		if (listed && newestAt) patchSwarmView(viewKey, { seen: { at: newestAt, id: newestId } });
-	}, [listed, newestAt, newestId, viewKey]);
+		if (visible && !seen && newestAt) patchSwarmView(viewKey, { seen: { at: newestAt, id: newestId } });
+	}, [visible, seen, newestAt, newestId, viewKey]);
 
 	const place = useRef<SwarmListPlace>(undefined);
 	const returnTo = useRef<string>(undefined);
