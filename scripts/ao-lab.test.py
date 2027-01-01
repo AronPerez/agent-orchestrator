@@ -1156,9 +1156,11 @@ for _ in range(600):
             else:
                 refused("everyone can write", scratch, registry)
         outside.chmod(0o700)
-        registry.chmod(0o755)
-        refused("unsafe", scratch, registry)
-        registry.chmod(0o700)
+        # start checks the path length first, so this registry sits directly below a short root.
+        short = self.outside_root()
+        unsafe = self.private(short, "r")
+        unsafe.chmod(0o755)
+        refused("unsafe", short, unsafe)
 
         self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
         self.assertEqual(list(registry.iterdir()), [])
@@ -1206,7 +1208,8 @@ for _ in range(600):
         with mock.patch.dict(os.environ, {"HOME": str(self.home), "AO_SCRATCH_ROOT": str(account),
                                           "AO_LAB_PARENT": str(registry)}):
             self.assertEqual(self.lab["registry"](create=False), registry)
-            self.assertTrue(os.path.ismount(self.lab["volume"](registry)[1]))
+            drive = subprocess.check_output(["/bin/df", "-P", registry], text=True).splitlines()[1]
+            self.assertEqual(self.lab["volume"](registry)[1], drive.split(maxsplit=5)[5])
             # A lab or a test often runs with its own HOME. The account's home still counts.
             entry = mock.Mock(pw_dir=str(account))
             with mock.patch.object(pwd, "getpwuid", return_value=entry), \
