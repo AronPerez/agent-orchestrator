@@ -21,6 +21,8 @@ export type FleetCanvasCard = {
 	icon: ReactNode;
 	iconClassName?: string;
 	muted?: boolean;
+	/** Has a part in what the page shows right now: its edge is blue. */
+	marked?: boolean;
 	session: boolean;
 	expanded?: boolean;
 	foldLabel?: string;
@@ -62,6 +64,8 @@ const MARGIN = 24;
 // Top down needs the width: with this, two teams stand side by side in a 1280 window beside the sidebar.
 const TOP_DOWN_SIDE_MARGIN = 8;
 const CONTROLS_CLEARANCE = 56;
+/** Free space below and above the controls. */
+const CONTROLS_MARGIN = 18;
 const COUNT_LINE_HEIGHT = 18;
 const COUNTS_GAP = 8;
 const GROUND_DOT_SPACING = 20;
@@ -103,6 +107,7 @@ export function FleetCanvas({
 	positions,
 	movable,
 	firstResultKey,
+	shownKey,
 	stackView,
 	heldStacks,
 	onHoldStacks,
@@ -119,12 +124,15 @@ export function FleetCanvas({
 	cards: readonly FleetCanvasCard[];
 	label: string;
 	selectedKey?: string;
-	pile: boolean;
+	/** Left out where nothing ever stacks: then there is no Stacks button either. */
+	pile?: boolean;
 	viewKey: string;
 	direction?: FleetCanvasDirection;
 	positions?: Positions;
 	movable: boolean;
 	firstResultKey?: string;
+	/** For a map with no details beside it: this card stays in view, whatever the size of the map. */
+	shownKey?: string;
 	stackView: (state: string, count: number) => { label: string; dotClassName: string };
 	/** Kept by the page: a filter that matches nothing takes the canvas away, and the stacks must come back as they were. */
 	heldStacks: FleetHeldStacks;
@@ -175,7 +183,7 @@ export function FleetCanvas({
 
 	const topDown = direction === "down" && !positions;
 	const margin = { x: topDown ? TOP_DOWN_SIDE_MARGIN : MARGIN, y: MARGIN };
-	const piles = pile && stacksOn;
+	const piles = pile === true && stacksOn;
 	const shown = `${viewKey}\n${stacksOn}`;
 	const cardsByKey = useMemo(() => new Map(cards.map((card) => [card.key, card])), [cards]);
 	const layout = useMemo(
@@ -228,7 +236,9 @@ export function FleetCanvas({
 		return { k, x: Math.max(margin.x, (size.width - layout.width * k) / 2) - (x + shift.x) * k, y: margin.y - (y + shift.y) * k };
 	};
 	const widthScale = () => Math.min(1, (size.width - 2 * margin.x) / layout.width);
-	const fittedScale = () => Math.min(widthScale(), (size.height - margin.y - CONTROLS_CLEARANCE) / layout.height);
+	// Where a map follows one card, touch-sized controls keep it clear of them too.
+	const controlsClearance = () => shownKey === undefined ? CONTROLS_CLEARANCE : Math.max(CONTROLS_CLEARANCE, (controlsRef.current?.offsetHeight ?? 0) + CONTROLS_MARGIN);
+	const fittedScale = () => Math.min(widthScale(), (size.height - margin.y - controlsClearance()) / layout.height);
 	const fit = () => {
 		const k = fittedScale();
 		if (!layout.width || k <= 0) return;
@@ -252,7 +262,7 @@ export function FleetCanvas({
 		const left = current.x + (box.x + shift.x) * current.k;
 		const top = current.y + (box.y + shift.y) * current.k;
 		const dx = shiftIntoView(left, left + box.width * current.k, free.x, size.width - free.x);
-		const dy = shiftIntoView(top, top + box.height * current.k, free.y, size.height - CONTROLS_CLEARANCE);
+		const dy = shiftIntoView(top, top + box.height * current.k, free.y, size.height - controlsClearance());
 		return { current, dx, dy };
 	};
 	/** Whole on the map, even with less than the usual free space. A tight fit ends exactly on an edge, so rounding does not count. */
@@ -345,10 +355,10 @@ export function FleetCanvas({
 		if (!size.width || !size.height || !layout.width) return;
 		const k = fittedScale();
 		const whole = k >= FLEET_READABLE_ZOOM;
-		const part = topDown && widthScale() >= FLEET_READABLE_ZOOM ? widthScale() : 1;
+		const part = topDown && (shownKey !== undefined || widthScale() >= FLEET_READABLE_ZOOM) ? Math.max(widthScale(), FLEET_READABLE_ZOOM) : 1;
 		applyTransform(drawnAtScale(whole ? k : part));
 		view.current = whole ? "whole" : "part";
-		const target = drawnKey(kept) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
+		const target = drawnKey(kept) ?? drawnKey(shownKey) ?? drawnKey(firstResultKey) ?? layout.boxes[0]?.key;
 		// Moved onto a card the person was on, the view is theirs: a later resize must not go back to the first match.
 		if (!whole && target && reveal(target) && kept) view.current = "free";
 		return target;
@@ -455,7 +465,7 @@ export function FleetCanvas({
 		// A turned drawing keeps the session the person was on, and a new one the session it was handed.
 		// A menu closing only parks focus on the root, which does not count.
 		const wasOn = (turned || firstView) && cardsByKey.get(focusedKey ?? "")?.session ? focusedKey : undefined;
-		framedKey.current = enter(selectedKey ?? wasOn);
+		framedKey.current = enter(shownKey === undefined ? selectedKey ?? wasOn : undefined);
 	}, [shown, size.width, size.height]);
 	useEffect(() => {
 		keepsView.current = false;
@@ -474,6 +484,21 @@ export function FleetCanvas({
 		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, size.width, margin.x, 2).moved, y });
 	};
 	useEffect(() => {
+		if (shownKey === undefined) return;
+		if (view.current === "fit") return fit();
+		if (view.current !== "free") enter();
+		reveal(hasFocus && focusedKey ? focusedKey : shownKey);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- a new step only reveals its card, below
+	}, [size.width, size.height]);
+	useEffect(() => {
+		// Where the keyboard is on a card, it stays there. Elsewhere, it finds the shown card when it comes back.
+		if (shownKey === undefined || hasFocus) return;
+		setFocusedKey(shownKey);
+		reveal(shownKey);
+	// oxlint-disable-next-line react-hooks/exhaustive-deps -- leaving the map must not move it
+	}, [shownKey]);
+	useEffect(() => {
+		if (shownKey !== undefined) return;
 		if (selectedKey) return follow(selectedKey);
 		// Still the narrow room from beside the details: this runs again with the new one.
 		if (surfaceRef.current?.clientWidth !== size.width) return;
@@ -707,7 +732,7 @@ export function FleetCanvas({
 					aria-label={card.label}
 					aria-selected={card.session ? selected : undefined}
 					data-fleet-session={card.session ? box.key : undefined}
-					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", carried?.key === box.key && "border-border-strong bg-interactive-hover", selected && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10", card.muted && "text-muted-foreground")}
+					className={cn(cardClassName, "gap-2.5 pl-2 pr-1.5", movable && card.session && "cursor-grab active:cursor-grabbing", carried?.key === box.key && "border-border-strong bg-interactive-hover", card.marked && "border-logo-accent-text", selected && "border-logo-accent-text bg-logo-accent-text/10 hover:bg-logo-accent-text/10", card.muted && "text-muted-foreground")}
 					title={card.title}
 				>
 					<span className={cn("fleet-canvas-mark flex size-8 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground", card.iconClassName)}>
@@ -836,8 +861,12 @@ export function FleetCanvas({
 				<span className="w-10 text-center text-xs tabular-nums text-muted-foreground">{Math.round(transform.k * 100)}%</span>
 				<Button aria-label={t("fleet.zoomIn")} onClick={() => zoomBy(ZOOM_STEP)} size="icon-sm" variant="quiet"><Plus /></Button>
 				<Button aria-label={t("fleet.fitToView")} onClick={fit} size="icon-sm" variant="quiet"><Maximize2 /></Button>
-				<span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
-				<Button aria-pressed={piles} disabled={!pile} onClick={() => setStacksOn((on) => !on)} size="sm" variant="quiet">{t("fleet.stacks")}</Button>
+				{pile === undefined ? null : (
+					<>
+						<span aria-hidden="true" className="mx-1 h-4 w-px bg-border" />
+						<Button aria-pressed={piles} disabled={!pile} onClick={() => setStacksOn((on) => !on)} size="sm" variant="quiet">{t("fleet.stacks")}</Button>
+					</>
+				)}
 			</div>
 		</div>
 	);

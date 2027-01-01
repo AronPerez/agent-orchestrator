@@ -6,7 +6,7 @@ import { isSwarmOrchestrator, type SwarmUpdate } from "./swarm-feed";
 import type { Swarm } from "./swarm-record";
 import type { SwarmFeedState } from "./useSwarmFeed";
 
-/** How the lines of Updates and the steps of Replay name who spoke and what kind it was. */
+/** How the lines of Updates and the steps of Fleet name who spoke and what kind it was. */
 export function useSwarmEntryWords(swarm: Swarm) {
 	const { t, i18n } = useTranslation();
 	const name = (party: SwarmUpdate["from"]) => {
