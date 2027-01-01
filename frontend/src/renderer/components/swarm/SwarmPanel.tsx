@@ -212,8 +212,8 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 			</p> : null}
 			{answer.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("chat.login.status.sending")}</p> : null}
 			{check.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("session.statusChecking")}</p> : null}
-			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm" />{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables })}</p> : null}
-			{status === "answered" ? choice ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm" />{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice })}</p> : <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null}
+			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm shrink-0" /><span className="wrap-anywhere">{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables })}</span></p> : null}
+			{status === "answered" ? choice ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm shrink-0" /><span className="wrap-anywhere">{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice })}</span></p> : <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null}
 			{status === "withdrawn" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.question.withdrawn")}</p> : null}
 			{status === "skipped" ? <p role="status" className="text-sm text-muted-foreground">{t("bots.question.skipped")}</p> : null}
 			{card && canAnswer ? (
