@@ -344,6 +344,8 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 			projectId: task.catalogProjectId,
 			hostId,
 			models: providerOptions ? [] : task.chatModels,
+			catalogSource: task.catalogSource,
+			customEndpointCatalog: task.customEndpointCatalog,
 			settings,
 			configOptions: providerOptions,
 			showApprovalMode: !task.approvalModes || task.approvalModes.length > 0,
@@ -742,6 +744,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 				}
 			// Ultracode is the one saved with the send, so a retry asks for it as the first try did.
 			launchedStart = true;
+			const noteSent = (body: object) => keepSentRequests(hostKey, draftScope, clientMessageId, { ...body, ultracode: settings.ultracode });
 			const launching = launch.launch(settings.ultracode ? withUltracode(text) : text, {
 				clientRequestId: clientMessageId, replay, attachments, folder: replay.folder,
 				...(live.terminal ? {
@@ -761,9 +764,11 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 							throw new AoError("NEW_TASK_RECOVERY_UNAVAILABLE", t(live.retry ? "chat.draft.saveFailed" : "chat.draft.prepareFailed"));
 						}
 						live.admitted = true;
+						// It repeats its saved request only while it is held or recovered. Once its text is back in the box,
+						// the next send is a new request under the same id.
+						noteSent(body);
 					},
-				// A Terminal start repeats its saved request, so it never differs.
-				} : { beforeRequest: (body: object) => keepSentRequests(hostKey, draftScope, clientMessageId, { ...body, ultracode: settings.ultracode }) }),
+				} : { beforeRequest: noteSent }),
 			});
 			live.inFlight = true;
 			if (live.resetRequested) detach(live);
@@ -1133,6 +1138,8 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 					<>
 						<TurnSettingsBar
 							models={barSettings.models}
+							catalogSource={barSettings.catalogSource}
+							customEndpointCatalog={barSettings.customEndpointCatalog}
 							settings={barSettings.settings}
 							harness={harness}
 							onChange={providerOptions && hasProviderPermissionMode(providerOptions) ? undefined : task.chooseTurnSettings}

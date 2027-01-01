@@ -2972,7 +2972,7 @@ describe("Fleet map menu", () => {
 		const search = within(menu).getByRole("menuitem", { name: "Search fleet" });
 		expect(search.querySelector("svg[aria-hidden]")).toBeInTheDocument();
 
-		for (const name of [/^Search fleet/, /^Statuses/, /^Focus a team/, /^Layout/, /^Group sessions/]) {
+		for (const name of [/^Archive session/, /^Search fleet/, /^Statuses/, /^Focus a team/, /^Layout/, /^Group sessions/]) {
 			expect(within(menu).getByRole("menuitem", { name })).toHaveFocus();
 			await userEvent.keyboard("{ArrowDown}");
 		}

@@ -1308,7 +1308,10 @@ describe("BrowserPanel", () => {
 
 		const annotateButton = screen.getByRole("button", { name: /annotate page/i });
 		expect(annotateButton.parentElement).toHaveAttribute("data-slot", "tooltip-trigger");
-		fireEvent.focus(annotateButton.parentElement!);
+		fireEvent.focus(annotateButton);
+		expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull();
+		vi.spyOn(annotateButton, "matches").mockImplementation((selector) => selector === ":focus-visible");
+		fireEvent.focus(annotateButton);
 		await waitFor(() => expect(document.querySelector('[data-slot="tooltip-content"]')).not.toBeNull());
 	});
 

@@ -103,14 +103,16 @@ async function openChat(page: Page, width: number, session = sessionId, path = `
 const setPreview = (page: Page, url: string, session = sessionId) => page.evaluate(({ id, url }) => window.__aoFakeAgent!.setPreview(id, url), { id: session, url });
 const openPreview = (page: Page) => setPreview(page, "http://localhost:5173/");
 
-/** The deliverables the agent has registered: the session's next reading lists them. */
-const setFiles = (page: Page, names: string[]) => page.evaluate(({ id, names, updatedAt }) => {
+/** The deliverables the agent has registered: the session's next reading lists them, or cannot. */
+const setFiles = (page: Page, names: string[] | "unreadable") => page.evaluate(({ id, names, updatedAt }) => {
 	const agent = window.__aoFakeAgent!;
 	const read = agent.snapshot;
 	agent.snapshot = () => {
-		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
+		const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[]; artifactFilesPending?: boolean }[] }[];
 		for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
-			if (session.id === id) session.artifactFiles = names.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
+			if (session.id !== id) continue;
+			session.artifactFilesPending = names === "unreadable";
+			session.artifactFiles = names === "unreadable" ? undefined : names.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
 		}
 		return workspaces;
 	};
@@ -164,7 +166,7 @@ for (const { name, tab, open } of kinds) {
 
 		await page.getByRole("button", { name: "Open inspector panel" }).click();
 		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-		if (tab === "Artifacts") await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+		if (tab === "Artifacts") await expect(panel.getByText("Upload times").first()).toBeVisible();
 		await page.getByRole("button", { name: "Close inspector panel" }).click();
 		await expect(page.getByText(reply)).toBeInViewport();
 		await expect(dot).toHaveCount(0);
@@ -188,7 +190,7 @@ test("@P1 the panel opens with its selected tab in view when several things wait
 	await expect(dot).toBeVisible();
 	await addFile(page);
 	// The closed panel already holds the file; its tab strip is drawn only once it opens.
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await expect(panel).toBeHidden();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
@@ -202,16 +204,55 @@ test("@P1 the dot stays for a file still waiting when the agent clears its previ
 	const panel = page.getByTestId("panel-inspector");
 	const dot = page.getByTestId("inspector-unseen-indicator");
 	await addFile(page);
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await openPreview(page);
-	await expect(panel.getByText("upload-times.csv")).toHaveCount(0);
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
 	await setPreview(page, "");
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await expect(dot).toBeVisible();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
-	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await expect(panel.getByText("Upload times").first()).toBeVisible();
+	await expect(dot).toHaveCount(0);
+});
+
+test("@P1 the dot stays for a waiting file while the file list cannot be read, and goes once a good list has no file", async ({ page }) => {
+	await openChat(page, 390);
+	const panel = page.getByTestId("panel-inspector");
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
+	await expect(dot).toBeVisible();
+
+	await setFiles(page, "unreadable");
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+
+	await addFile(page);
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
+	await expect(dot).toBeVisible();
+
+	await setFiles(page, "unreadable");
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+	await setFiles(page, []);
+	await expect(dot).toHaveCount(0);
+});
+
+test("@P1 the dot goes when the person opens the panel while the file list cannot be read", async ({ page }) => {
+	await openChat(page, 390);
+	const dot = page.getByTestId("inspector-unseen-indicator");
+	await addFile(page);
+	await expect(dot).toBeVisible();
+	await setFiles(page, "unreadable");
+	await expect(page.getByTestId("panel-inspector").getByText("Upload times")).toHaveCount(0);
+	await expect(dot).toBeVisible();
+
+	await page.getByRole("button", { name: "Open inspector panel" }).click();
+	await expect(dot).toHaveCount(0);
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+	await expect(page.getByText(reply)).toBeInViewport();
 	await expect(dot).toHaveCount(0);
 });
 
@@ -221,7 +262,7 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 	const dot = page.getByTestId("inspector-unseen-indicator");
 	await addFile(page);
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
-	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await expect(panel.getByText("Upload times").first()).toBeVisible();
 	await page.getByRole("button", { name: "Close inspector panel" }).click();
 	// What dragging the tab out beside the chat does, and then going back to the chat.
 	await page.evaluate(async (id) => {
@@ -257,7 +298,7 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 	await expect(dot).toBeVisible();
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
-	await expect(panel.getByText("slow-uploads.csv").first()).toBeVisible();
+	await expect(panel.getByText("Slow uploads").first()).toBeVisible();
 });
 
 test("@P1 Canvas opens at once on a phone-width screen when the person presses Design in the session's details", async ({ page }) => {
@@ -277,6 +318,82 @@ test("@P1 Canvas opens at once on a phone-width screen when the person presses D
 	await expect(panel).toBeVisible();
 	await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);
 });
+
+/** Refreshes the page; the service still has the preview and the files given here, and may have ended the session. */
+async function refresh(page: Page, { preview = "", files = [], ended = false }: { preview?: string; files?: string[]; ended?: boolean } = {}, session = sessionId) {
+	await page.addInitScript(({ id, preview, files, ended, updatedAt }) => {
+		const agent = window.__aoFakeAgent!;
+		const read = agent.snapshot;
+		agent.snapshot = () => {
+			const workspaces = read() as { sessions: { id: string; artifactFiles?: unknown[] }[] }[];
+			for (const session of workspaces.flatMap((workspace) => workspace.sessions)) {
+				if (session.id === id && files.length > 0) session.artifactFiles = files.map((name) => ({ id: name, kind: "file", name, path: name, size: 2048, updatedAt, registered: true }));
+			}
+			return workspaces;
+		};
+		if (preview) agent.setPreview(id, preview);
+		if (ended) agent.setStatus(id, "terminated", "exited");
+	}, { id: session, preview, files, ended, updatedAt: at });
+	await page.reload();
+	await expect(page.getByText(reply)).toBeInViewport();
+}
+
+const refreshed: { name: string; tab: string; open: (page: Page, service: Service) => Promise<unknown>; kept?: { preview?: string; files?: string[] }; session?: string; path?: string; button?: string; first?: string }[] = [
+	{ ...kinds[0], kept: { preview: "http://localhost:5173/" } },
+	{ ...kinds[1], kept: { files: ["upload-times.csv"] } },
+	...kinds.slice(2),
+	{ name: "a web preview on the orchestrator's own page", tab: "Upload a file", open: (page) => setPreview(page, "http://localhost:5173/", orchestratorId), kept: { preview: "http://localhost:5173/" }, session: orchestratorId, path: orchestratorPage, button: "Orchestrator details", first: "Lantern lead" },
+];
+for (const { name, tab, open, kept, session, path, button = "Open inspector panel", first = "Summary" } of refreshed) {
+	test(`@P1 ${name} still waits behind the panel button after a page refresh, until the panel shows it`, async ({ page }) => {
+		const service = await openChat(page, 390, session, path);
+		const panel = page.getByTestId("panel-inspector");
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		await refresh(page, kept, session);
+		await expect(dot).toBeVisible();
+		await expect(panel).toBeHidden();
+		await page.getByRole("button", { name: button }).click();
+		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+		if (tab === "Artifacts") await expect(panel.getByText("Upload times").first()).toBeVisible();
+		await page.getByRole("button", { name: button === "Open inspector panel" ? "Close inspector panel" : button }).click();
+		await expect(dot).toHaveCount(0);
+
+		await refresh(page, kept, session);
+		await expect(page.getByRole("button", { name: button })).toBeVisible();
+		await expect(dot).toHaveCount(0);
+	});
+
+	test(`@P1 the dot goes after a page refresh when the agent has taken back ${name} meanwhile`, async ({ page }) => {
+		const service = await openChat(page, 390, session, path);
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		Object.assign(service, { device: { lease: null, leases: [] }, canvas: { revision: service.canvas.revision + 1, frames: [], comments: [] }, steps: [] });
+		await refresh(page, {}, session);
+		await expect(dot).toHaveCount(0);
+		await page.getByRole("button", { name: button }).click();
+		const tabs = page.getByTestId("panel-inspector").locator(".session-inspector__tablist");
+		await expect(tabs.getByRole("tab", { name: first })).toHaveAttribute("aria-selected", "true");
+		await expect(tabs.getByRole("tab")).toHaveCount(1);
+	});
+}
+
+for (const { name, open, kept } of [refreshed[0], refreshed[2]]) {
+	test(`@P1 the dot goes after a page refresh when the session was archived while ${name} waited`, async ({ page }) => {
+		const service = await openChat(page, 390);
+		const dot = page.getByTestId("inspector-unseen-indicator");
+		await open(page, service);
+		await expect(dot).toBeVisible(nextRead);
+
+		await refresh(page, { ...kept, ended: true });
+		await expect(page.getByRole("button", { name: "Open inspector panel" })).toBeVisible();
+		await expect(dot).toHaveCount(0);
+	});
+}
 
 const takenBack: { name: string; session?: string; open: (page: Page, session?: string) => Promise<unknown>; takeBack: (page: Page, session?: string) => Promise<unknown> }[] = [
 	{ name: "its preview", open: openPreview, takeBack: (page) => setPreview(page, "") },

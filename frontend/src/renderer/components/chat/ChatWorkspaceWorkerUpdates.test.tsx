@@ -2081,6 +2081,176 @@ describe("Orchestrator V2 chat", () => {
 		expect(screen.queryByText("Nothing new.")).not.toBeInTheDocument();
 	});
 
+	describe("quick replies", () => {
+		const replies = [{ label: "Merge it", text: "Yes, merge the links fix.", recommended: true }, { label: "Not yet", text: "Not yet" }];
+		const session = { id: "s1", workspaceId: "p1", workspaceName: "p", title: "Nova", provider: "claude-code", kind: "orchestrator", mode: "chat", status: "idle", updatedAt: at(1), prs: [], cloud: { orgId: "o1", orchestratorV2: true } } as unknown as WorkspaceSession;
+		const event = (sequence: number, type: string, payload: Record<string, unknown>): CloudCpClientEvent => ({ sessionId: "s1", sequence, type, payload, createdAt: at(sequence) });
+		const offer = (turnId: string, detail: unknown = { replies }) => ({ turnId, activity: { id: "quick-replies", kind: "quick_replies", status: "completed", summary: "", detail } });
+		const asked = "The links fix is ready. Merge it?";
+		const cloudEvents = [
+			event(1, "chat.user_message", { turnId: "you", text: "How is it going?" }),
+			event(2, "chat.turn_started", { turnId: "you" }),
+			event(3, "chat.activity", offer("you")),
+			event(4, "chat.assistant_delta", { turnId: "you", itemId: "a", text: asked, attempt: 1 }),
+			event(5, "chat.turn_completed", { turnId: "you" }),
+		];
+		const localChat = (): ConversationSnapshot => {
+			const value = snapshot([{ ...automation("you", 1, "How is it going?"), origin: "human" }, reply("you", 1, asked)]);
+			value.turns[0]!.quickReplies = { replies, sequence: 11 };
+			return value;
+		};
+		const later = (item: ConversationItem, state: ConversationTurn["state"] = "completed"): ConversationSnapshot => {
+			const value = localChat();
+			return { ...value, latestSequence: item.sequence, items: [...value.items, item], turns: [...value.turns, { id: item.turnId!, state, requestedAt: item.createdAt }] };
+		};
+		const show = (value: ConversationSnapshot, props: Partial<ComponentProps<typeof ChatWorkspace>> = {}) => {
+			const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			queryClient.setQueryData(workspaceQueryKey, []);
+			const chat = (next: ConversationSnapshot, more = props) => (
+				<QueryClientProvider client={queryClient}>
+					<TooltipProvider>
+						<BubbleReplies.Provider value>
+							<ChatWorkspace snapshot={{ ...next, items: botChatItems(next.items) }} wakeTurnIds={daemonTurnIds(next)} sessionRole="orchestrator" orchestratorV2 onSend={vi.fn()} {...more} />
+						</BubbleReplies.Provider>
+					</TooltipProvider>
+				</QueryClientProvider>
+			);
+			const view = render(chat(value));
+			return (next: ConversationSnapshot, more?: typeof props) => view.rerender(chat(next, { ...props, ...more }));
+		};
+		const strip = () => screen.queryByRole("group", { name: "Suggested replies" });
+
+		it.each([
+			["a local or remote chat", localChat],
+			["a Cloud chat", () => toSnapshot(session, cloudEvents)],
+		])("sends a pick once as the user's message in %s", async (_name, chat) => {
+			let accept = () => {};
+			const onSend = vi.fn(() => new Promise<void>((resolve) => { accept = resolve; }));
+			show(chat(), { onSend });
+			const chips = within(strip()!).getAllByRole("button");
+			expect(chips.map((chip) => chip.textContent)).toEqual(["Merge it, Recommended", "Not yet"]);
+			expect(strip()!.closest("[data-chat-message-role='assistant']")).toHaveTextContent(asked);
+			fireEvent.click(chips[0]!);
+			fireEvent.click(chips[0]!);
+			fireEvent.click(chips[1]!);
+			expect(chips.every((chip) => (chip as HTMLButtonElement).disabled)).toBe(true);
+			await act(async () => accept());
+			expect(onSend).toHaveBeenCalledTimes(1);
+			expect((onSend.mock.calls as unknown[][])[0]!.slice(0, 2)).toEqual(["Yes, merge the links fix.", undefined]);
+			expect(strip()).not.toBeInTheDocument();
+		});
+
+		it("offers the replies again under the same message id when a send fails", async () => {
+			const onSend = vi.fn().mockRejectedValueOnce(new Error("offline")).mockRejectedValueOnce(new Error("offline"))
+				.mockRejectedValueOnce(Object.assign(new Error("switching"), { code: "CHAT_INTERFACE_TRANSITION" })).mockResolvedValueOnce(undefined);
+			show(localChat(), { onSend });
+			const pick = async (name: RegExp, sends: number) => {
+				await waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+				fireEvent.click(screen.getByRole("button", { name }));
+				await waitFor(() => expect(onSend).toHaveBeenCalledTimes(sends));
+			};
+			await pick(/Merge it/, 1);
+			expect(await screen.findByRole("alert")).toHaveTextContent("Couldn’t send your message");
+			await pick(/Not yet/, 2);
+			await pick(/Merge it/, 3);
+			await pick(/Merge it/, 4);
+			await waitFor(() => expect(strip()).not.toBeInTheDocument());
+			const [merge, notYet, ...mergeAgain] = onSend.mock.calls.map((call) => call[2] as string);
+			expect(merge).toMatch(/\S/);
+			expect(notYet).toMatch(/\S/);
+			expect(notYet).not.toBe(merge);
+			expect(mergeAgain).toEqual([merge, merge]);
+		});
+
+		it("shows them only under the orchestrator's latest message, until the user writes", () => {
+			const update = show(localChat());
+			expect(strip()).toBeInTheDocument();
+			update(localChat(), { localEchos: [{ clientMessageId: "c1", text: "Hold on", createdAt: at(2) }] });
+			expect(strip()).not.toBeInTheDocument();
+			update(later({ ...automation("next", 2, "Hold on"), origin: "human" }, "queued"));
+			expect(strip()).not.toBeInTheDocument();
+			update(later(automation("wake", 2, "Why you woke: the audit finished.")));
+			expect(strip()).toBeInTheDocument();
+			update(later({ kind: "activity", id: "told", turnId: "wake", sequence: 23, revision: 0, activityKind: "system", status: "completed", summary: "Audit is clean.", detail: { event: "orchestrator_message", orchestratorMessage: { kind: "tell", text: "Audit is clean." } }, createdAt: at(2) }));
+			expect(strip()).not.toBeInTheDocument();
+		});
+
+		it("sits under a wake's message, and not under one the user never sees", () => {
+			const wake = [
+				event(6, "chat.user_message", { turnId: "wake", origin: "automation", text: "Why you woke: Audit finished." }),
+				event(7, "chat.turn_started", { turnId: "wake" }),
+				event(8, "chat.activity", offer("wake")),
+				event(9, "chat.assistant_delta", { turnId: "wake", itemId: "b", text: "[ask] Audit is clean. Merge it?", attempt: 1 }),
+				event(10, "chat.turn_completed", { turnId: "wake" }),
+			];
+			const told = event(11, "chat.activity", { turnId: "wake", activity: { id: "t", kind: "system", status: "completed", summary: "Audit is clean. Merge it?", detail: { event: "orchestrator_message", orchestratorMessage: { kind: "tell", text: "Audit is clean. Merge it?", wakeKey: "w" } } } });
+			const update = show(toSnapshot(session, wake));
+			expect(strip()).not.toBeInTheDocument();
+			update(toSnapshot(session, [...wake, told]));
+			expect(strip()!.closest("[data-orchestrator-message='tell']")).toHaveTextContent("Audit is clean. Merge it?");
+		});
+
+		it("goes once the turn that offered them works on or takes in another message", () => {
+			const update = show(localChat());
+			const since = (item: Partial<ConversationActivity>, text = "The audit failed. Delete the old branch?"): ConversationSnapshot => {
+				const value = localChat();
+				const step = { kind: "activity", id: "step", turnId: "you", sequence: 13, revision: 0, status: "completed", createdAt: at(1), ...item } as ConversationActivity;
+				return { ...value, latestSequence: 14, items: [...value.items, step, { ...reply("you", 1, text), id: "last", sequence: 14 }] };
+			};
+			expect(strip()).toBeInTheDocument();
+			update(since({ activityKind: "command", summary: "git branch" }));
+			expect(screen.getByText("The audit failed. Delete the old branch?")).toBeInTheDocument();
+			expect(strip()).not.toBeInTheDocument();
+			update(since({ activityKind: "system", summary: "The audit failed.", detail: { event: "steer", senderSessionId: "w1", text: "The audit failed." } }));
+			expect(strip()).not.toBeInTheDocument();
+			const answered = (sequence: number, ...more: ConversationItem[]): ConversationSnapshot => {
+				const value = localChat();
+				value.turns[0]!.quickReplies = { replies, sequence };
+				return { ...value, latestSequence: 14, items: [...value.items, ...more] };
+			};
+			const asks = localChat().items.at(-1)!.sequence;
+			const late = (activityKind: ConversationActivity["activityKind"], summary: string) =>
+				answered(asks, { kind: "activity", id: "step", turnId: "you", sequence: 13, revision: 0, activityKind, status: "completed", summary, createdAt: at(1) });
+			for (const summary of ["mcp__ao__suggest_replies", "ao: suggest_replies"]) {
+				update(late("mcp_tool", summary));
+				expect(strip()).toBeInTheDocument();
+			}
+			update(late("mcp_tool", "Inspect suggest_replies validation"));
+			expect(strip()).not.toBeInTheDocument();
+			update(late("reasoning", "Thinking"));
+			expect(strip()).toBeInTheDocument();
+			update(answered(asks - 1, { ...reply("you", 1, "Actually, delete the old branch?"), id: "last", sequence: 14 }));
+			expect(strip()).not.toBeInTheDocument();
+		});
+
+		it("stays under its message when a later wake offers replies the user never sees", () => {
+			const update = show(localChat());
+			const silent = later(automation("wake", 2, "Why you woke: the audit finished."));
+			silent.items = [...silent.items, reply("wake", 2, "[silent] Nothing new.")];
+			silent.turns[1]!.quickReplies = { replies: [{ label: "Yes", text: "Yes" }, { label: "No", text: "No" }], sequence: 21 };
+			update(silent);
+			expect(within(strip()!).getByRole("button", { name: /Merge it/ })).toBeInTheDocument();
+		});
+
+		it("can't be picked while messages can't be sent, as when the host is away", () => {
+			const onSend = vi.fn();
+			show(localChat(), { onSend, hostAway: true, sendBlockedReason: "Can't reach the host" });
+			const chip = screen.getByRole("button", { name: /Merge it/ });
+			expect(chip).toBeDisabled();
+			fireEvent.click(chip);
+			expect(onSend).not.toHaveBeenCalled();
+		});
+
+		it("ignores replies it cannot draw", () => {
+			const events = (detail: unknown) => cloudEvents.map((entry) => (entry.sequence === 3 ? event(3, "chat.activity", offer("you", detail)) : entry));
+			const update = show(toSnapshot(session, events({ replies: [{ label: "Only one", text: "Only one" }, { label: 3 }, null] })));
+			expect(screen.getByText(asked)).toBeInTheDocument();
+			expect(strip()).not.toBeInTheDocument();
+			update(toSnapshot(session, events("later format")));
+			expect(strip()).not.toBeInTheDocument();
+		});
+	});
+
 	it("draws no bubble or working row for Cloud wakes and feedback that end in an ellipsis, or for one before a reply, live or replayed", () => {
 		const session = { id: "s1", workspaceId: "p1", workspaceName: "p", title: "Nova", provider: "claude-code", kind: "orchestrator", mode: "chat", status: "working", updatedAt: at(1), prs: [], cloud: { orgId: "o1", orchestratorV2: true } } as unknown as WorkspaceSession;
 		const event = (sequence: number, type: string, payload: Record<string, unknown>): CloudCpClientEvent => ({ sessionId: "s1", sequence, type, payload, createdAt: at(sequence) });
@@ -2750,5 +2920,190 @@ describe.each(TYPED_NAMES)("the new task title %s", (title) => {
 		]);
 		await userEvent.click(screen.getByRole("button", { name: /^1 background update/ }));
 		expectAsTyped(screen.getByTestId("background-turn"));
+	});
+});
+
+describe("a report that Stop took out of the queue", () => {
+	type Chat = Partial<ComponentProps<typeof ChatWorkspace>> & { items: ConversationItem[]; turns: ConversationTurn[]; batchedDeliveries?: ConversationSnapshot["batchedDeliveries"]; hasMoreBefore?: boolean };
+	const entry = (state: string, body: string) => `[${state}] [Reporter](ao://sessions/proj/proj-2)\n${body}`;
+	const batch = (...entries: string[]) => `Reports since your previous turn:\n\n${entries.join("\n\n")}`;
+	const said = (turnId: string, minute: number, text: string, origin: "human" | "automation" = "human"): ConversationMessage => ({ ...automation(turnId, minute, text), id: `${turnId}-${minute}`, origin });
+	const carrying = (text: string, ...entries: string[]) => `${text}\n\n<ao-worker-reports>\n${batch(...entries)}\n</ao-worker-reports>`;
+	// Started and ended by the minute; no start is a message that never left the queue.
+	const turn = (id: string, state: ConversationTurn["state"], started?: number, completed?: number): ConversationTurn => ({
+		id, state, requestedAt: at(started ?? 2), ...(started ? { startedAt: at(started), providerTurnId: `provider-${id}` } : {}), ...(completed ? { completedAt: at(completed) } : {}),
+	});
+
+	const chat = (role: "orchestrator" | "worker", { items, turns, batchedDeliveries, hasMoreBefore, ...props }: Chat) => (
+		<QueryClientProvider client={new QueryClient()}>
+			<TooltipProvider>
+				<ChatWorkspace
+					snapshot={{ ...chatFixtureEmpty, latestSequence: items.at(-1)!.sequence, items, turns, batchedDeliveries, hasMoreBefore: hasMoreBefore ?? false }}
+					sessionRole={role}
+					{...props}
+				/>
+			</TooltipProvider>
+		</QueryClientProvider>
+	);
+	/** How often the chat draws a report, with every line that could hold it open. */
+	const timesDrawn = (body: string) => {
+		for (let depth = 0; depth < 4; depth += 1) {
+			for (const id of ["worker-reports", "background-updates", "background-worker", "background-turn"]) {
+				for (const line of screen.queryAllByTestId(id)) {
+					const button = within(line).getAllByRole("button")[0]!;
+					if (button.getAttribute("aria-expanded") === "false") fireEvent.click(button);
+				}
+			}
+		}
+		return screen.queryAllByTestId("worker-update").filter((row) => row.textContent?.includes(body)).length;
+	};
+
+	const BUILD = "Cannot build";
+	const MERGE = "Ready to merge";
+	const stoppedTurns = [turn("t0", "interrupted", 1, 3), turn("t1", "interrupted", undefined, 3)];
+	const shapes = (state: string): Record<string, { chat: Chat; drawn: Record<string, number>; roles?: readonly ("orchestrator" | "worker")[] }> => {
+		const build = entry(state, BUILD);
+		const cut = [said("t0", 1, "Start."), said("t1", 2, batch(build), "automation")];
+		const goOn = said("t2", 4, "Go on.");
+		const again = said("t3", 5, batch(build), "automation");
+		return {
+			"with no new message yet": { chat: { items: cut, turns: stoppedTurns }, drawn: { [BUILD]: 1 } },
+			"waiting in the queue again": {
+				chat: { items: [...cut, goOn, again], turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")] }, drawn: { [BUILD]: 1 },
+			},
+			"delivered as its own message": {
+				chat: { items: [...cut, goOn, again, reply("t2", 6, "Going on."), reply("t3", 8, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)] },
+				drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message": {
+				chat: { items: [...cut, said("t2", 4, carrying("Go on.", build)), reply("t2", 6, "Going on.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6)] }, drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message that still waits": {
+				chat: {
+					items: [...cut, said("t2", 4, "Go on."), said("t3", 5, carrying("And the docs.", build))],
+					turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"inside a typed message that is stopped too": {
+				chat: {
+					items: [...cut, said("t2", 4, "Go on."), said("t3", 5, carrying("And the docs.", build))],
+					turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6)],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"sent along with a typed message": {
+				chat: {
+					items: [...cut, goOn, again, said("t4", 6, "And the docs."), reply("t2", 7, "Going on."), reply("t4", 9, "Docs are fine.")],
+					turns: [...stoppedTurns, turn("t2", "completed", 4, 7), turn("t4", "completed", 8, 9)],
+					batchedDeliveries: [{ turnId: "t3", deliveredWithTurnId: "t4" }],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			"with another report": {
+				chat: { items: [...cut, said("t2", 4, batch(build, entry("done", MERGE)), "automation"), reply("t2", 6, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6)] },
+				drawn: { [BUILD]: 1, [MERGE]: 1 },
+			},
+			"without one that stays behind": {
+				chat: {
+					items: [cut[0]!, said("t1", 2, batch(build, entry("done", MERGE)), "automation"), goOn, again, reply("t3", 8, "Noted.")],
+					turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)],
+				},
+				drawn: { [BUILD]: 1, [MERGE]: 1 },
+			},
+			"stopped a second time": {
+				chat: { items: [...cut, goOn, again], turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6)] }, drawn: { [BUILD]: 1 },
+			},
+			"stopped twice and then delivered": {
+				chat: {
+					items: [...cut, goOn, again, said("t4", 7, "Again."), said("t5", 8, batch(build), "automation"), reply("t5", 10, "Noted.")],
+					turns: [...stoppedTurns, turn("t2", "interrupted", 4, 6), turn("t3", "interrupted", undefined, 6), turn("t4", "completed", 7, 8), turn("t5", "completed", 9, 10)],
+				},
+				drawn: { [BUILD]: 1 },
+			},
+			// The service keeps the turn and no longer sends its messages.
+			"in a turn that was undone": {
+				chat: { items: [...cut, goOn], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), { ...turn("t3", "completed", 7, 8), rolledBack: true }] },
+				drawn: { [BUILD]: 1 },
+			},
+			"in a turn this chat leaves out": {
+				chat: {
+					items: [...cut, goOn, again, reply("t3", 8, "Noted.")], turns: [...stoppedTurns, turn("t2", "completed", 4, 6), turn("t3", "completed", 7, 8)], wakeTurnIds: new Set(["t3"]),
+				},
+				drawn: { [BUILD]: 1 },
+			},
+		};
+	};
+	const everyShape = (["orchestrator", "worker"] as const).flatMap((role) => ["done", "needs_input", "checkpoint"].flatMap((state) =>
+		Object.entries(shapes(state)).map(([name, shape]) => [role, state, name, shape] as const)));
+
+	it.each(everyShape)("is drawn once: %s chat, %s, %s", (role, _state, _name, shape) => {
+		render(chat(role, shape.chat));
+		for (const [body, times] of Object.entries(shape.drawn)) expect(timesDrawn(body)).toBe(times);
+	});
+
+	it.each((["orchestrator", "worker"] as const).flatMap((role) => [
+		[role, "deleted from the queue", turn("t3", "cancelled", undefined, 6)],
+		[role, "undone", { ...turn("t3", "completed", 7, 8), rolledBack: true }],
+	] as const))("keeps its old line in a %s chat when the new message was %s", (role, _how, ended) => {
+		const { items } = shapes("done")["waiting in the queue again"]!.chat;
+		render(chat(role, { items, turns: [...stoppedTurns, turn("t2", "completed", 4, 6), ended] }));
+		const [old] = screen.getAllByTestId("worker-reports");
+		expect(old!.compareDocumentPosition(screen.getByText("Go on.")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+		expect(timesDrawn(BUILD)).toBeGreaterThanOrEqual(1);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("keeps its line when the same report had arrived before the stop: %s chat", (role) => {
+		const before = [said("t8", 1, batch(entry("done", BUILD)), "automation"), { ...reply("t8", 1, "Noted."), sequence: 11 }];
+		const cut = [said("t0", 2, "Start."), said("t1", 3, batch(entry("done", BUILD)), "automation")];
+		render(chat(role, { items: [...before, ...cut], turns: [turn("t8", "completed", 1, 1), turn("t0", "interrupted", 2, 4), turn("t1", "interrupted", undefined, 4)] }));
+		expect(timesDrawn(BUILD)).toBe(2);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("is drawn once at every step from the stop to a reload: %s chat", (role) => {
+		const steps = ["with no new message yet", "waiting in the queue again", "delivered as its own message"].map((name) => shapes("done")[name]!.chat);
+		const view = render(chat(role, steps[0]!));
+		for (const step of steps) {
+			view.rerender(chat(role, step));
+			expect(timesDrawn(BUILD)).toBe(1);
+		}
+		view.unmount();
+		render(chat(role, steps.at(-1)!));
+		expect(timesDrawn(BUILD)).toBe(1);
+	});
+
+	it.each(["orchestrator", "worker"] as const)("stays drawn when the page with its old line is loaded: %s chat", (role) => {
+		for (const name of ["delivered as its own message", "with another report"]) {
+			const { items, turns } = shapes("needs_input")[name]!.chat;
+			const view = render(chat(role, { items: items.slice(2), turns: turns.slice(2), hasMoreBefore: true }));
+			expect(timesDrawn(BUILD)).toBe(1);
+			view.rerender(chat(role, { items, turns }));
+			expect(timesDrawn(BUILD)).toBe(1);
+			view.unmount();
+		}
+	});
+
+	it("no longer cuts the turn it arrived in once it is drawn further down", () => {
+		const worked = [said("t0", 1, "Start."), { ...command("t0", 1, "ls"), id: "first" }, said("t1", 2, batch(entry("done", BUILD)), "automation"), { ...command("t0", 2, "git log"), id: "second", sequence: 22 }];
+		const view = render(chat("orchestrator", { items: worked, turns: stoppedTurns }));
+		expect(screen.getAllByRole("button", { name: /^Worked for/ })).toHaveLength(2);
+
+		const delivered = [said("t2", 4, "Go on."), said("t3", 5, batch(entry("done", BUILD)), "automation")];
+		view.rerender(chat("orchestrator", { items: [...worked, ...delivered], turns: [...stoppedTurns, turn("t2", "running", 4), turn("t3", "queued")] }));
+		expect(screen.getAllByRole("button", { name: /^Worked for/ })).toHaveLength(1);
+	});
+
+	it("leaves a report that came with a typed message and had no line of its own as it was", () => {
+		const items = [said("t2", 4, carrying("Go on.", entry("done", BUILD))), reply("t2", 6, "Going on.")];
+		render(chat("orchestrator", { items, turns: [turn("t2", "completed", 4, 6)] }));
+		expect(timesDrawn(BUILD)).toBe(0);
+	});
+
+	it.each([["done", 0], ["needs_input", 1]] as const)("shows an Orchestrator V2 chat only what needs the user: %s", (state, times) => {
+		for (const name of ["inside a typed message", "with no new message yet"]) {
+			const view = render(chat("orchestrator", { ...shapes(state)[name]!.chat, orchestratorV2: true, wakeTurnIds: new Set() }));
+			expect(timesDrawn(BUILD)).toBe(times);
+			view.unmount();
+		}
 	});
 });

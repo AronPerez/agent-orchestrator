@@ -20,7 +20,7 @@ import { prQuickStatus } from "../../lib/pr-display";
 import { getSessionRowMarker, sessionNeedsInput } from "../../lib/session-presentation";
 import { isSessionLink, remarkPlainReferences } from "../../lib/session-links";
 import { cn } from "../../lib/utils";
-import { isSteer, type BatchedDelivery, type ConversationItem, type ConversationMessage, type SenderHost } from "../../types/conversation";
+import { isSteer, type BatchedDelivery, type ConversationItem, type ConversationMessage, type ConversationTurn, type SenderHost } from "../../types/conversation";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import { useChatAttachmentSource } from "./chat-image-source";
 import { stagedAttachmentParts } from "./messageAttachments";
@@ -312,7 +312,11 @@ export interface BatchedReports {
 	under: ReadonlyMap<string, readonly WorkerUpdate[]>;
 	/** Queued turns whose report now draws under that message, so the turn draws nothing itself. */
 	moved: ReadonlySet<string>;
+	returned?: ReturnedReports;
 }
+
+/** Reports that Stop took out of the queue and that came again: the key of each old place, not drawn, to that of the newest, drawn in any state. */
+export type ReturnedReports = Readonly<Record<string, string>>;
 
 export const BatchedReportsContext = createContext<BatchedReports | null>(null);
 
@@ -365,6 +369,37 @@ export function placeBatchedReports(deliveries: readonly BatchedDelivery[], item
 	}
 	return { under, moved };
 }
+
+/**
+ * The reports whose message Stop ended before it started, and that a later message in this chat draws
+ * again. Matched by worker, state and text: the daemon seldom links the two. `away` holds the turns this
+ * chat leaves out; `underMessages` says whether it draws the reports a person's message carried.
+ */
+export function returnedReports(items: readonly ConversationItem[], turns: readonly ConversationTurn[], away: ReadonlySet<string>, batched: BatchedReports, underMessages: boolean): ReturnedReports {
+	const returned: Record<string, string> = {};
+	const stopped = new Set(turns.filter((turn) => turn.state === "interrupted" && !turn.startedAt).map((turn) => turn.id));
+	if (stopped.size === 0) return returned;
+	const later = new Map<string, string>();
+	for (const item of [...items].reverse()) {
+		const turnId = item.turnId ?? "";
+		if (away.has(turnId)) continue;
+		const own = batched.moved.has(turnId) ? [] : workerUpdatesOf(item);
+		const reports = [...own, ...(underMessages ? [...piggybackedUpdates(item), ...(batched.under.get(item.id) ?? [])] : [])]
+			.flatMap(({ key, projectId, sessionId, state, body }) => state ? [{ key, text: JSON.stringify([projectId, sessionId, state, body]) }] : []);
+		if (own.length > 0 && stopped.has(turnId)) for (const { key, text } of reports) if (later.has(text)) returned[key] = later.get(text)!;
+		for (const { key, text } of reports) if (!later.has(text)) later.set(text, key);
+	}
+	return returned;
+}
+
+/** What a worker's message draws where it is: all but the reports drawn again further down. */
+export const updatesDrawnAt = (item: ConversationItem, returned: ReturnedReports = {}) =>
+	workerUpdatesOf(item).filter((update) => !Object.hasOwn(returned, update.key));
+
+/** The reports drawn under the user's message or steer that brought them: where a worker still needs the user, or whose old line is gone. */
+export const updatesDrawnUnder = (item: ConversationItem, batched: BatchedReports | null, index: WorkerUpdateIndex | null) =>
+	(item.kind === "message" ? item.role !== "user" : !isSteer(item)) ? [] : [...piggybackedUpdates(item), ...(batched?.under.get(item.id) ?? [])]
+		.filter((update) => needsYouNow(index, update) || Object.values(batched?.returned ?? {}).includes(update.key));
 
 export interface WorkerUpdateIndex {
 	/** Keys of each worker's newest update; an older "needs you" has been overtaken. */
@@ -1315,15 +1350,33 @@ export function TaskNamedLine({ title }: { title: string }) {
 // ponytail: reads command output; #6507's session.spawned rows replace this once merged.
 const SPAWNED = /\bspawned\s+(?:session\s+([\w.-]+)|([\w.-]+)\s+\()/i;
 
+const SPAWN_COMMAND = /\bao'?\s+spawn\b/;
+
 export function spawnedSessionIds(items: readonly ConversationItem[]): string[] {
 	const ids: string[] = [];
 	for (const item of items) {
 		if (item.kind !== "activity" || item.activityKind !== "command" || item.status !== "completed") continue;
-		if (!/\bao'?\s+spawn\b/.test(item.detail?.command ?? item.summary)) continue;
+		if (!SPAWN_COMMAND.test(item.detail?.command ?? item.summary)) continue;
 		const match = SPAWNED.exec(item.detail?.output ?? "");
 		if (match) ids.push((match[1] ?? match[2])!);
 	}
 	return ids;
+}
+
+/** The nearest `ao spawn` in `before`, a turn's items up to a spawn's record, that can have started that worker. */
+export function spawnCommandOf(sessionId: string, before: readonly ConversationItem[]): ConversationItem | undefined {
+	let stepped = false;
+	return before.findLast((item) => {
+		if (item.kind === "activity" && item.activityKind === "command" && SPAWN_COMMAND.test(item.detail?.command ?? item.summary)) {
+			if (item.status === "running" || item.status === "pending") return true;
+			const output = item.detail?.output ?? "";
+			if (output.split(/[^\w.-]+/).includes(sessionId)) return true;
+			// Its output can be cut or redirected; it still made the worker if the agent did nothing else in between.
+			if (!stepped && !SPAWNED.test(output)) return true;
+		}
+		stepped ||= item.kind === "message" ? item.role === "assistant" : item.activityKind === "command" || item.activityKind === "mcp_tool";
+		return false;
+	});
 }
 
 function completedActionTarget(item: ConversationItem, action: string): string | undefined {

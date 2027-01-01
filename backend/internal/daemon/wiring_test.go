@@ -1536,6 +1536,7 @@ func (*fakeSessionLifecycle) SetBeforeDelete(func(context.Context, domain.Sessio
 func (*fakeSessionLifecycle) SetCommitAttributionEnabled(func(context.Context) bool)  {}
 func (*fakeSessionLifecycle) SetSkillSharingEnabled(func(context.Context) bool)       {}
 func (*fakeSessionLifecycle) SetBackgroundCIEnabled(func(context.Context) bool)       {}
+func (*fakeSessionLifecycle) SetMoreArtifactsEnabled(func(context.Context) bool)      {}
 func (*fakeSessionLifecycle) SetClaudeInChrome(func(context.Context) domain.ClaudeInChromeMode, func(domain.ClaudeInChromeMode, map[string]string, string) bool) {
 }
 func (*fakeSessionLifecycle) RefreshClaudeInChrome(context.Context) {}
@@ -2033,4 +2034,44 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 	dayLater()
 	maintainProviderEventArchive(ctx, store, log, dir)
 	assertPayload(late, false)
+}
+
+func TestLocalAOMCPServiceKeepsQuestionsInTheDecisionLedger(t *testing.T) {
+	svc := newAOMCPService(config.Config{Port: 3011, DataDir: t.TempDir()}, "test", aoMCPDeps{
+		getSession: func(_ context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
+			kind := domain.KindWorker
+			if id == "orch-1" {
+				kind = domain.KindOrchestrator
+			}
+			return domain.SessionRecord{ID: id, Kind: kind}, true, nil
+		},
+		sideByHostID: func(hostID string) (domain.SideConversation, bool) {
+			return domain.SideConversation{ID: "side-1", SessionID: "orch-1", ProviderHostID: hostID}, true
+		},
+	})
+	defer svc.Wait()
+	offers := func(url string, headers map[string]string, serve func(http.ResponseWriter, *http.Request)) bool {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("Authorization", headers["Authorization"])
+		w := httptest.NewRecorder()
+		serve(w, req)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"html_render"`) {
+			t.Fatalf("%s = %d %s", url, w.Code, w.Body.String())
+		}
+		return strings.Contains(w.Body.String(), `"name":"suggest_replies"`)
+	}
+	session := func(id string) bool {
+		url, headers, _ := svc.ForSession(id)
+		return offers(url, headers, func(w http.ResponseWriter, r *http.Request) { svc.ServeSession(w, r, id) })
+	}
+	if session("orch-1") || session("worker-1") {
+		t.Fatal("a local session was offered quick replies")
+	}
+	sideURL, sideHeaders, _ := svc.ForSide("btw-run1-side-1")
+	if offers(sideURL, sideHeaders, func(w http.ResponseWriter, r *http.Request) { svc.ServeSide(w, r, "btw-run1-side-1") }) {
+		t.Fatal("a side chat was offered quick replies")
+	}
 }

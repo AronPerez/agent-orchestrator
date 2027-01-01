@@ -75,11 +75,13 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	const card = page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ });
 	await card.focus();
 	await page.keyboard.press("Shift+F10");
-	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await expect(menu.getByRole("menuitem", { name: /^Archive session/ })).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(menu).toHaveCount(0);
 	await expect(card).toBeFocused();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("ArrowDown");
 	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
 	await page.keyboard.press("ArrowRight");
@@ -1309,6 +1311,8 @@ test("closing the menu or search keeps the status list in place, or on the worke
 	const search = page.getByRole("searchbox", { name: "Search fleet" });
 	await worker.focus();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(search).toBeFocused();
 	await page.keyboard.type("listed-79");
@@ -1326,6 +1330,8 @@ test("closing the menu or search keeps the status list in place, or on the worke
 	await expect.poll(scrolled).toBe(60);
 	await expect(worker).not.toBeInViewport();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(search).toBeFocused();
 	await page.keyboard.press("Escape");
@@ -1344,6 +1350,7 @@ const waitingWorkers = Array.from({ length: 120 }, (_, index) => ({
 
 for (const [scope, route] of [["the whole fleet", "/#/fleet"], ["one project", "/#/projects/fake-proj"]] as const) {
 	test(`120 waiting workers keep readable names on ${scope}, top down and left to right @T0`, async ({ page }, testInfo) => {
+		test.slow(); // 120 workers, both directions, and two window sizes.
 		await page.setViewportSize({ width: 1280, height: 900 });
 		await page.emulateMedia({ reducedMotion: "reduce", colorScheme: "dark" });
 		await installFakeAgent(page, { workers: waitingWorkers });
@@ -2104,6 +2111,58 @@ async function startsForManagers(page: Page, isClosed: (id: string) => boolean) 
 	});
 	return { early, starts };
 }
+
+test("Archive session in a card's menu archives it once confirmed, and the keyboard stays on the map @T0", async ({ page }, testInfo) => {
+	const archived: string[] = [];
+	let refuses = true;
+	await page.route("http://127.0.0.1:8080/api/v1/sessions/*/kill", async (route) => {
+		if (refuses) return route.fulfill({ status: 500, json: { code: "INTERNAL", message: "The service is shutting down." } });
+		const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+		archived.push(id);
+		await changeSession(page, id, { status: "terminated", isTerminated: true });
+		await route.fulfill({ json: {} });
+	});
+	const { tree, card } = await openTeams(page, testInfo);
+	const worker = card("Confirm tax rounding");
+	const question = page.getByRole("dialog", { name: "Are you sure you want to archive this session?" });
+	const ask = async () => {
+		await worker.click({ button: "right" });
+		await page.getByRole("menu", { name: "Fleet options" }).getByRole("menuitem", { name: "Archive session" }).click();
+		await expect(question).toBeVisible();
+	};
+
+	await ask();
+	await page.keyboard.press("Escape");
+	await expect(question).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	expect(archived).toEqual([]);
+
+	const confirm = question.getByRole("button", { name: "Confirm, archive session" });
+	await ask();
+	await confirm.click();
+	await expect(page.getByText("Could not archive Confirm tax rounding")).toBeVisible();
+	await expect(page.getByText("The service is shutting down.")).toBeVisible();
+	await expect(worker).toBeVisible();
+
+	refuses = false;
+	// Archive is this worker's first item, where Enter used to open search: pressing it again changes nothing.
+	await worker.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(page.getByRole("menuitem", { name: "Archive session" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(question).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	expect(archived).toEqual([]);
+
+	await ask();
+	await confirm.click();
+	await expect(worker).toHaveCount(0);
+	expect(archived).toEqual(["release-0"]);
+	await expect.poll(() => tree.evaluate((map) => map.contains(document.activeElement))).toBe(true);
+	await expect(card("Check payment retries")).toBeVisible();
+});
 
 test("New task for this manager starts a worker in that team, and says so when the manager has closed @T0", async ({ page }, testInfo) => {
 	const closed = new Set<string>();

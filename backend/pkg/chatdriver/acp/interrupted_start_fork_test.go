@@ -46,7 +46,8 @@ type startingTask struct {
 	killAt  string
 	killed  chan struct{}
 	// failSettle fails the next write that ends an interrupted start.
-	failSettle bool
+	failSettle   bool
+	failMoveHold bool
 	// sleeps lets the service put an idle session to sleep. Off, as it is by default.
 	sleeps bool
 	// later is how far the service's clock is ahead.
@@ -92,6 +93,13 @@ type startLauncher struct {
 	task *startingTask
 }
 
+func (l startLauncher) HoldChatForMove(ctx context.Context, id domain.SessionID, stopTurn bool, keep func([]domain.SessionTransferMessage) error) error {
+	if l.task.failMoveHold {
+		return errors.New("hold failed")
+	}
+	return l.Service.HoldChatForMove(ctx, id, stopTurn, keep)
+}
+
 func (l startLauncher) StartChat(ctx context.Context, cfg sessionmanager.ChatStart) (sessionmanager.ChatStarted, error) {
 	l.task.reach(beforeTheAgent)
 	return l.Service.StartChat(ctx, cfg)
@@ -125,7 +133,21 @@ func (startRuntime) ProbeFencedRuntime(context.Context, ports.FencedRuntimeRef) 
 
 type startWorkspace struct {
 	ports.Workspace
+	ports.WorkspaceTransfer
 	path string
+}
+
+func (startWorkspace) CheckTransfer(_ context.Context, info ports.WorkspaceInfo) (string, error) {
+	return info.Branch, nil
+}
+func (startWorkspace) StashUncommitted(context.Context, ports.WorkspaceInfo) (string, error) {
+	return "", nil
+}
+func (startWorkspace) BundleTransfer(context.Context, ports.WorkspaceInfo, string, string, string) (string, bool, bool, error) {
+	return "1111111111111111111111111111111111111111", false, false, nil
+}
+func (startWorkspace) RevParse(context.Context, string, string) (string, error) {
+	return "1111111111111111111111111111111111111111", nil
 }
 
 func (w startWorkspace) Create(_ context.Context, cfg ports.WorkspaceConfig) (ports.WorkspaceInfo, error) {

@@ -1737,6 +1737,30 @@ func TestSessionsAPI_ListSpawnGetAndActions(t *testing.T) {
 	}
 }
 
+// The field is on the wire only when the files could not be read, so a client
+// that knows it and one that does not agree about every other session.
+func TestSessionsAPI_SaysWhenArtifactFilesCouldNotBeRead(t *testing.T) {
+	svc := newFakeSessionService()
+	srv := newSessionTestServer(t, svc)
+	for _, unreadable := range []bool{false, true} {
+		s := svc.sessions["ao-1"]
+		s.ArtifactFilesUnreadable = unreadable
+		svc.sessions["ao-1"] = s
+		for _, path := range []string{"/api/v1/sessions/ao-1", "/api/v1/sessions"} {
+			body, status, _ := doRequest(t, srv, http.MethodGet, path, "")
+			if status != http.StatusOK {
+				t.Fatalf("GET %s = %d, want 200; body=%s", path, status, body)
+			}
+			if got := strings.Contains(string(body), `"artifactFilesUnreadable":true`); got != unreadable {
+				t.Errorf("GET %s with unreadable %v: field present %v; body=%s", path, unreadable, got, body)
+			}
+			if !unreadable && strings.Contains(string(body), "artifactFilesUnreadable") {
+				t.Errorf("GET %s names the field for a session whose files were read", path)
+			}
+		}
+	}
+}
+
 func TestSessionsAPI_GetExposesArtifactFilesAndServesHTMLArtifact(t *testing.T) {
 	artifactDir := t.TempDir()
 	artifactPath := filepath.Join(artifactDir, "site", "index.html")

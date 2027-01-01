@@ -399,7 +399,7 @@ export type WorkspaceSession = {
 	artifactFiles?: SessionArtifact[];
 	/** Archiving with its artifacts deleted keeps the files the lists leave out; see {@link sessionArchiveDeletedFiles}. */
 	artifactDeleteKeepsOtherFiles?: boolean;
-	/** A cloud session counts artifacts whose list has not loaded yet. */
+	/** The artifact list is not known yet: a cloud session's has not loaded, or this read could not list the files. */
 	artifactFilesPending?: boolean;
 	/**
 	 * Present only for sessions that run in a control-plane sandbox. Carries the
@@ -866,14 +866,23 @@ export function isProjectBotWorkspace(workspace: Pick<WorkspaceSummary, "identit
 
 export function isWorkerTarget(session: WorkspaceSession | undefined, projects: readonly WorkspaceSummary[]): boolean {
 	if (!session || isOrchestratorSession(session) || session.workspaceId === STANDALONE_WORKSPACE_ID) return false;
-	const sameSource = (project: WorkspaceSummary) =>
-		(project.kind === CLOUD_PROJECT_KIND) === Boolean(session.cloud) && project.hostId === session.hostId;
-	const project = projects.find((candidate) => candidate.id === session.workspaceId && sameSource(candidate));
+	const project = projects.find((candidate) => candidate.id === session.workspaceId && sameSource(session, candidate));
 	if (isScratchpadWorkspace(project)) return false;
 	if (project && isProjectBotWorkspace(project)) return true;
-	return Boolean(session.parentSessionId && projects.some((candidate) =>
-		sameSource(candidate) && isProjectBotWorkspace(candidate) &&
-		candidate.sessions.some((parent) => parent.id === session.parentSessionId && isOrchestratorSession(parent))));
+	return parentOrchestratorProject(session, projects) !== undefined;
+}
+
+function sameSource(session: WorkspaceSession, project: WorkspaceSummary): boolean {
+	return (project.kind === CLOUD_PROJECT_KIND) === Boolean(session.cloud) && project.hostId === session.hostId;
+}
+
+/** The project whose orchestrator started this session, which can be another than the session's own. */
+export function parentOrchestratorProject(session: WorkspaceSession | undefined, projects: readonly WorkspaceSummary[]): WorkspaceSummary | undefined {
+	if (!session?.parentSessionId || isOrchestratorSession(session)) return undefined;
+	const candidates = projects.filter((project) => sameSource(session, project) && isProjectBotWorkspace(project));
+	const listed = candidates.find((project) => project.sessions.some((parent) => parent.id === session.parentSessionId && isOrchestratorSession(parent)));
+	// Cloud lists only its newest sessions, but keeps a parent in its worker's project.
+	return listed ?? (session.cloud ? candidates.find((project) => project.id === session.workspaceId) : undefined);
 }
 
 /**

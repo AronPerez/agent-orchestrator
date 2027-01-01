@@ -37,7 +37,8 @@ func (q *Queries) ArmOrchestratorFollowUp(ctx context.Context, arg ArmOrchestrat
 const cancelOpenOrchestratorPRWatchesByProject = `-- name: CancelOpenOrchestratorPRWatchesByProject :execrows
 UPDATE orchestrator_follow_ups
 SET status = 'canceled', closed_at = ?1
-WHERE project_id = ?2 AND status = 'open' AND target_kind = 'pr'
+WHERE project_id = ?2 AND status = 'open' AND target_kind = 'pr' AND requested_by = 'orchestrator'
+  AND NOT (match_event = 'needs_user' AND COALESCE(json_extract(NULLIF(pr_seen, ''), '$.needs.worked'), 0))
 `
 
 type CancelOpenOrchestratorPRWatchesByProjectParams struct {
@@ -45,6 +46,7 @@ type CancelOpenOrchestratorPRWatchesByProjectParams struct {
 	ProjectID string
 }
 
+// The watches an orchestrator set for itself. Those the user asked for stay, and so do the ones on its workers' PRs.
 func (q *Queries) CancelOpenOrchestratorPRWatchesByProject(ctx context.Context, arg CancelOpenOrchestratorPRWatchesByProjectParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, cancelOpenOrchestratorPRWatchesByProject, arg.ClosedAt, arg.ProjectID)
 	if err != nil {
@@ -181,6 +183,105 @@ func (q *Queries) CreateOrchestratorFollowUp(ctx context.Context, arg CreateOrch
 	return i, err
 }
 
+const dismissOrchestratorPRWatch = `-- name: DismissOrchestratorPRWatch :execrows
+UPDATE orchestrator_follow_ups
+SET status = 'canceled', closed_at = ?1, pr_seen = ?2
+WHERE id = ?3 AND status = 'open'
+`
+
+type DismissOrchestratorPRWatchParams struct {
+	ClosedAt sql.NullTime
+	PRSeen   string
+	ID       string
+}
+
+func (q *Queries) DismissOrchestratorPRWatch(ctx context.Context, arg DismissOrchestratorPRWatchParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dismissOrchestratorPRWatch, arg.ClosedAt, arg.PRSeen, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const editOrchestratorFollowUp = `-- name: EditOrchestratorFollowUp :one
+UPDATE orchestrator_follow_ups
+SET instruction = ?1, due_at = ?2, match_state = ?3,
+    match_event = ?4, pr_seen = ?5
+WHERE id = ?6 AND status = 'open'
+RETURNING id, project_id, kind, target_session_id, due_at, match_state, instruction, status, created_by_session_id, created_at, closed_at, fired_report_id, target_kind, match_event, fire_mode, related_ref, attempts, max_attempts, pr_seen, outcome, created_turn_id, fired_turn_id, requested_by
+`
+
+type EditOrchestratorFollowUpParams struct {
+	Instruction string
+	DueAt       sql.NullTime
+	MatchState  string
+	MatchEvent  string
+	PRSeen      string
+	ID          string
+}
+
+func (q *Queries) EditOrchestratorFollowUp(ctx context.Context, arg EditOrchestratorFollowUpParams) (OrchestratorFollowUp, error) {
+	row := q.db.QueryRowContext(ctx, editOrchestratorFollowUp,
+		arg.Instruction,
+		arg.DueAt,
+		arg.MatchState,
+		arg.MatchEvent,
+		arg.PRSeen,
+		arg.ID,
+	)
+	var i OrchestratorFollowUp
+	err := row.Scan(
+		&i.ID,
+		&i.ProjectID,
+		&i.Kind,
+		&i.TargetSessionID,
+		&i.DueAt,
+		&i.MatchState,
+		&i.Instruction,
+		&i.Status,
+		&i.CreatedBySessionID,
+		&i.CreatedAt,
+		&i.ClosedAt,
+		&i.FiredReportID,
+		&i.TargetKind,
+		&i.MatchEvent,
+		&i.FireMode,
+		&i.RelatedRef,
+		&i.Attempts,
+		&i.MaxAttempts,
+		&i.PRSeen,
+		&i.Outcome,
+		&i.CreatedTurnID,
+		&i.FiredTurnID,
+		&i.RequestedBy,
+	)
+	return i, err
+}
+
+const fireOrchestratorReportWatch = `-- name: FireOrchestratorReportWatch :exec
+UPDATE orchestrator_follow_ups
+SET status = 'fired', closed_at = ?1, fired_report_id = ?2
+WHERE id = ?3 AND status = 'open' AND match_state = ?4
+`
+
+type FireOrchestratorReportWatchParams struct {
+	ClosedAt      sql.NullTime
+	FiredReportID string
+	ID            string
+	MatchState    string
+}
+
+// Fires a watch or timer only while it still waits for the state it was matched on.
+func (q *Queries) FireOrchestratorReportWatch(ctx context.Context, arg FireOrchestratorReportWatchParams) error {
+	_, err := q.db.ExecContext(ctx, fireOrchestratorReportWatch,
+		arg.ClosedAt,
+		arg.FiredReportID,
+		arg.ID,
+		arg.MatchState,
+	)
+	return err
+}
+
 const getLatestUserReplyMessage = `-- name: GetLatestUserReplyMessage :one
 SELECT m.created_at FROM conversations AS c
 JOIN conversation_messages AS m ON m.conversation_id = c.id
@@ -277,60 +378,6 @@ func (q *Queries) GetOrchestratorFollowUp(ctx context.Context, id string) (Orche
 		&i.RequestedBy,
 	)
 	return i, err
-}
-
-const listAllOpenOrchestratorPRWatches = `-- name: ListAllOpenOrchestratorPRWatches :many
-SELECT id, project_id, kind, target_session_id, due_at, match_state, instruction, status, created_by_session_id, created_at, closed_at, fired_report_id, target_kind, match_event, fire_mode, related_ref, attempts, max_attempts, pr_seen, outcome, created_turn_id, fired_turn_id, requested_by FROM orchestrator_follow_ups
-WHERE status = 'open' AND target_kind = 'pr'
-ORDER BY created_at, id
-`
-
-// Every open PR watch, matched or not and in any project, for the PR watch limits.
-func (q *Queries) ListAllOpenOrchestratorPRWatches(ctx context.Context) ([]OrchestratorFollowUp, error) {
-	rows, err := q.db.QueryContext(ctx, listAllOpenOrchestratorPRWatches)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []OrchestratorFollowUp{}
-	for rows.Next() {
-		var i OrchestratorFollowUp
-		if err := rows.Scan(
-			&i.ID,
-			&i.ProjectID,
-			&i.Kind,
-			&i.TargetSessionID,
-			&i.DueAt,
-			&i.MatchState,
-			&i.Instruction,
-			&i.Status,
-			&i.CreatedBySessionID,
-			&i.CreatedAt,
-			&i.ClosedAt,
-			&i.FiredReportID,
-			&i.TargetKind,
-			&i.MatchEvent,
-			&i.FireMode,
-			&i.RelatedRef,
-			&i.Attempts,
-			&i.MaxAttempts,
-			&i.PRSeen,
-			&i.Outcome,
-			&i.CreatedTurnID,
-			&i.FiredTurnID,
-			&i.RequestedBy,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listDueOrchestratorTimers = `-- name: ListDueOrchestratorTimers :many
@@ -513,14 +560,66 @@ const listOpenOrchestratorPRWatches = `-- name: ListOpenOrchestratorPRWatches :m
 SELECT f.id, f.project_id, f.kind, f.target_session_id, f.due_at, f.match_state, f.instruction, f.status, f.created_by_session_id, f.created_at, f.closed_at, f.fired_report_id, f.target_kind, f.match_event, f.fire_mode, f.related_ref, f.attempts, f.max_attempts, f.pr_seen, f.outcome, f.created_turn_id, f.fired_turn_id, f.requested_by FROM orchestrator_follow_ups AS f
 JOIN projects AS p ON p.id = f.project_id
 WHERE f.status = 'open' AND f.target_kind = 'pr' AND f.due_at IS NULL AND p.archived_at IS NULL
-  AND (f.match_event = 'needs_user' OR json_extract(NULLIF(p.config, ''), '$.identity.prWatch') = 1)
 ORDER BY f.created_at, f.id
 `
 
-// The watches to look at: not matched yet, in orchestrators that are not archived and still have PR Watch. A needs_user
-// watch does not need PR Watch: Orchestrator sets it on workers' PRs, and it outlives the worker.
+// The watches to look at: not matched yet, in orchestrators that are not archived.
 func (q *Queries) ListOpenOrchestratorPRWatches(ctx context.Context) ([]OrchestratorFollowUp, error) {
 	rows, err := q.db.QueryContext(ctx, listOpenOrchestratorPRWatches)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []OrchestratorFollowUp{}
+	for rows.Next() {
+		var i OrchestratorFollowUp
+		if err := rows.Scan(
+			&i.ID,
+			&i.ProjectID,
+			&i.Kind,
+			&i.TargetSessionID,
+			&i.DueAt,
+			&i.MatchState,
+			&i.Instruction,
+			&i.Status,
+			&i.CreatedBySessionID,
+			&i.CreatedAt,
+			&i.ClosedAt,
+			&i.FiredReportID,
+			&i.TargetKind,
+			&i.MatchEvent,
+			&i.FireMode,
+			&i.RelatedRef,
+			&i.Attempts,
+			&i.MaxAttempts,
+			&i.PRSeen,
+			&i.Outcome,
+			&i.CreatedTurnID,
+			&i.FiredTurnID,
+			&i.RequestedBy,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOpenOrchestratorPRWatchesByProject = `-- name: ListOpenOrchestratorPRWatchesByProject :many
+SELECT id, project_id, kind, target_session_id, due_at, match_state, instruction, status, created_by_session_id, created_at, closed_at, fired_report_id, target_kind, match_event, fire_mode, related_ref, attempts, max_attempts, pr_seen, outcome, created_turn_id, fired_turn_id, requested_by FROM orchestrator_follow_ups
+WHERE project_id = ?1 AND status = 'open' AND target_kind = 'pr'
+ORDER BY created_at, id
+`
+
+// A project's open PR watches, matched or not, to refuse a second one for the same event.
+func (q *Queries) ListOpenOrchestratorPRWatchesByProject(ctx context.Context, projectID string) ([]OrchestratorFollowUp, error) {
+	rows, err := q.db.QueryContext(ctx, listOpenOrchestratorPRWatchesByProject, projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -1022,14 +1121,15 @@ func (q *Queries) ListWorkerTrackedPRs(ctx context.Context) ([]ListWorkerTracked
 const matchOrchestratorPRWatch = `-- name: MatchOrchestratorPRWatch :execrows
 UPDATE orchestrator_follow_ups
 SET due_at = ?1, outcome = ?2, pr_seen = ?3
-WHERE id = ?4 AND status = 'open' AND target_kind = 'pr' AND due_at IS NULL
+WHERE id = ?4 AND status = 'open' AND target_kind = 'pr' AND due_at IS NULL AND match_event = ?5
 `
 
 type MatchOrchestratorPRWatchParams struct {
-	DueAt   sql.NullTime
-	Outcome string
-	PRSeen  string
-	ID      string
+	DueAt      sql.NullTime
+	Outcome    string
+	PRSeen     string
+	ID         string
+	MatchEvent string
 }
 
 func (q *Queries) MatchOrchestratorPRWatch(ctx context.Context, arg MatchOrchestratorPRWatchParams) (int64, error) {
@@ -1038,6 +1138,7 @@ func (q *Queries) MatchOrchestratorPRWatch(ctx context.Context, arg MatchOrchest
 		arg.Outcome,
 		arg.PRSeen,
 		arg.ID,
+		arg.MatchEvent,
 	)
 	if err != nil {
 		return 0, err
@@ -1062,6 +1163,72 @@ func (q *Queries) RearmOrchestratorFollowUp(ctx context.Context, arg RearmOrches
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const rearmOrchestratorPRWatch = `-- name: RearmOrchestratorPRWatch :execrows
+UPDATE orchestrator_follow_ups
+SET due_at = NULL, outcome = '', attempts = attempts + 1
+WHERE id = ?1 AND status = 'open' AND target_kind = 'pr'
+`
+
+func (q *Queries) RearmOrchestratorPRWatch(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, rearmOrchestratorPRWatch, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const reopenOrchestratorPRWatchesCanceledAt = `-- name: ReopenOrchestratorPRWatchesCanceledAt :execrows
+UPDATE orchestrator_follow_ups
+SET status = 'open', closed_at = NULL
+WHERE orchestrator_follow_ups.project_id = ?1 AND orchestrator_follow_ups.status = 'canceled' AND orchestrator_follow_ups.target_kind = 'pr' AND orchestrator_follow_ups.requested_by = 'orchestrator'
+  AND orchestrator_follow_ups.closed_at = ?2
+  AND NOT EXISTS (
+      SELECT 1 FROM orchestrator_follow_ups AS o
+      WHERE o.project_id = orchestrator_follow_ups.project_id AND o.status = 'open' AND o.target_kind = 'pr'
+        AND o.match_event = orchestrator_follow_ups.match_event AND lower(o.related_ref) = lower(orchestrator_follow_ups.related_ref)
+        AND (o.match_event <> 'needs_user' OR o.requested_by = 'orchestrator')
+  )
+`
+
+type ReopenOrchestratorPRWatchesCanceledAtParams struct {
+	ProjectID  string
+	CanceledAt sql.NullTime
+}
+
+// The watches CancelOpenOrchestratorPRWatchesByProject canceled at one time, unless the PR is watched for that event again.
+// One that had matched is still due, so its news is told.
+func (q *Queries) ReopenOrchestratorPRWatchesCanceledAt(ctx context.Context, arg ReopenOrchestratorPRWatchesCanceledAtParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, reopenOrchestratorPRWatchesCanceledAt, arg.ProjectID, arg.CanceledAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const satisfyOrchestratorPRWatch = `-- name: SatisfyOrchestratorPRWatch :exec
+UPDATE orchestrator_follow_ups
+SET status = 'satisfied', closed_at = ?1
+WHERE id = ?2 AND status = 'open' AND match_event = ?3 AND instruction = ?4
+`
+
+type SatisfyOrchestratorPRWatchParams struct {
+	ClosedAt    sql.NullTime
+	ID          string
+	MatchEvent  string
+	Instruction string
+}
+
+// Ends a watch only as it was read: the user may have changed it since.
+func (q *Queries) SatisfyOrchestratorPRWatch(ctx context.Context, arg SatisfyOrchestratorPRWatchParams) error {
+	_, err := q.db.ExecContext(ctx, satisfyOrchestratorPRWatch,
+		arg.ClosedAt,
+		arg.ID,
+		arg.MatchEvent,
+		arg.Instruction,
+	)
+	return err
 }
 
 const setOrchestratorFollowUpFiredTurn = `-- name: SetOrchestratorFollowUpFiredTurn :exec
@@ -1126,16 +1293,17 @@ func (q *Queries) SetOrchestratorFollowUpInstruction(ctx context.Context, arg Se
 const setOrchestratorPRWatchSeen = `-- name: SetOrchestratorPRWatchSeen :exec
 UPDATE orchestrator_follow_ups
 SET pr_seen = ?1
-WHERE id = ?2 AND status = 'open'
+WHERE id = ?2 AND status = 'open' AND match_event = ?3
 `
 
 type SetOrchestratorPRWatchSeenParams struct {
-	PRSeen string
-	ID     string
+	PRSeen     string
+	ID         string
+	MatchEvent string
 }
 
 func (q *Queries) SetOrchestratorPRWatchSeen(ctx context.Context, arg SetOrchestratorPRWatchSeenParams) error {
-	_, err := q.db.ExecContext(ctx, setOrchestratorPRWatchSeen, arg.PRSeen, arg.ID)
+	_, err := q.db.ExecContext(ctx, setOrchestratorPRWatchSeen, arg.PRSeen, arg.ID, arg.MatchEvent)
 	return err
 }
 
