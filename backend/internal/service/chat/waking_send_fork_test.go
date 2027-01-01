@@ -168,7 +168,14 @@ func (w *wakingChat) getsInOrder(want ...string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
-	sent, after := strings.Join(w.agent.sentTexts(), "\n"), -1
+	turns := w.agent.sentTexts()
+	for i, turn := range turns {
+		// Several messages in one turn come as a list after a line of guidance.
+		if _, list, found := strings.Cut(turn, "\n[{"); found {
+			turns[i] = list
+		}
+	}
+	sent, after := strings.Join(turns, "\n"), -1
 	for _, text := range want {
 		at := strings.Index(sent, text)
 		if strings.Count(sent, text) != 1 || at < after {
