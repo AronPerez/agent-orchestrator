@@ -2863,6 +2863,27 @@ describe("CommandPalette swarms", () => {
 		box.remove();
 	});
 
+	it("lets a dialog opened over a reopened Search keep focus", async () => {
+		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
+		useSwarmListStore.setState({ paletteQuery: "holiday" });
+		await open();
+		await waitFor(() => expect(paletteInput()).toHaveFocus());
+		const input = paletteInput()!;
+		// The dialog holds focus too. Were Search to keep taking it back, the two
+		// would never stop; this ends the chase so that the test can report it.
+		let taken = 0;
+		const focus = input.focus.bind(input);
+		vi.spyOn(input, "focus").mockImplementation(() => {
+			if (++taken < 20) focus();
+		});
+
+		render(<QuitConfirmDialog open onResolve={vi.fn()} />);
+
+		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
+		expect(taken).toBeLessThan(20);
+		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
+	});
+
 	it("closes Settings when picking a swarm or navigation row from Search, while keeping Settings open for a settings pick", async () => {
 		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
 		useUiStore.getState().openGlobalSettings("general");
@@ -2891,27 +2912,6 @@ describe("CommandPalette swarms", () => {
 		const appearanceOption = await screen.findByRole("option", { name: /Appearance/ });
 		fireEvent.click(appearanceOption);
 		await waitFor(() => expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global", section: "general" }));
-	});
-
-	it("lets a dialog opened over a reopened Search keep focus", async () => {
-		daemon.swarms = [swarm("a", "Check the holiday pages.", 5)];
-		useSwarmListStore.setState({ paletteQuery: "holiday" });
-		await open();
-		await waitFor(() => expect(paletteInput()).toHaveFocus());
-		const input = paletteInput()!;
-		// The dialog holds focus too. Were Search to keep taking it back, the two
-		// would never stop; this ends the chase so that the test can report it.
-		let taken = 0;
-		const focus = input.focus.bind(input);
-		vi.spyOn(input, "focus").mockImplementation(() => {
-			if (++taken < 20) focus();
-		});
-
-		render(<QuitConfirmDialog open onResolve={vi.fn()} />);
-
-		await waitFor(() => expect(screen.getByRole("button", { name: "Quit" })).toHaveFocus());
-		expect(taken).toBeLessThan(20);
-		expect(useUiStore.getState().isCommandPaletteOpen).toBe(false);
 	});
 
 	it("does not give focus back once it is gone", async () => {
