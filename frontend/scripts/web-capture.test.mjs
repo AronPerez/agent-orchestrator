@@ -168,6 +168,7 @@ describe.skipIf(process.platform === "win32")("web preview ownership", () => {
 
 	it("reuses this worktree's running server and replaces a stale record", async () => {
 		const running = await startFakePreview(ownerDir);
+		await waitForCommand(running, "--serve");
 		writeRecord("server.json", { kind: "serve", pid: running.pid, url: "http://127.0.0.1:5998", port: 5998 });
 		const mine = { kind: "serve", pid: process.pid, frontendDir: ownerDir };
 
