@@ -301,6 +301,7 @@ type sessionLifecycle interface {
 	RefreshStaleChats(ctx context.Context, minIdle time.Duration) error
 	RefreshStaleTerminals(ctx context.Context, minIdle time.Duration) error
 	BusyHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionWait, error)
+	StoppedAgentMayRun(rec domain.SessionRecord) bool
 	StopHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionID, error)
 	ResumeHarnessSessions(ctx context.Context, ids []domain.SessionID) error
 	// SessionRuntimeEnv feeds the activity observer's native-identity

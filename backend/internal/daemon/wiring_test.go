@@ -1500,6 +1500,7 @@ func (*fakeSessionLifecycle) RefreshStaleTerminals(context.Context, time.Duratio
 func (*fakeSessionLifecycle) BusyHarnessSessions(context.Context, domain.AgentHarness) ([]domain.SessionWait, error) {
 	return nil, nil
 }
+func (*fakeSessionLifecycle) StoppedAgentMayRun(domain.SessionRecord) bool { return false }
 func (*fakeSessionLifecycle) StopHarnessSessions(context.Context, domain.AgentHarness) ([]domain.SessionID, error) {
 	return nil, nil
 }
