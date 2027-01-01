@@ -1687,6 +1687,11 @@ func (s *Store) appendUserMessage(
 				return errors.Errorf("note reports carried by turn %s: %w", turnID, err)
 			}
 		}
+		if msg.MovedFromTurnID != "" {
+			if _, err := bindMovedReports(ctx, q, msg.MovedFromTurnID, turnID, now); err != nil {
+				return err
+			}
+		}
 		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}
@@ -4110,7 +4115,8 @@ func (s *Store) CancelAllQueuedTurns(
 }
 
 // CancelMovedQueuedTurns closes the queue of a chat that a move takes elsewhere.
-// The text goes along with its notes in it, so those stay given.
+// The text goes along with its notes in it, so those stay given. Its reports are
+// held until SettleMovedReports.
 func (s *Store) CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error {
 	_, err := s.cancelAllQueuedTurns(ctx, conversationID, now, true)
 	return err
@@ -4120,7 +4126,7 @@ func (s *Store) cancelAllQueuedTurns(
 	ctx context.Context,
 	conversationID string,
 	now time.Time,
-	keepNotesGiven bool,
+	moved bool,
 ) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -4139,11 +4145,14 @@ func (s *Store) cancelAllQueuedTurns(
 			return errors.Errorf("cancel all queued turns for %s: %w", conversationID, err)
 		}
 		for _, turn := range waiting {
+			if moved {
+				if err := q.HoldReportsOfMovedTurn(ctx, gen.HoldReportsOfMovedTurnParams{TurnID: turn.ID, ClaimedAt: nullTime(now)}); err != nil {
+					return errors.Errorf("hold reports of turn %s: %w", turn.ID, err)
+				}
+				continue
+			}
 			if err := q.RequeueReportsOfUndeliveredTurn(ctx, turn.ID); err != nil {
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
-			}
-			if keepNotesGiven {
-				continue
 			}
 			if err := s.returnNotes(ctx, q, turn.ID); err != nil {
 				return err
