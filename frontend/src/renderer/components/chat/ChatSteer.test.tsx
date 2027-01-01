@@ -9,6 +9,7 @@ import { chatFixture } from "../../lib/chat-fixture";
 import { useUiStore } from "../../stores/ui-store";
 import { typeInLexicalEditor } from "../../test/lexical";
 import { renderChat as render } from "../../test/render-chat";
+import type { ConversationMessage, ConversationTurn } from "../../types/conversation";
 
 const png = (name = "shot.png") =>
 	new File([new Uint8Array([137, 80, 78, 71])], name, { type: "image/png" });
@@ -1787,19 +1788,18 @@ describe("ChatWorkspace steering", () => {
 		expect(queuedAction("Send this queued message now")).toBeInTheDocument();
 	});
 
-	// Starting the queue sends its earliest turn. When that is an automation item the
-	// dock does not show, Send now on the first docked message would send the wrong one.
-	it("offers no Send now when the next turn to send is not in the dock", () => {
+	// A turn that failed holds the queue. `before` waits in it ahead of the user's messages, and the dock does not show it.
+	function heldBehind(before: { turn?: Partial<ConversationTurn>; message?: Partial<ConversationMessage> }, first: Partial<ConversationTurn> = {}) {
 		const queued = withQueuedMessages();
-		const snapshot = {
+		return {
 			...queued,
 			controller: { state: "ready" as const },
 			turns: [
 				...queued.turns
 					.filter((turn) => turn.state !== "queued")
 					.map((turn) => (turn.state === "running" ? { ...turn, state: "failed" as const } : turn)),
-				{ id: "queued-ci", state: "queued" as const, requestedAt: "2026-08-11T10:00:30Z" },
-				...queued.turns.filter((turn) => turn.state === "queued"),
+				{ id: "queued-ci", state: "queued" as const, requestedAt: "2026-08-11T10:00:30Z", ...before.turn },
+				...queued.turns.filter((turn) => turn.state === "queued").map((turn) => (turn.id === "queued-1" ? { ...turn, ...first } : turn)),
 			],
 			items: [
 				...queued.items,
@@ -1814,9 +1814,42 @@ describe("ChatWorkspace steering", () => {
 					text: "ci failed",
 					streaming: false,
 					createdAt: "2026-08-11T10:00:30Z",
+					...before.message,
 				},
 			],
 		};
+	}
+
+	// The daemon puts the user's own message ahead of what nobody typed.
+	it("offers Send now on the user's first message when an automatic one waits before it", async () => {
+		const onPromoteQueuedTurn = vi.fn().mockResolvedValue(undefined);
+		render(<ChatWorkspace snapshot={heldBehind({})} onSteer={vi.fn()} onPromoteQueuedTurn={onPromoteQueuedTurn} />);
+
+		const sendNow = screen.getByRole("button", { name: "Send this queued message now" });
+		expect(screen.getByTestId("queued-message-queued-1")).toContainElement(sendNow);
+		await userEvent.click(sendNow);
+		expect(onPromoteQueuedTurn).toHaveBeenCalledExactlyOnceWith("queued-1");
+	});
+
+	it("offers no Send now behind an automatic message while the user edits their first one", async () => {
+		render(<ChatWorkspace snapshot={heldBehind({})} onSteer={vi.fn()} onPromoteQueuedTurn={vi.fn()} onEditQueuedTurn={vi.fn()} />);
+		await userEvent.click(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Edit queued message" }));
+
+		expect(screen.getByTestId("queued-message-queued-2")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Send this queued message now" })).not.toBeInTheDocument();
+
+		// An open edit is kept for the session, so it would be there in the next test too.
+		await userEvent.click(screen.getAllByRole("button", { name: "Cancel edit" })[0]!);
+		expect(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Send this queued message now" })).toBeInTheDocument();
+	});
+
+	it.each([
+		["a session's brief waits before it", heldBehind({ message: { clientMessageId: "session-brief:1" } })],
+		["a message before it waits for another agent", heldBehind({ turn: { switchTo: "codex" } })],
+		["a message before it waits for a fresh session", heldBehind({ turn: { resetContext: true } })],
+		["it waits for another agent itself", heldBehind({}, { switchTo: "codex" })],
+		["the message before it is not loaded", { ...heldBehind({}), items: withQueuedMessages().items }],
+	])("offers no Send now when %s", (_reason, snapshot) => {
 		render(<ChatWorkspace snapshot={snapshot} onSteer={vi.fn()} onPromoteQueuedTurn={vi.fn()} />);
 
 		expect(within(screen.getByTestId("queued-message-dock")).getByText("first queued")).toBeVisible();

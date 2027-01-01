@@ -359,6 +359,7 @@ import {
 	pendingV2MarkerId,
 	isSteer,
 	fullQueuedTurnOrder,
+	sendNowTurnId,
 	hiddenTimelineTurnIds,
 	isUserQueuePrompt,
 	needsReauth,
@@ -2869,9 +2870,9 @@ function ChatWorkspaceContent({
 	);
 	const canSteerQueuedMessage =
 		Boolean(onPromoteQueuedTurn) && can(snapshot, "steer") && !steerUnsupported && turn?.state === "running" && !stoppingTurn;
-	// Starting the queue sends its earliest turn, which may be one the dock does not
-	// show. Offer Send now only on that turn, and not while a promotion or reorder is on its way.
-	const queueHeadTurnId = fullQueuedTurnOrder(snapshot, [])[0];
+	// The turn that can start the queue may be one the dock does not show. Offer Send now
+	// only on that turn, and not while a promotion or reorder is on its way.
+	const queueHeadTurnId = useMemo(() => session?.cloud ? fullQueuedTurnOrder(snapshot, [])[0] : sendNowTurnId(snapshot), [session?.cloud, snapshot]);
 	const canSendQueuedMessageNow =
 		Boolean(onPromoteQueuedTurn) &&
 		queueWaiting &&

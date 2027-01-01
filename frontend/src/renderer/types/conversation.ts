@@ -1504,6 +1504,22 @@ export function fullQueuedTurnOrder(snapshot: ConversationSnapshot, dockOrder: r
 }
 
 /**
+ * The queued turn Send now can start: the earliest, or the user's own first message behind
+ * messages nobody typed, which the daemon moves to the front. It does not pass a session's
+ * brief, or a message that waits for another agent.
+ */
+export function sendNowTurnId(snapshot: ConversationSnapshot): string | undefined {
+	const order = fullQueuedTurnOrder(snapshot, []);
+	for (const turnId of order) {
+		const turn = snapshot.turns.find((candidate) => candidate.id === turnId);
+		const prompt = snapshot.items.find((item): item is ConversationMessage => item.kind === "message" && item.role === "user" && item.turnId === turnId);
+		if (!prompt || turn?.switchTo || turn?.resetContext || prompt.clientMessageId?.startsWith("session-brief:")) break;
+		if (prompt.authoredByUser || (prompt.origin === "human" && !prompt.senderSessionId)) return turnId;
+	}
+	return order[0];
+}
+
+/**
  * Turn ids for messages recorded but not yet sent.
  *
  * The daemon holds a mid-turn message instead of pushing it at a busy agent, so

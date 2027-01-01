@@ -508,8 +508,11 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 	if err != nil {
 		return PromoteQueuedTurnResult{}, err
 	}
+	var order []string
 	if next.TurnID != turnID {
-		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s", ErrTurnNotNextQueued, turnID)
+		if next, order, err = c.aheadOfAutomatic(ctx, turnID); err != nil {
+			return PromoteQueuedTurnResult{}, err
+		}
 	}
 	if next.Origin != domain.MessageOriginHuman && !next.AuthoredByUser {
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s", ErrTurnNotQueued, turnID)
@@ -532,6 +535,12 @@ func (c *Controller) startQueueLocked(ctx context.Context, turnID string) (Promo
 			return PromoteQueuedTurnResult{}, settleErr
 		}
 		return PromoteQueuedTurnResult{}, errors.Errorf("%w: %s: %w", ErrTurnNotQueued, turnID, err)
+	}
+	// Stored, so that a drain which has to wait, and then takes one message, starts with it too.
+	if order != nil {
+		if err := c.store.ReorderQueuedTurns(ctx, c.conversation.ID, order); err != nil {
+			return PromoteQueuedTurnResult{}, errors.Errorf("move queued turn %s to the front: %w", turnID, err)
+		}
 	}
 	if err := releaseHeldQueue(ctx, c.store, c.conversation.ID); err != nil {
 		return PromoteQueuedTurnResult{}, errors.Errorf("release held queue: %w", err)
