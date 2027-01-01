@@ -166,11 +166,11 @@ describe("SubagentTeam", () => {
 			/>,
 		);
 		const header = within(screen.getByRole("button", { name: /2 subagents/ }));
-		expect(header.getByText("1 needs you")).toHaveClass("text-status-in-review");
+		expect(header.getByText("1 needs you")).toHaveClass("text-status-in-review-text");
 		expect(header.getByText("1 failed")).toHaveClass("text-destructive");
 		openTeam();
 		const waiting = screen.getByRole("button", { name: /Audit: allergens/ });
-		expect(within(waiting).getByText("Needs you")).toHaveClass("text-status-in-review");
+		expect(within(waiting).getByText("Needs you")).toHaveClass("text-status-in-review-text");
 		expect(waiting.querySelector(".rounded-full.ring-1")).toHaveClass("bg-status-in-review");
 		const failed = screen.getByRole("button", { name: /Audit: cart/ });
 		expect(within(failed).getByText("Failed")).toHaveClass("text-destructive");

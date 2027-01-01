@@ -168,7 +168,7 @@ export function DecisionInbox({
 						</>}
 						{error ? <p className="mt-2 text-caption text-error" role="alert">{error}</p> : null}
 						{hold === "unconfirmed" ? (
-							<p className="mt-2 flex flex-wrap items-center gap-x-2 text-caption text-status-in-review" role="status">
+							<p className="mt-2 flex flex-wrap items-center gap-x-2 text-caption text-status-in-review-text" role="status">
 								<span>{t("decisions.answerUnconfirmed")}</span>
 								<Button onClick={onRetry} size="xs" type="button" variant="link">{t("decisions.checkAgain")}</Button>
 							</p>

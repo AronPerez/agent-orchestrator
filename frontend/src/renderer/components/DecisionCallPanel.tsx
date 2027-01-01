@@ -407,8 +407,8 @@ function DecisionCallDetail({ call, history, layout, position, onRecheck, onAnsw
 						</div>
 					) : null}
 					{call.changedAfterClose ? (
-						<p className="flex items-center gap-1.5 text-xs text-status-in-review">
-							<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0" />
+						<p className="flex items-center gap-1.5 text-xs text-status-in-review-text">
+							<TriangleAlert aria-hidden="true" className="size-icon-sm shrink-0 text-status-in-review" />
 							{t("decisions.changedAfterClose")}
 						</p>
 					) : null}
@@ -524,8 +524,8 @@ function DecidedDetails({ call, exactTime }: { call: DecisionCall; exactTime: (i
 	return (
 		<section className="flex flex-col gap-2 text-sm">
 			{outsidePolicy ? (
-				<p className="flex items-start gap-1.5 text-caption text-status-in-review">
-					<ShieldAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0" />
+				<p className="flex items-start gap-1.5 text-caption text-status-in-review-text">
+					<ShieldAlert aria-hidden="true" className="mt-px size-icon-sm shrink-0 text-status-in-review" />
 					{outsidePolicy}
 				</p>
 			) : null}
