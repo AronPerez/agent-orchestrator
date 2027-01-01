@@ -459,12 +459,17 @@ def registered_elsewhere(root, identity, peer_processes):
         if len(run_files) != 1:
             return None
         peer = Path(os.fsdecode(run_files[0])).parent
-        if (root == peer or not peer.name.startswith("lab-") or not beneath(peer.parent, TEMP)
+        if (root == peer or not peer.name.startswith("lab-")
                 or not any(field.startswith(b"AO_LAB_OWNER=") for field in environment)
                 or os.fsencode(f"AO_DATA_DIR={peer / 'data'}") not in environment
                 or run_files[0] != os.fsencode(peer / "running.json")):
             return None
-        validate_registry_path(peer.parent)
+        if beneath(peer.parent, TEMP):
+            validate_registry_path(peer.parent)
+        else:
+            # Its root may be unknown here. The folder above a registry passes the same checks as the root.
+            validate_scratch_registry(peer.parent.parent, peer.parent)
+            refuse_repository(peer.parent)
         private_dir(peer.parent)
         registration = load(peer.parent, peer)
         if registration.get("ended") or not launch_matches(peer, registration, identity, environment):
