@@ -483,18 +483,23 @@ export function FleetCanvas({
 		const start = x + ((layout.origin?.x ?? 0) + shift.x) * k;
 		applyTransform({ k, x: x + placeInRoom({ start, end: start + layout.width * k }, size.width, margin.x, 2).moved, y });
 	};
+	const revealShown = (key: string) => {
+		reveal(key);
+		const surface = surfaceRef.current;
+		if (surface && view.current !== "free" && layout.width * zoomTransform(surface).k <= size.width) comeBack();
+	};
 	useEffect(() => {
 		if (shownKey === undefined) return;
 		if (view.current === "fit") return fit();
 		if (view.current !== "free") enter();
-		reveal(hasFocus && focusedKey ? focusedKey : shownKey);
+		revealShown(hasFocus && focusedKey ? focusedKey : shownKey);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- a new step only reveals its card, below
 	}, [size.width, size.height]);
 	useEffect(() => {
 		// Where the keyboard is on a card, it stays there. Elsewhere, it finds the shown card when it comes back.
 		if (shownKey === undefined || hasFocus) return;
 		setFocusedKey(shownKey);
-		reveal(shownKey);
+		revealShown(shownKey);
 	// oxlint-disable-next-line react-hooks/exhaustive-deps -- leaving the map must not move it
 	}, [shownKey]);
 	useEffect(() => {

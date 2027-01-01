@@ -323,3 +323,45 @@ test("@P1 Fleet draws the team at every width, keeps its buttons still, and show
 	await page.keyboard.press("Escape");
 	await expect(swarmPanel.getByRole("tab", { name: "Updates", exact: true })).toBeFocused();
 });
+
+test("@P1 an update brings its worker into a tall Fleet map", async ({ page }) => {
+	const workers = Array.from({ length: 8 }, (_, index) => worker(`worker-${index + 1}`, `Worker ${index + 1}`, "working"));
+	const entries = [workers[0]!, workers[7]!].map((from, index) => ({
+		id: `message:tall-${index}`,
+		kind: "message",
+		at: new Date(Date.parse(at) - index * 60_000).toISOString(),
+		from: { sessionId: from.sessionId, name: from.name },
+		to: { sessionId: `${projectId}-orchestrator`, name: "Orchestrator" },
+		text: `Update ${index + 1}`,
+		mayBeOtherWork: false,
+		truncated: false,
+	}));
+	await openChatWithSwarm(page, 320, "open", () => ({ entries, gaps: { deletedSessions: [], reportsMayBeMissing: false } }), workers);
+	const panel = page.getByTestId("swarm-panel");
+	await panel.getByRole("tab", { name: "Fleet", exact: true }).click();
+	const fleet = panel.getByRole("tabpanel", { name: "Fleet" });
+	const tree = fleet.getByRole("tree", { name: "Swarm connections" });
+	const dimensions = await tree.evaluate((map) => ({
+		drawn: Number(map.querySelector("svg.fleet-canvas-connectors")!.getAttribute("height")) * Number(map.getAttribute("data-zoom")),
+		room: map.clientHeight,
+	}));
+	expect(dimensions.drawn, JSON.stringify(dimensions)).toBeGreaterThan(dimensions.room);
+	const whole = (name: string) => tree.evaluate((map, label) => {
+		const room = map.getBoundingClientRect();
+		const card = map.querySelector(`[aria-label^="${label} ·"]`)!.getBoundingClientRect();
+		return card.left >= room.left && card.right <= room.right && card.top >= room.top && card.bottom <= room.bottom;
+	}, name);
+	const centred = () => tree.evaluate((map) => {
+		const room = map.getBoundingClientRect();
+		const drawing = map.querySelector("svg.fleet-canvas-connectors")!.getBoundingClientRect();
+		return Math.abs((room.left + room.right) - (drawing.left + drawing.right)) / 2;
+	});
+	await expect.poll(() => whole("Worker 8")).toBe(false);
+	await fleet.getByRole("button", { name: "Previous update" }).click();
+	await expect.poll(() => whole("Worker 8")).toBe(true);
+	await expect.poll(centred).toBeLessThan(1);
+	await expect.poll(() => whole("Worker 1")).toBe(false);
+	await fleet.getByRole("button", { name: "Next update" }).click();
+	await expect.poll(() => whole("Worker 1")).toBe(true);
+	await expect.poll(centred).toBeLessThan(1);
+});
