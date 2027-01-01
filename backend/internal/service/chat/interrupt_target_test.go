@@ -3,6 +3,7 @@ package chat_test
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -514,53 +515,112 @@ func (c *closeErrorAfterCompletion) Close() error {
 type closeErrorAfterHeldTurn struct {
 	*fakeConversation
 	state   domain.TurnState
+	before  bool
 	settled func()
 }
 
 func (c *closeErrorAfterHeldTurn) Close() error {
-	c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: c.state})
-	c.settled()
+	if !c.before {
+		c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: c.state})
+		c.settled()
+	}
 	return errors.New("provider close failed")
 }
 
 func TestFailedExitKeepsPersonsMessageAfterUnfinishedTurn(t *testing.T) {
 	for _, state := range []domain.TurnState{domain.TurnStateInterrupted, domain.TurnStateFailed} {
-		t.Run(string(state), func(t *testing.T) {
-			base := newFakeConversation()
-			conv := &closeErrorAfterHeldTurn{fakeConversation: base, state: state}
-			h := newHarnessWithConversation(t, conv)
-			t.Cleanup(func() { base.closeOnce.Do(func() { close(base.events) }) })
-			ctx := context.Background()
-			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "running", ClientMessageID: "running", Origin: domain.MessageOriginHuman}); err != nil {
-				t.Fatal(err)
-			}
-			base.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
-			h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
-				return turnStateByText(t, s)["running"] == domain.TurnStateRunning
-			})
-			if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "waiting", ClientMessageID: "waiting", Origin: domain.MessageOriginHuman}); err != nil {
-				t.Fatal(err)
-			}
-			conv.settled = func() {
-				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return turnStateByText(t, s)["running"] == state })
-			}
-			stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-			defer cancel()
-			if err := h.svc.ExitChat(stopCtx, testSession); err == nil {
-				t.Fatal("exit unexpectedly succeeded")
-			}
-			deadline := time.Now().Add(500 * time.Millisecond)
-			for time.Now().Before(deadline) {
-				if sent := base.sentTexts(); len(sent) != 1 {
-					t.Fatalf("sent after %s turn and failed exit = %v, want waiting message held", state, sent)
+		for _, before := range []bool{true, false} {
+			t.Run(string(state)+"/before="+strconv.FormatBool(before), func(t *testing.T) {
+				base := newFakeConversation()
+				conv := &closeErrorAfterHeldTurn{fakeConversation: base, state: state, before: before}
+				h := newHarnessWithConversation(t, conv)
+				t.Cleanup(func() { base.closeOnce.Do(func() { close(base.events) }) })
+				ctx := context.Background()
+				if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "running", ClientMessageID: "running", Origin: domain.MessageOriginHuman}); err != nil {
+					t.Fatal(err)
 				}
-				time.Sleep(10 * time.Millisecond)
-			}
-			snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
-			if err != nil || turnStateByText(t, snapshot)["waiting"] != domain.TurnStateQueued {
-				t.Fatalf("waiting message after failed exit = %+v, %v", snapshot.Turns, err)
-			}
+				base.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
+				h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+					return turnStateByText(t, s)["running"] == domain.TurnStateRunning
+				})
+				if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "waiting", ClientMessageID: "waiting", Origin: domain.MessageOriginHuman}); err != nil {
+					t.Fatal(err)
+				}
+				conv.settled = func() {
+					h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool { return turnStateByText(t, s)["running"] == state })
+				}
+				if before {
+					base.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: state})
+					conv.settled()
+				}
+				stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+				if err := h.svc.ExitChat(stopCtx, testSession); err == nil {
+					t.Fatal("exit unexpectedly succeeded")
+				}
+				deadline := time.Now().Add(500 * time.Millisecond)
+				for time.Now().Before(deadline) {
+					if sent := base.sentTexts(); len(sent) != 1 {
+						t.Fatalf("sent after %s turn and failed exit = %v, want waiting message held", state, sent)
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
+				if err != nil || turnStateByText(t, snapshot)["waiting"] != domain.TurnStateQueued {
+					t.Fatalf("waiting message after failed exit = %+v, %v", snapshot.Turns, err)
+				}
+			})
+		}
+	}
+}
+
+type closeErrorAfterCompletionRefusing struct {
+	*fakeConversation
+	settled func()
+}
+
+func (c *closeErrorAfterCompletionRefusing) Close() error {
+	c.mu.Lock()
+	c.sendErr = errors.New("ACP conversation already has a turn in flight")
+	c.mu.Unlock()
+	c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-1", TurnState: domain.TurnStateCompleted})
+	c.settled()
+	return errors.New("provider close failed")
+}
+
+func TestFailedExitKeepsWaitingMessageWhenClosedProviderRefuses(t *testing.T) {
+	base := newFakeConversation()
+	conv := &closeErrorAfterCompletionRefusing{fakeConversation: base}
+	h := newHarnessWithConversation(t, conv)
+	t.Cleanup(func() { base.closeOnce.Do(func() { close(base.events) }) })
+	ctx := context.Background()
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "running", ClientMessageID: "running", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	base.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: "provider-turn-1"})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return turnStateByText(t, s)["running"] == domain.TurnStateRunning
+	})
+	if _, err := h.svc.Send(ctx, testSession, ports.ChatUserMessage{Text: "waiting", ClientMessageID: "waiting", Origin: domain.MessageOriginHuman}); err != nil {
+		t.Fatal(err)
+	}
+	conv.settled = func() {
+		h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+			return turnStateByText(t, s)["running"] == domain.TurnStateCompleted
 		})
+	}
+	stopCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if err := h.svc.ExitChat(stopCtx, testSession); err == nil {
+		t.Fatal("exit unexpectedly succeeded")
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
+		if err != nil || turnStateByText(t, snapshot)["waiting"] != domain.TurnStateQueued {
+			t.Fatalf("waiting message after failed exit = %+v, %v", snapshot.Turns, err)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
