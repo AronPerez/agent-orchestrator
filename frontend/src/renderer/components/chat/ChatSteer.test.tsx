@@ -1840,7 +1840,7 @@ describe("ChatWorkspace steering", () => {
 
 		// An open edit is kept for the session, so it would be there in the next test too.
 		await userEvent.click(screen.getAllByRole("button", { name: "Cancel edit" })[0]!);
-		expect(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Send this queued message now" })).toBeInTheDocument();
+		await waitFor(() => expect(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Send this queued message now" })).toBeInTheDocument());
 	});
 
 	it.each([
