@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -109,5 +110,27 @@ func TestHostUpdateClonePassesQuickCheck(t *testing.T) {
 	var result string
 	if err := db.QueryRowContext(t.Context(), `PRAGMA quick_check`).Scan(&result); err != nil || result != "ok" {
 		t.Fatalf("quick_check of the clone: %q, %v", result, err)
+	}
+}
+
+// The app shows the report sent before a clone for its whole run: it must carry no percentage.
+func TestHostUpdateReportsNoPercentageDuringAClone(t *testing.T) {
+	dir := killedWriterDataDir(t)
+	useSomeClone(t)
+	ctx, reports := collect(t.Context())
+	clones := 0
+	clone := cloneDatabaseFile
+	setCloneDatabaseFile(t, func(source, target string) error {
+		clones++
+		if !slices.Equal(*reports, []UpdateCopyProgress{{}}) {
+			t.Errorf("reports when the clone of %s starts = %+v, want an empty one", filepath.Base(source), *reports)
+		}
+		return clone(source, target)
+	})
+	if err := startedHostUpdate(t, dir).snapshotBeforeOpeningWriter(ctx, dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []UpdateCopyProgress{{}, {Method: "clone", Finished: true}}; clones != 2 || !slices.Equal(*reports, want) {
+		t.Fatalf("%d files cloned, reports = %+v, want 2 and %+v", clones, *reports, want)
 	}
 }
