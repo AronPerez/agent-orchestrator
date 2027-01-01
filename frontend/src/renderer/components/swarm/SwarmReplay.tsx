@@ -126,6 +126,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 					type="button"
 					variant="ghost"
 					aria-label={t(playing ? "swarm.replay.pause" : "swarm.replay.play")}
+					disabled={updates.length < 2}
 					onClick={() => {
 						if (!playing) seek(position === last ? 0 : position);
 						setPlaying(!playing);
@@ -133,7 +134,7 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 				>
 					{playing ? <Pause aria-hidden="true" className="size-icon-sm" /> : <Play aria-hidden="true" className="size-icon-sm" />}
 				</Button>
-				<Button size="sm" type="button" variant="quiet" aria-label={t("swarm.replay.speed", { speed })} onClick={() => patchSwarmView(viewKey, { speed: REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length]! })}>
+				<Button size="sm" type="button" variant="quiet" disabled={updates.length < 2} aria-label={t("swarm.replay.speed", { speed })} onClick={() => patchSwarmView(viewKey, { speed: REPLAY_SPEEDS[(REPLAY_SPEEDS.indexOf(speed) + 1) % REPLAY_SPEEDS.length]! })}>
 					{speed}×
 				</Button>
 				<input
@@ -193,10 +194,13 @@ export function SwarmReplay({ swarm, feed, viewKey, gone, waiting, onShowLatest 
 						<p className="text-sm text-muted-foreground">{t(nothingSaid)}</p>
 					) : (
 						<>
-							{step.kind === "message" && conversation ? (
-								<Pressable aria-label={t("swarm.feed.conversations")} className="flex min-h-11 flex-col items-start gap-1.5 text-left" onClick={() => patchSwarmView(viewKey, { tab: "updates", filter: undefined, open: conversation.key, anchor: step.id })}>
-									<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
-									<span className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</span>
+							{conversation ? (
+								<Pressable className="flex items-center gap-1.5 text-left max-md:min-h-11" onClick={() => patchSwarmView(viewKey, { tab: "updates", filter: undefined, open: conversation.key, anchor: step.id })}>
+									<span className="flex min-w-0 flex-1 flex-col gap-1.5">
+										<SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} />
+										<span className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</span>
+									</span>
+									<ChevronRight aria-hidden="true" className="size-icon-sm shrink-0" />
 								</Pressable>
 							) : (
 								<><SwarmRoute from={words.name(step.from)} to={step.to && words.name(step.to)} /><p className="text-sm whitespace-pre-wrap text-foreground wrap-anywhere">{words.text(step)}</p></>

@@ -89,16 +89,29 @@ describe("Swarm navigation", () => {
 		panel();
 		await openTab("Updates");
 		await openConversation(/^Orchestrator, Size filter/);
-		await userEvent.click(within(lines()[0]!).getByRole("button", { name: "Replay from here" }));
+		await userEvent.click(within(lines()[0]!).getByRole("button", { name: /^Replay from here/ }));
 		expect(screen.getByRole("tab", { name: "Fleet" })).toHaveAttribute("aria-selected", "true");
 		expect(await screen.findByText("First message")).toBeInTheDocument();
 		await userEvent.click(screen.getByRole("button", { name: "Playback speed 1×" }));
-		await userEvent.click(screen.getByRole("button", { name: "Conversations" }));
+		expect(screen.getByRole("button", { name: /Orchestrator.*Size filter.*First message/ })).toBeInTheDocument();
+		await userEvent.click(screen.getByRole("button", { name: /Orchestrator.*Size filter.*First message/ }));
 		expect(back()).toHaveFocus();
 		expect(screen.getByText("First message").closest("li")).toHaveAttribute("data-entry-id");
 		await openTab("Fleet");
 		expect(screen.getByRole("button", { name: "Playback speed 2×" })).toBeInTheDocument();
 	});
+	it("opens a report in Fleet and returns to its conversation", async () => {
+		service.write(feedEntry(1, { id: "report:r", kind: "report", from: filterWorker, to: orch, state: "done", text: "Report ready" }));
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, Orchestrator/);
+		await userEvent.click(screen.getByRole("button", { name: /^Replay from here/ }));
+		const row = await screen.findByRole("button", { name: /Size filter.*Orchestrator.*Report ready/ });
+		await userEvent.click(row);
+		expect(back()).toHaveFocus();
+		expect(screen.getByText("Report ready").closest("li")).toHaveClass("bg-interactive-hover");
+	});
+
 	it("clears the anchor on Back, list open, latest, worker click, and leaving the swarm", async () => {
 		const key = swarmViewKey(undefined, "sw1");
 		service.write(feedEntry(1), feedEntry(2));
@@ -142,7 +155,7 @@ describe("Swarm navigation", () => {
 		panel();
 		await openTab("Updates");
 		await openConversation(/^Size filter, You/);
-		expect(screen.queryByRole("button", { name: "Replay from here" })).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /^Replay from here/ })).not.toBeInTheDocument();
 	});
 
 });
@@ -181,7 +194,7 @@ describe("Swarm conversations", () => {
 		await userEvent.keyboard("{Enter}");
 		expect(back()).toHaveFocus();
 		expect(screen.getByText("2 updates")).toBeInTheDocument();
-		expect(lines().map((line) => line.textContent)).toEqual([`Size filterKeyboard reviewTry it with Tab?${clock(2)}MessageReplay from here`, `Keyboard reviewSize filterTab works.…${clock(3)}MessageReplay from here`]);
+		expect(lines().map((line) => line.textContent)).toEqual([`Size filterKeyboard reviewTry it with Tab?${clock(2)}Message`, `Keyboard reviewSize filterTab works.…${clock(3)}Message`]);
 
 		await userEvent.keyboard("{Enter}");
 		expect(screen.getByRole("button", { name: pair })).toHaveFocus();
@@ -200,7 +213,7 @@ describe("Swarm conversations", () => {
 		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
 		await openConversation(/^Orchestrator, Size filter/);
 		expect(within(lines()[0]!).getAllByRole("button")).toHaveLength(1);
-		expect(within(lines()[0]!).getByRole("button", { name: "Replay from here" })).toBeInTheDocument();
+		expect(within(lines()[0]!).getByRole("button", { name: /^Replay from here/ })).toBeInTheDocument();
 		expect(within(lines()[1]!).getAllByRole("button")).toHaveLength(2);
 
 		await openTab("Fleet");
@@ -524,7 +537,7 @@ describe("Swarm conversations", () => {
 		expect(await screen.findByText("Earlier reports may be missing.")).toBeInTheDocument();
 		await openConversation(/^Keyboard review, Size filter/);
 		expect(within(lines()[0]!).getAllByRole("button")).toHaveLength(1);
-		expect(within(lines()[0]!).getByRole("button", { name: "Replay from here" })).toBeInTheDocument();
+		expect(within(lines()[0]!).getByRole("button", { name: /^Replay from here/ })).toBeInTheDocument();
 		expect(within(lines()[1]!).getAllByRole("button")).toHaveLength(2);
 
 		await openTab("Fleet");

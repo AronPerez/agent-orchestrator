@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown, ChevronLeft } from "@/components/app-icons";
+import { ArrowDown, ChevronLeft, RotateCcw } from "@/components/app-icons";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
 import { AgentAvatar } from "../AgentAvatar";
 import { Button } from "../ui/button";
@@ -154,15 +154,21 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 										{t("swarm.feed.new")}
 									</p>
 								) : null}
-								{open ? (
-									<Pressable className={`${row} hover:bg-interactive-hover focus-visible:bg-interactive-hover`} onClick={open}>
-										{content}
-									</Pressable>
-								) : (
-									<div className={row}>{content}</div>
-								)}
-							{update.kind === "message" ? <Button className="max-md:min-h-11" size="sm" type="button" variant="quiet" onClick={() => onReplay(update.id)}>{t("swarm.replay.fromHere")}</Button> : null}
-						</li>
+								<div className="flex items-start">
+									{open ? (
+										<Pressable className={`${row} min-w-0 hover:bg-interactive-hover focus-visible:bg-interactive-hover`} onClick={open}>
+											{content}
+										</Pressable>
+									) : (
+										<div className={`${row} min-w-0`}>{content}</div>
+									)}
+									{update.kind !== "question" || update.state === "resolved" ? (
+										<Button className="shrink-0 max-md:min-h-11 max-md:min-w-11" size="icon-sm" type="button" variant="quiet" aria-label={`${t("swarm.replay.fromHere")}, ${words.time(update)}`} title={`${t("swarm.replay.fromHere")}, ${words.time(update)}`} onClick={() => onReplay(update.id)}>
+											<RotateCcw aria-hidden="true" className="size-icon-sm" />
+										</Button>
+									) : null}
+								</div>
+							</li>
 						);
 					})}
 				</ul>
