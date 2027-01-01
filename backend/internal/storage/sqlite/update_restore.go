@@ -3,11 +3,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
@@ -15,6 +17,8 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 )
+
+const updateRestoreSpareBytes = 8 << 20
 
 // HostUpdateRecovery identifies the selected predecessor and any preserved converted database.
 type HostUpdateRecovery struct {
@@ -253,14 +257,44 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = backup.Close() }()
-	staged, err := copyDatabaseFrom(ctx, backup, filepath.Join(dir, "ao.db"), false, "")
-	if err != nil {
-		return err
+	started, staged, method := time.Now(), filepath.Join(dir, "ao.db"), "copy"
+	if cloneSupported {
+		if err := cloneSnapshot(s.snapshotPath(), staged); err != nil {
+			slog.Info("database clone not used; copying instead", "reason", err)
+		} else if err := syncUpdateCopyDirectory(dir); err != nil {
+			return err
+		} else {
+			method = "clone"
+		}
+	}
+	// Stays here: after the clone took its room, before anything touches the failed database.
+	if method == "clone" {
+		if err := checkRoomToFold(dir, files); err != nil {
+			slog.Info("database clone not used; copying instead", "reason", err)
+			if err := os.Remove(staged); err != nil {
+				return err
+			}
+			method = "copy"
+		}
+	}
+	if method == "copy" {
+		staged, err = copyDatabaseFrom(ctx, backup, staged, false, "")
+		if err != nil {
+			return err
+		}
 	}
 	stagedFile, err := quietUpdateCopyFile(staged)
 	if err != nil {
 		return err
 	}
+	made := []any{"method", method, "path", staged, "bytes", stagedFile.Size, "duration", time.Since(started)}
+	if method == "clone" {
+		// Said, not refused: this is the way out of a failed update.
+		if err := checkFullCopyFits(dir, stagedFile.Size); err != nil {
+			made = append(made, "note", err)
+		}
+	}
+	slog.Info("made a working copy of the saved database", made...)
 	before, err := snapshotLedger(ctx, staged)
 	if err != nil || before != s.state.Ledger {
 		return errors.Join(errors.New("staged database does not match the original migration ledger"), err)
@@ -293,6 +327,50 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 		return err
 	}
 	return s.finishDatabaseExchange(path)
+}
+
+// target becomes ao.db: a descriptor of it closed later would drop SQLite's locks, so none stays open.
+func cloneSnapshot(snapshot, target string) error {
+	before, err := quietUpdateCopyFile(snapshot)
+	if err != nil {
+		return err
+	}
+	partial := target + ".partial"
+	defer func() { _ = removeUpdateCopyStage(partial) }()
+	if err := cloneDatabaseFile(snapshot, partial); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(partial, os.O_RDWR, 0)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(file.Chmod(0o600), file.Sync(), file.Close()); err != nil {
+		return err
+	}
+	clone, err := statUpdateCopyFile(partial)
+	if err != nil {
+		return err
+	}
+	if clone.Size != before.Size {
+		return errors.New("the clone does not have the size of the snapshot")
+	}
+	if after, err := quietUpdateCopyFile(snapshot); err != nil || after != before {
+		return errors.Join(errors.New("the snapshot changed while cloning it"), err)
+	}
+	return os.Rename(partial, target)
+}
+
+// Folding a cloned ao.db needs a new block per log page, and a half-done fold blocks both versions.
+func checkRoomToFold(dir string, failed map[string]updateCopyFile) error {
+	free, err := cloneFreeSpace(dir)
+	if err != nil {
+		return errors.Errorf("could not read the free space: %w", err)
+	}
+	need := failed["-wal"].Size + failed["-journal"].Size + updateRestoreSpareBytes
+	if free < need {
+		return errors.Errorf("too little room to go back by clone: %d bytes are free and %d are needed", free, need)
+	}
+	return nil
 }
 
 func (s *HostUpdateStartup) resumeDatabaseExchange(ctx context.Context, path string) error {
