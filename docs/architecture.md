@@ -87,6 +87,40 @@ Display status like `working`, `needs_input`, `ci_failed`, `mergeable` are **com
 
 The daemon starts with Chat hibernation disabled; the desktop synchronizes its Developer Mode toggle when the daemon becomes ready. TUI sessions keep their runtime lifecycle. The Chat view renews its lease every 10 seconds; an abandoned lease expires after 30 seconds. A renewal only extends the lease: after a failed wake, reopening the view, sending work, or using the visible retry action can attempt native resume again. Hibernation records a process boundary, not a display status: the session's derived board status continues to use activity and PR facts.
 
+### Retry of a failed Chat message
+
+The daemon records in the database that it is about to send a message before it
+sends it. A failed message with a provider turn id counts as confirmed, so Retry takes
+it. For one without that id, the record decides:
+
+| Failed message without a provider turn id | Retry? | Reason |
+| --- | --- | --- |
+| A person sent it and nothing on it looks like a send, for example because the daemon stopped, or the agent could not be woken, while it waited | Yes | The agent never got it. |
+| Its send was tried | No | The agent may have it, and Retry would bring it twice. |
+| It is older than this database's record of sends | No | Nothing proves that it was not sent. |
+| No person sent it: a notice from the daemon or another session's message | No | The daemon sends its lost notices again, and the other session may send its message again. |
+| It carried worker reports that went back to their queue | No | Those reports arrive with the next message. |
+
+The chat's `neverSent` field on a turn and Retry itself use the same check
+(`provablyUnsent`), so the desktop never offers a Retry that the daemon refuses.
+The daemon never retries by itself: a person has to press the button.
+
+Known gap: the phone shows no Retry button on a message that was never sent. Related to
+AO-861.
+
+**Limit: a provider turn id does not always prove delivery.** Agents connected
+through `pkg/chatdriver/acp` get that id before the message is sent. If such a message
+was sent and the connection or the agent's host was lost before an answer, Retry is
+offered although the agent may have the message, and can deliver it a second time.
+
+**Accepted risk for a message without that id.** SQLite runs with
+`synchronous=NORMAL`, so the last writes can be missing after a power cut or a crash
+of the whole computer. A message sent just before it can then look unsent, and
+pressing Retry can deliver it to the agent a second time. A normal stop, a kill or a
+crash of the daemon does not cause this. The risk was accepted on purpose: without
+Retry a stuck message has to be typed again, and here a second delivery needs both the
+power cut and a press of Retry.
+
 ---
 
 ### Session background work

@@ -2225,6 +2225,7 @@ func conversationTailResponse(s chatsvc.Snapshot, through int64, digest string) 
 			RetryOfTurnID:   turn.RetryOfTurnID,
 			AnchorSequence:  releasedTurnAnchor(turn),
 			HasRetryAttempt: turn.HasRetryAttempt,
+			NeverSent:       turn.NeverSent,
 			HasHumanPrompt:  turn.HasHumanPrompt,
 			HasEventPrompt:  turn.HasEventPrompt,
 			UserPrompted:    turn.UserPrompted,

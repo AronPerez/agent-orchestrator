@@ -47,6 +47,8 @@ type startingTask struct {
 	killed  chan struct{}
 	// failSettle fails the next write that ends an interrupted start.
 	failSettle bool
+	// sleeps lets the service put an idle session to sleep. Off, as it is by default.
+	sleeps bool
 	// later is how far the service's clock is ahead.
 	later time.Duration
 }
@@ -81,6 +83,7 @@ func (s startStore) ClaimQueuedBatch(ctx context.Context, conversationID string,
 	if dispatch && s.task.killAt == beforeTheQueue {
 		return nil, errors.New("the service is being killed")
 	}
+	s.task.reach(beforeClaim)
 	return s.Store.ClaimQueuedBatch(ctx, conversationID, dispatch, limit, now)
 }
 
@@ -194,7 +197,8 @@ func (s *startingTask) serve() {
 	svc := chatsvc.New(chatsvc.Options{
 		Store: store, Sessions: s.st, Drivers: turnlessDrivers{driver}, Log: log, NewID: uuid.NewString,
 		Activity: lifecycle.New(s.st, nil), ProviderHostGone: s.hostGone, StopProviderHost: stopHost,
-		KilledWithAgent: func(id domain.SessionID) bool { return persistenthost.KilledWithAgent(s.hostedChat.folder, string(id)) },
+		HibernationEnabled: func() bool { return s.sleeps },
+		KilledWithAgent:    func(id domain.SessionID) bool { return persistenthost.KilledWithAgent(s.hostedChat.folder, string(id)) },
 		Reader: chatsvc.SnapshotReaderFunc(func(ctx context.Context, id string) (chatsvc.ConversationRows, error) {
 			snapshot, err := s.st.LoadConversationSnapshot(ctx, id)
 			return chatsvc.ConversationRows{

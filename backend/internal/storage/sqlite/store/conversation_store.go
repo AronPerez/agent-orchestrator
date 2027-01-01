@@ -2379,7 +2379,8 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 	return nil
 }
 
-// SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
+// SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect,
+// with the messages taken along with it: one left for later could go out by itself.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
@@ -2404,7 +2405,7 @@ func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationI
 	}); err != nil {
 		return errors.Errorf("settle unbound running turn %s: %w", turnID, err)
 	}
-	return nil
+	return failReservedQueuedBatch(ctx, q, conversationID, now)
 }
 
 // CleanupOwnedControllerWork settles work only when the closing controller still
@@ -3700,6 +3701,10 @@ func failQueuedBatch(ctx context.Context, q *gen.Queries, turnIDs []string, reas
 func (s *Store) FailReservedQueuedBatch(ctx context.Context, conversationID string, now time.Time) error {
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
+	return failReservedQueuedBatch(ctx, q, conversationID, now)
+}
+
+func failReservedQueuedBatch(ctx context.Context, q *gen.Queries, conversationID string, now time.Time) error {
 	return q.FailReservedQueuedConversationTurns(ctx, gen.FailReservedQueuedConversationTurnsParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID,
 	})

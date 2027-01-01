@@ -3052,6 +3052,9 @@ func (s *Service) Snapshot(ctx context.Context, id domain.SessionID) (Snapshot, 
 	}
 
 	rows, err := s.reader.LoadConversationSnapshot(ctx, conversation.ID)
+	if err == nil {
+		err = s.markNeverSent(ctx, rows.Turns)
+	}
 	if err != nil {
 		return Snapshot{}, errors.Errorf("load conversation %s: %w", conversation.ID, err)
 	}
@@ -3120,6 +3123,9 @@ func (s *Service) SnapshotForReview(ctx context.Context, reviewID string) (Snaps
 		return Snapshot{}, err
 	}
 	rows, err := s.reader.LoadConversationSnapshot(ctx, conversation.ID)
+	if err == nil {
+		err = s.markNeverSent(ctx, rows.Turns)
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -3171,6 +3177,9 @@ func (s *Service) SnapshotPage(ctx context.Context, id domain.SessionID, beforeS
 		return s.Snapshot(ctx, id)
 	}
 	rows, err := s.pageReader.LoadConversationSnapshotPage(ctx, conversation.ID, beforeSequence, afterSequence, limit)
+	if err == nil {
+		err = s.markNeverSent(ctx, rows.Turns)
+	}
 	if err != nil {
 		return Snapshot{}, errors.Errorf("load conversation page %s: %w", conversation.ID, err)
 	}
@@ -3248,6 +3257,9 @@ func (s *Service) SnapshotPageForReview(ctx context.Context, reviewID string, be
 		return Snapshot{}, err
 	}
 	rows, err := s.pageReader.LoadConversationSnapshotPage(ctx, conversation.ID, beforeSequence, 0, limit)
+	if err == nil {
+		err = s.markNeverSent(ctx, rows.Turns)
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -4045,6 +4057,7 @@ func (s *Service) retryTurn(ctx context.Context, id domain.SessionID, turnID str
 	if err != nil {
 		return domain.ConversationTurn{}, err
 	}
+	s.heardRetry(ctx, id, turnID, result)
 	return result, nil
 }
 
