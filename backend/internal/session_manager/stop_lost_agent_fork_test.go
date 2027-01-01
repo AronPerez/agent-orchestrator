@@ -19,6 +19,36 @@ type countingLauncher struct {
 	end   func() error
 }
 
+type movingLostChat struct {
+	*movedChat
+	lost *countingLauncher
+}
+
+func (c *movingLostChat) StopChat(ctx context.Context, id domain.SessionID) error {
+	return c.lost.StopChat(ctx, id)
+}
+
+func (c *movingLostChat) SettleLostAgent(ctx context.Context, id domain.SessionID) error {
+	return c.lost.SettleLostAgent(ctx, id)
+}
+
+func TestARefusedMoveKeepsTheLostAgentsQueue(t *testing.T) {
+	m, store, launcher := newMoveOfALostAgent(t, false)
+	chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher}
+	m.chat = chat
+	for range 2 {
+		if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); !errors.Is(err, ErrRestartRequired) {
+			t.Fatalf("move = %v, want restart required", err)
+		}
+		if len(chat.queue) != 1 || len(store.moves) != 0 {
+			t.Fatalf("queue = %+v, moves = %+v", chat.queue, store.moves)
+		}
+		if queue, err := m.readMovedQueue("mer-1"); err != nil || len(queue.Messages) != 0 {
+			t.Fatalf("saved queue = %+v, %v", queue, err)
+		}
+	}
+}
+
 func (l *countingLauncher) StopChat(context.Context, domain.SessionID) error {
 	l.stops++
 	return l.end()
