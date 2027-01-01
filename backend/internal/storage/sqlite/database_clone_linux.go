@@ -36,6 +36,7 @@ func platformCloneDatabaseFile(source, target string) error {
 	if err != nil {
 		return err
 	}
+	defer func() { _ = unix.Close(from) }() // RED ON PURPOSE: the forbidden close
 	to, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
