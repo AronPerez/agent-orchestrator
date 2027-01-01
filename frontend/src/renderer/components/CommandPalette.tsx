@@ -85,7 +85,7 @@ import { WorkerLabelContext } from "./WorkerLabelContext";
 import { useCopyToClipboard, useSessionMenuEntries } from "./SessionContextMenuItems";
 import type { MenuEntry } from "./menu-model";
 import { useSplitPanesEnabled } from "../lib/split-panes";
-import { isDialogOrMenuOpen, queryShown } from "../lib/dom-selectors";
+import { isDialogOrMenuOpen, queryFocusable } from "../lib/dom-selectors";
 import { COMPOSER_SELECTOR } from "../hooks/useRestoreFocusOnClose";
 import { LOCAL_HOST } from "../lib/hosts";
 import { isMacPlatform, isWindowsPlatform } from "../lib/platform";
@@ -1048,8 +1048,8 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 			if (active && active !== document.body) return;
 			if (returnTo instanceof HTMLElement && returnTo.isConnected && returnTo !== document.body) returnTo.focus();
 			// A back link reopens Search and is gone with its page: the message
-			// box, which stood aside for Search, gets the caret.
-			else if (reopened) queryShown<HTMLElement>(COMPOSER_SELECTOR)?.focus();
+			// box or visible terminal, which stood aside for Search, gets the caret.
+			else if (reopened) (queryFocusable(COMPOSER_SELECTOR) ?? queryFocusable(".xterm-helper-textarea"))?.focus();
 		}, 160);
 		focusReturnTimers.add(timer);
 	}, [focusReturnTimers, resetTransient, setOpen]);

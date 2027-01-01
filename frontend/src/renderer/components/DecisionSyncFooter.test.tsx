@@ -43,7 +43,7 @@ describe("DecisionSyncFooter", () => {
 		});
 		const footer = await screen.findByTestId("decision-sync-footer");
 		expect(footer.textContent).toBe("vm-2 no longer accepts this computer. Turn Sync decisions off and on again. · In sync with mac-mini");
-		expect(screen.getByText(/no longer accepts/).className).toContain("text-status-in-review");
+		expect(screen.getByText(/no longer accepts/).className).toContain("text-status-in-review-text");
 		expect(screen.getByText("In sync with mac-mini").className).not.toContain("text-status");
 	});
 

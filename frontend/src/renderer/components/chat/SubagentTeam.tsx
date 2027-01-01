@@ -248,7 +248,7 @@ function TeamSummary({ counts }: { counts: StateCounts }) {
 	const { t } = useTranslation();
 	const parts: { key: string; text: string; className: string }[] = [];
 	if (counts.waiting) {
-		parts.push({ key: "waiting", text: t("chat.reports.needsYou", { count: counts.waiting }), className: "text-status-in-review" });
+		parts.push({ key: "waiting", text: t("chat.reports.needsYou", { count: counts.waiting }), className: "text-status-in-review-text" });
 	}
 	if (counts.done) {
 		parts.push({ key: "done", text: t("chat.subagent.summary.done", { count: counts.done }), className: "text-muted-foreground" });
@@ -441,7 +441,7 @@ export function StateGlyph({ state }: { state: SubagentState }) {
 			</span>
 		);
 	} else if (state === "waiting") {
-		glyph = <span className="text-caption text-status-in-review">{t("chat.subagent.state.waiting")}</span>;
+		glyph = <span className="text-caption text-status-in-review-text">{t("chat.subagent.state.waiting")}</span>;
 	} else if (state === "done") {
 		glyph = undefined;
 	} else if (state === "failed") {

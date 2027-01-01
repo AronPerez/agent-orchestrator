@@ -58,10 +58,10 @@ export function DecisionSyncRow({ host, peers, onChanged }: {
 					onCheckedChange={(next) => void toggle(next)}
 				/>
 			</SettingsRow>
-			{notEncrypted ? <p id={notEncryptedId} className="px-3 py-1 text-xs text-status-in-review">{t("settings.remoteHosts.notEncrypted")}</p> : null}
+			{notEncrypted ? <p id={notEncryptedId} className="px-3 py-1 text-xs text-status-in-review-text">{t("settings.remoteHosts.notEncrypted")}</p> : null}
 			{error ? <p className="px-3 py-1 text-xs text-error" role="alert">{error}</p> : null}
 			{warnings.length > 0 ? (
-				<div className="px-3 py-1 text-xs text-status-in-review" role="status">
+				<div className="px-3 py-1 text-xs text-status-in-review-text" role="status">
 					<p>{t("settings.remoteHosts.syncWarnings")}</p>
 					<ul className="mt-1 flex flex-col gap-0.5 font-mono">{warnings.map((link) => <li key={link}>{link}</li>)}</ul>
 				</div>
