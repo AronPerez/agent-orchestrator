@@ -7,6 +7,7 @@ import { ORCHESTRATOR_FOLLOW_UPS_FEATURE } from "../lib/cloud-offering";
 import { clientForSessionHost } from "../lib/host-clients";
 import { useCloudCp } from "./useCloudCp";
 import { useCloudOffering } from "./useCloudOffering";
+import { type FollowUpChange, type FollowUpInput, useFollowUpsManage } from "./useFollowUpsManage.fork";
 import type { OrchestratorTarget } from "./useProjectBot";
 
 /** A reminder or watch an orchestrator set up, the same from its daemon and from Orchestrator Cloud. */
@@ -19,6 +20,8 @@ export type OrchestratorFollowUp = {
 	event?: string;
 	/** A PR watch's pull request, as owner/repo#12. */
 	pr?: string;
+	/** The orchestrator set it for itself, not for the user. */
+	own?: true;
 	instruction: string;
 	status: "open" | "fired" | "canceled" | "timed_out" | "satisfied";
 	dueAt?: string;
@@ -45,6 +48,7 @@ function fromDaemon(f: DaemonFollowUp): OrchestratorFollowUp {
 		...(f.targetSessionId ? { workerSessionId: f.targetSessionId } : {}),
 		...(f.event || f.state ? { event: f.event || f.state } : {}),
 		...(f.targetKind === "pr" && f.relatedRef ? { pr: f.relatedRef } : {}),
+		...(f.requestedBy === "orchestrator" ? { own: true as const } : {}),
 		instruction: f.instruction,
 		status: f.status,
 		...(f.dueAt ? { dueAt: f.dueAt } : {}),
@@ -84,6 +88,9 @@ export type OrchestratorFollowUps = {
 	refetch: () => unknown;
 	/** Removes an open one; absent where they can't be changed from here. */
 	cancel?: (id: string) => void;
+	/** Sets one for the user, or changes an open one; each rejects with the refusal. Absent where the service can't. */
+	create?: (input: FollowUpInput) => Promise<void>;
+	edit?: (id: string, change: FollowUpChange) => Promise<void>;
 	/** The ones whose removal is being saved. */
 	canceling: readonly string[];
 	/** Why a removal failed, by the id it was for. */
@@ -104,12 +111,15 @@ export function useOrchestratorFollowUps(projectId: string, target: Orchestrator
 	const offered = !cloudOrgId || offering.features.includes(ORCHESTRATOR_FOLLOW_UPS_FEATURE);
 	// Kept per account in Cloud: the next person to sign in here may not be allowed to read them.
 	const active = enabled && offered && !readOnly && projectId !== "";
-	const key = orchestratorFollowUpsQueryKey(projectId, target, cloudOrgId ? userId ?? "" : "");
+	const allKey = orchestratorFollowUpsQueryKey(projectId, target, cloudOrgId ? userId ?? "" : "");
+	const manage = useFollowUpsManage(projectId, target, active && !cloudOrgId, allKey);
+	const own = manage.edit !== undefined;
+	const key = own ? [...allKey, "own"] : allKey;
 	const query = useQuery({
 		queryKey: key,
 		queryFn: async ({ signal }): Promise<OrchestratorFollowUp[]> => {
 			if (cloudOrgId) return (await cloudClient.listProjectFollowUps(cloudOrgId, projectId, { signal })).followUps.map(fromCloud);
-			const { data, error } = await clientForSessionHost(target.hostId).GET("/api/v1/projects/{id}/follow-ups", { params: { path: { id: projectId } }, signal });
+			const { data, error } = await clientForSessionHost(target.hostId).GET("/api/v1/projects/{id}/follow-ups", { params: { path: { id: projectId }, ...(own ? { query: { own } } : {}) }, signal });
 			// A host on an older version has none to list.
 			if (apiErrorCode(error) === "ROUTE_NOT_FOUND") return [];
 			if (error) throw error;
@@ -117,7 +127,7 @@ export function useOrchestratorFollowUps(projectId: string, target: Orchestrator
 		},
 		refetchInterval: ORCHESTRATOR_FOLLOW_UPS_REFRESH_MS,
 		retry: false,
-		enabled: active,
+		enabled: active && manage.settled,
 	});
 	const [canceling, setCanceling] = useState<readonly string[]>([]);
 	const [cancelErrors, setCancelErrors] = useState<ReadonlyMap<string, unknown>>(new Map());
@@ -147,8 +157,8 @@ export function useOrchestratorFollowUps(projectId: string, target: Orchestrator
 		available: offered,
 		failed: isError,
 		refetch: active ? refetch : noRefetch,
-		...(active ? { cancel: (id: string) => mutate(id) } : {}),
+		...(active ? { cancel: (id: string) => mutate(id), create: manage.create, edit: manage.edit } : {}),
 		canceling,
 		cancelErrors,
-	}), [active, cancelErrors, canceling, data, isError, mutate, offered, refetch]);
+	}), [active, cancelErrors, canceling, data, isError, manage.create, manage.edit, mutate, offered, refetch]);
 }

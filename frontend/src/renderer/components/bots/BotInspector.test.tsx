@@ -1,5 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ObservedBrowserAgentActivity } from "../../hooks/useBrowserView";
 import { Activity, useRef, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InspectorView } from "../../stores/ui-store";
@@ -7,17 +9,17 @@ import type { WorkspaceSession } from "../../types/workspace";
 import type { BotOps, BotView } from "./bot-ops";
 
 /** The home session's browser view: its id is empty until the view is found, and its page can outlive the preview. */
-const browser = vi.hoisted(() => ({ viewId: "browser:home-1", url: "" }));
+const browser = vi.hoisted(() => ({ viewId: "browser:home-1", url: "", agentBrowserActive: false, agentBrowserActivity: null as ObservedBrowserAgentActivity | null }));
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("../../hooks/useCloudCp", () => ({ useCloudCp: () => ({ ready: false }) }));
 vi.mock("../../hooks/useBrowserView", () => ({
-	useBrowserView: () => ({ viewId: browser.viewId, navState: { viewId: browser.viewId, url: browser.url }, openLink: vi.fn() }),
+	useBrowserView: () => ({ viewId: browser.viewId, navState: { viewId: browser.viewId, url: browser.url }, openLink: vi.fn(), agentBrowserActive: browser.agentBrowserActive, agentBrowserActivity: browser.agentBrowserActivity }),
 }));
 vi.mock("../BrowserPanel", () => ({ useBrowserAnnotationQueue: () => ({}) }));
 vi.mock("../SessionInspector", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../SessionInspector")>()),
-	SessionInspector: () => null,
+	SessionInspector: ({ view }: { view?: string }) => <div data-testid="inspector" data-view={view ?? ""} />,
 }));
 
 import { useUiStore } from "../../stores/ui-store";
@@ -47,38 +49,47 @@ const waits = () => Boolean(panel()?.agentViewsWaiting);
 let page: { open: boolean; setOpen: (open: boolean) => void };
 
 /** The page keeps whether its panel is open, as the route does. */
-function Page({ session, startOpen }: { session: WorkspaceSession; startOpen: boolean }) {
+function Page({ session, startOpen, hostId }: { session: WorkspaceSession; startOpen: boolean; hostId?: string }) {
 	const [open, setOpen] = useState(startOpen);
 	const splitRef = useRef<HTMLDivElement>(null);
 	page = { open, setOpen };
-	const inspector = useBotInspector({ bot, home: session, panelOpen: open, onPanelOpenChange: setOpen, setupActive: false, settledClosed: false, splitRef });
-	return <div ref={splitRef}>{inspector.enabled ? inspector.rail : null}</div>;
+	const inspector = useBotInspector({ bot, home: session, hostId, panelOpen: open, onPanelOpenChange: setOpen, setupActive: false, settledClosed: false, splitRef });
+	return <div ref={splitRef} data-testid="panel-open" data-open={String(open)}>
+		{inspector.enabled ? inspector.chat.browserHandoff : null}
+		{inspector.enabled ? inspector.rail : null}
+		<button type="button" onClick={() => setOpen(false)}>close panel</button>
+		<button type="button" onClick={() => setOpen(true)}>open panel</button>
+	</div>;
 }
 
-function openPage(width: number, { startOpen = false, session = home() } = {}) {
+function openPage(width: number, { startOpen = false, session = home(), hostId }: { startOpen?: boolean; session?: WorkspaceSession; hostId?: string } = {}) {
 	window.innerWidth = width;
 	const client = new QueryClient();
 	const tree = (next: WorkspaceSession, visible = true) => (
 		<QueryClientProvider client={client}>
 			<BotOpsProvider ops={ops}>
 				<Activity mode={visible ? "visible" : "hidden"}>
-					<Page session={next} startOpen={startOpen} />
+					<Page session={next} startOpen={startOpen} hostId={hostId} />
 				</Activity>
 			</BotOpsProvider>
 		</QueryClientProvider>
 	);
 	const view = render(tree(session));
-	return { show: (next: WorkspaceSession, visible?: boolean) => view.rerender(tree(next, visible)), leave: view.unmount };
+	return { ...view, show: (next: WorkspaceSession, visible?: boolean) => view.rerender(tree(next, visible)), leave: view.unmount };
 }
 const setPanelOpen = (open: boolean) => act(() => page.setOpen(open));
 
 beforeEach(() => {
 	browser.viewId = "browser:home-1";
 	browser.url = "";
+	browser.agentBrowserActive = false;
+	browser.agentBrowserActivity = null;
+	window.localStorage.removeItem("ao.inspector.tabs");
 	useUiStore.setState({ inspectorSessions: {} });
 });
 afterEach(() => {
 	window.innerWidth = originalWidth;
+	vi.restoreAllMocks();
 });
 
 describe("a web preview from the orchestrator on its own page", () => {
@@ -172,5 +183,115 @@ describe("a web preview from the orchestrator on its own page", () => {
 		show(previewed(1));
 		expect(page.open).toBe(false);
 		expect(waits()).toBe(true);
+	});
+});
+
+function renderHarness(home: WorkspaceSession, opts?: { hostId?: string; initialOpen?: boolean }) {
+	const view = openPage(1280, { session: home, hostId: opts?.hostId, startOpen: opts?.initialOpen });
+	return { ...view, rerenderHome: view.show };
+}
+
+describe("useBotInspector browser_run integration", () => {
+	beforeEach(() => {
+		browser.viewId = "browser:bot-home-1";
+		browser.agentBrowserActive = false;
+		browser.agentBrowserActivity = null;
+		useUiStore.setState({ inspectorSessions: {} });
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it("reveals Browser once per user message for browser_run, badges follow-up runs while closed, and clears unseen when reopened", async () => {
+		const home = { id: "bot-home-1", kind: "orchestrator", mode: "chat", lastUserMessageAt: "2026-12-30T10:00:00Z" } as WorkspaceSession;
+		const { rerenderHome } = renderHarness(home);
+
+		const run = (commandId: string, nextHome = home, opts?: { active?: boolean; phase?: "started" | "finished" }) => {
+			const active = opts?.active ?? true;
+			browser.agentBrowserActive = active;
+			browser.agentBrowserActivity = {
+				viewId: browser.viewId,
+				active,
+				action: "run",
+				phase: opts?.phase ?? "started",
+				commandId,
+				startObserved: true,
+			};
+			rerenderHome(nextHome);
+		};
+
+		run("bot-run-1");
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "true");
+		expect(screen.getByTestId("inspector")).toHaveAttribute("data-view", "browser");
+
+		await userEvent.click(screen.getByRole("button", { name: "close panel" }));
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "false");
+
+		run("bot-run-2");
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "false");
+		expect(useUiStore.getState().inspectorSessions["bot-home-1"]?.browserUnseen).toBe(true);
+
+		await userEvent.click(screen.getByRole("button", { name: "open panel" }));
+		expect(useUiStore.getState().inspectorSessions["bot-home-1"]?.browserUnseen).toBe(false);
+
+		await userEvent.click(screen.getByRole("button", { name: "close panel" }));
+		run("bot-run-2b", home, { active: false, phase: "finished" });
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "false");
+		expect(useUiStore.getState().inspectorSessions["bot-home-1"]?.browserUnseen).toBe(true);
+
+		await userEvent.click(screen.getByRole("button", { name: "open panel" }));
+		expect(useUiStore.getState().inspectorSessions["bot-home-1"]?.browserUnseen).toBe(false);
+
+		await userEvent.click(screen.getByRole("button", { name: "close panel" }));
+		expect(useUiStore.getState().inspectorSessions["bot-home-1"]?.browserUnseen).toBe(false);
+
+		run("bot-run-3", { ...home, lastUserMessageAt: "2026-12-30T10:01:00Z" });
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "true");
+	});
+
+	it("surfaces ComposerBrowserControl during a takeover hold on local bots and gives control back", async () => {
+		const giveBack = vi.spyOn(window.ao!.browser, "giveBack");
+		const home = { id: "bot-home-2", kind: "orchestrator", mode: "chat" } as WorkspaceSession;
+		browser.viewId = "browser:bot-home-2";
+		browser.agentBrowserActivity = {
+			viewId: "browser:bot-home-2",
+			active: false,
+			action: "run",
+			startObserved: false,
+			personControl: { holdId: "hold-9" },
+		};
+		renderHarness(home);
+
+		expect(screen.getByRole("status")).toHaveTextContent(/^You have controlGive back$/);
+		await userEvent.click(screen.getByRole("button", { name: "You have control. The agent is waiting." }));
+		expect(screen.getByTestId("panel-open")).toHaveAttribute("data-open", "true");
+		expect(screen.getByTestId("inspector")).toHaveAttribute("data-view", "browser");
+
+		await userEvent.click(screen.getByRole("button", { name: "Give back" }));
+		expect(giveBack).toHaveBeenCalledWith({ viewId: "browser:bot-home-2", holdId: "hold-9" });
+	});
+
+	it("omits browser takeover handoff for Cloud, remote-host, and terminated bots", () => {
+		browser.viewId = "browser:bot-home-3";
+		browser.agentBrowserActivity = {
+			viewId: "browser:bot-home-3",
+			active: false,
+			action: "run",
+			startObserved: false,
+			personControl: { holdId: "hold-1" },
+		};
+
+		const cloud = renderHarness({ id: "bot-home-3", kind: "orchestrator", mode: "chat", cloud: { orgId: "org-1" } } as WorkspaceSession);
+		expect(screen.queryByTestId("composer-browser-handoff")).not.toBeInTheDocument();
+		cloud.unmount();
+
+		const remote = renderHarness({ id: "bot-home-3", kind: "orchestrator", mode: "chat" } as WorkspaceSession, { hostId: "host-1" });
+		expect(screen.queryByTestId("composer-browser-handoff")).not.toBeInTheDocument();
+		remote.unmount();
+
+		act(() => useUiStore.setState({ inspectorSessions: {} }));
+		renderHarness({ id: "bot-home-3", kind: "orchestrator", mode: "chat", isTerminated: true } as WorkspaceSession);
+		expect(screen.queryByTestId("composer-browser-handoff")).not.toBeInTheDocument();
 	});
 });

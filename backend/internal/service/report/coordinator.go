@@ -107,9 +107,10 @@ type Coordinator struct {
 	// hold every wake would retry at once. Guarded by mu.
 	earlyHold map[domain.ReportLane]time.Time
 	// started prevents immediate retries of batches recovered after restart.
-	started  time.Time
-	events   DueEventSource
-	composer WakeComposer
+	started         time.Time
+	recoveryStarted time.Time
+	events          DueEventSource
+	composer        WakeComposer
 }
 
 // DueEvent is a scheduled wake, such as a follow-up timer, that is due and goes out with the next message.
@@ -259,6 +260,7 @@ func commitDueEvents(ctx context.Context, events []DueEvent, turnID string) {
 type CoordinatorDeps struct {
 	Store               DeliveryStore
 	Delivery            Delivery
+	ServiceStartedAt    time.Time
 	Now                 func() time.Time
 	NewToken            func() string
 	RetryDelay          time.Duration
@@ -298,6 +300,9 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 	if d.Logger == nil {
 		d.Logger = slog.Default()
 	}
+	if d.ServiceStartedAt.IsZero() {
+		d.ServiceStartedAt = d.Now().UTC()
+	}
 	return &Coordinator{
 		store:               d.Store,
 		delivery:            d.Delivery,
@@ -315,6 +320,7 @@ func NewCoordinator(d CoordinatorDeps) *Coordinator {
 		wake:                make(chan struct{}, 1),
 		earlyHold:           make(map[domain.ReportLane]time.Time),
 		started:             d.Now().UTC(),
+		recoveryStarted:     d.ServiceStartedAt,
 	}
 }
 
@@ -406,6 +412,10 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 	if err := c.returnUnreturned(ctx); err != nil {
 		return c.retryDelay, err
 	}
+	nextMoved, err := c.expireRecoveredMoves(ctx)
+	if err != nil {
+		return c.retryDelay, err
+	}
 	for {
 		if err := c.routeMoved(ctx); err != nil {
 			return c.retryDelay, err
@@ -416,7 +426,7 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 		}
 		if len(pending) == 0 {
 			clear(c.earlyHold)
-			return -1, nil
+			return c.movedRecoveryDelay(nextMoved, -1), nil
 		}
 		now := c.now().UTC()
 		lane := pending[0].Lane()
@@ -430,7 +440,7 @@ func (c *Coordinator) RunDue(ctx context.Context) (time.Duration, error) {
 				if wait > 0 && wait < delay {
 					delay = wait
 				}
-				return delay, nil
+				return c.movedRecoveryDelay(nextMoved, delay), nil
 			}
 			lane = early
 		}
@@ -1267,7 +1277,7 @@ func (b PreparedBatch) renderReports(out *strings.Builder, reports []domain.Repo
 			if f.Conditional() {
 				fmt.Fprintf(out, "\nYou asked to be woken when: %s", f.Instruction)
 			} else {
-				fmt.Fprintf(out, "\nYour follow-up for this: %s", f.Instruction)
+				fmt.Fprintf(out, "\nYour follow-up for this: %s", f.WakeInstruction())
 			}
 		}
 	}
@@ -1356,7 +1366,7 @@ func (b PreparedBatch) renderByWorker(out *strings.Builder, reports []domain.Rep
 				if f.Conditional() {
 					fmt.Fprintf(out, "\n  You asked to be woken when: %s", f.Instruction)
 				} else {
-					fmt.Fprintf(out, "\n  Your follow-up for this: %s", f.Instruction)
+					fmt.Fprintf(out, "\n  Your follow-up for this: %s", f.WakeInstruction())
 				}
 			}
 		}

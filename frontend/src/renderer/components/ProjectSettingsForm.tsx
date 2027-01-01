@@ -33,6 +33,7 @@ import { ProjectSettingsEditor, type ProjectAgentPickerProps, type ProjectSettin
 import { CloudProjectSettingsAdapter } from "./CloudProjectSettingsForm";
 import { OrchestratorObjectiveSettings } from "./projectbots/OrchestratorObjectiveSettings";
 import { OrchestratorLookSettings } from "./projectbots/OrchestratorLookSettings";
+import { LocalOrchestratorInstructions } from "./ProjectInstructionsSettings";
 import { OrchestratorReposSettings } from "./projectbots/OrchestratorReposSettings";
 import { SettingsRow } from "./settings/SettingsRow";
 import { Button } from "./ui/button";
@@ -64,6 +65,10 @@ export type ProjectSettingsSaveState = {
 	unsaveable?: boolean;
 	retry?: () => void;
 	reload?: () => void;
+	/** Saving the draft needs the user first: text to shorten, or a question to answer. */
+	blocked?: boolean;
+	/** The field being saved shows this state itself. */
+	shownInline?: boolean;
 };
 
 type ProjectSettingsFormProps = {
@@ -246,7 +251,17 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		setStopPrompt({ agent, answer: (stop) => { setStopPrompt(undefined); resolve(stop); } });
 	});
 	const persist = async (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => {
-		const snapshot = savedProject.current;
+		let snapshot = savedProject.current;
+		const client = hostId ? clientForHost(hostId) : apiClient;
+		if (snapshot.configRevision) {
+			const current = await client.GET("/api/v1/projects/{id}", { params: { path: { id: projectId } } });
+			if (current.error) throw apiErrorException(current.error);
+			if (current.data?.status !== "ok" || !current.data.project) throw new Error(t("settings.project.degraded"));
+			const latest = current.data.project as Project;
+			if (!latest.configRevision || snapshot.name !== latest.name || canonicalConfig(snapshot.config ?? {}) !== canonicalConfig(latest.config ?? {})) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			snapshot = latest;
+			savedProject.current = latest;
+		}
 		const config = snapshot.config ?? {};
 		void captureRendererEvent("ao.renderer.settings_save_requested", {
 			project_id: projectId,
@@ -343,6 +358,10 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 						disablePRFooter: values.attributionPRFooter === false || undefined,
 					}),
 				};
+		// The instructions save on their own, and this write replaces the whole config.
+		const latestConfig = snapshot.configRevision ? config : queryClient.getQueryData<Project>(projectQueryKey(projectId, hostId))?.config ?? config;
+		next.agentRules = latestConfig.agentRules;
+		next.orchestratorRules = latestConfig.orchestratorRules;
 		next.browserTemporary = values.browserTemporary || undefined;
 		if (asOrchestrator) {
 			next.digest = blankToUndefined({ ...config.digest, enabled: values.digestEnabled || undefined });
@@ -368,7 +387,6 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 			}
 			next.orchestrator = { ...next.orchestrator, agentConfig: { ...next.orchestrator?.agentConfig, model } };
 		}
-		const client = hostId ? clientForHost(hostId) : apiClient;
 		const renamedIdentity = asOrchestrator && displayName !== baseline.displayName.trim();
 		// First, so a name another orchestrator has stops the save before anything else changes.
 		if (renamedIdentity) {
@@ -402,8 +420,10 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 					if (!snapshot.config?.orchestrator?.agentConfig && after.orchestrator?.agentConfig && !Object.keys(after.orchestrator.agentConfig).length) delete after.orchestrator.agentConfig;
 				}
 			}
-			const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
-			if (canonical(before) !== canonical(after)) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			if (canonicalConfig(before) !== canonicalConfig(after)) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			next.agentRules = latest.config?.agentRules;
+			next.orchestratorRules = latest.config?.orchestratorRules;
+			next.routines = latest.config?.routines;
 			savedProject.current = latest;
 		}
 		const { data, error } = await client.PUT("/api/v1/projects/{id}", {
@@ -455,7 +475,12 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		decisionKinds={decisionKinds}
 		supportsExplicitReserved={supportsExplicitReserved}
 		look={asOrchestrator ? (nameField) => <OrchestratorLookSettings nameField={nameField} projectId={projectId} target={hostId ? { hostId } : {}} look={project.identity?.color} /> : undefined}
-		objective={asOrchestrator ? <OrchestratorObjectiveSettings projectId={projectId} target={hostId ? { hostId } : {}} identity={project.identity} onSaved={() => void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) })} /> : undefined}
+		objective={asOrchestrator ? <OrchestratorObjectiveSettings projectId={projectId} target={hostId ? { hostId } : {}} identity={project.identity} onSaved={(updated) => {
+			if (updated) queryClient.setQueryData(projectQueryKey(projectId, hostId), updated as Project);
+			void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) });
+		}} /> : undefined}
+		instructions={asOrchestrator ? <LocalOrchestratorInstructions field="orchestratorRules" project={project} hostId={hostId} /> : undefined}
+		workerInstructions={asOrchestrator ? <LocalOrchestratorInstructions field="agentRules" project={project} hostId={hostId} /> : undefined}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}
 		generalExtra={workspace && importableProject(workspace) ? <SettingsSection title={t("sessionImport.settingsTitle")} grouped>
 			<SettingsRow label={t("sessionImport.settingsLabel")} description={t("sessionImport.settingsDescription")}>
@@ -464,6 +489,14 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		</SettingsSection> : undefined}
 		renderAgent={(props) => <LocalAgentPicker {...props} projectId={projectId} hostId={hostId} agentsQuery={agentsQuery} />} />
 	</>;
+}
+
+function canonicalConfig(config: ProjectConfig) {
+	const routines = config.routines?.filter((routine) => !routine.objectiveManaged);
+	const value = { ...config, identity: config.identity?.name ? { name: config.identity.name } : undefined, routines: routines?.length ? routines : undefined };
+	delete value.agentRules;
+	delete value.orchestratorRules;
+	return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
 
 function LocalAgentPicker({ role, draft, value, invalid, onChange, projectId, hostId, agentsQuery }: ProjectAgentPickerProps & { projectId: string; hostId?: string; agentsQuery: ReturnType<typeof useAgentReadinessQuery> }) {

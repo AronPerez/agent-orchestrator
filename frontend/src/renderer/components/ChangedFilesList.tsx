@@ -9,7 +9,7 @@ export const CHANGED_FILES_SHOWN = 8;
 
 const statusMark: Record<WorkspaceFileSummary["status"], { letter: string; className: string; key: "added" | "modified" | "deleted" | "renamed" }> = {
 	added: { letter: "A", className: "text-success", key: "added" },
-	modified: { letter: "M", className: "text-status-in-review", key: "modified" },
+	modified: { letter: "M", className: "text-status-in-review-text", key: "modified" },
 	deleted: { letter: "D", className: "text-error", key: "deleted" },
 	renamed: { letter: "R", className: "text-status-merged", key: "renamed" },
 	unmodified: { letter: "M", className: "text-passive", key: "modified" },

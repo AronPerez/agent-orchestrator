@@ -45,6 +45,8 @@ type Seen struct {
 	ReportedCI string `json:"reportedCI,omitempty"`
 	// Needs is what a needs_user watch told already.
 	Needs Attention `json:"needs,omitzero"`
+	// Dismissed is set when the user removed the watch Orchestrator keeps on a worker's PR, so it is not set again.
+	Dismissed bool `json:"dismissed,omitempty"`
 }
 
 // WatchedPRRead is how reading one watched PR went.

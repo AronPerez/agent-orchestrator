@@ -181,7 +181,7 @@ WHERE turn.id IN (sqlc.slice(turn_ids)) AND turn.state IN ('failed', 'interrupte
 
 -- A move took this message out of the queue with its reports in the text. They
 -- stay claimed, still naming it, so that nothing sends them while it is away and
--- the next start puts them back (RequeueClaimedReports).
+-- a restart keeps them while the move is underway, for at most an hour.
 -- name: HoldReportsOfMovedTurn :exec
 UPDATE reports
 SET delivery_state = 'claimed', acknowledged_at = NULL, maybe_sent = 0,

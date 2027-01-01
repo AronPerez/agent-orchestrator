@@ -257,6 +257,8 @@ unconfirmed for `ao task wait`.
 In a terminal Claude Code orchestrator, what a person types while a turn is
 running is listed under that turn's request; `--json` gives it apart, as
 `followUps`.
+With `--host cloud`, a turn that took more messages while it ran shows each of
+them and everything the agent wrote in it.
 
 **Syntax:**
 ```

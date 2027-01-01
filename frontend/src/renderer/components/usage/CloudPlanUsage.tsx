@@ -48,7 +48,7 @@ const CREDIT_POLL_WINDOW_MS = 3 * 60_000;
 type ChartRange = (typeof CHART_RANGES)[number];
 
 /** Amber, outlined: upgrading is one fix among free ones. */
-const CAUTION_OUTLINE = "border-caution/60 text-caution hover:bg-caution/10 dark:hover:bg-caution/10";
+const CAUTION_OUTLINE = "border-caution/60 text-caution-text hover:bg-caution/10 dark:hover:bg-caution/10";
 
 export function CloudPlanUsage({ now, className }: { now: Date; className?: string }) {
 	const [pollUntil, setPollUntil] = useState(0);

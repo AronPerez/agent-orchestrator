@@ -35,6 +35,8 @@ import {
 } from "@/components/app-icons";
 import { useOrchestratorV2Cached } from "../hooks/useOrchestratorMode";
 import type { NeedsYouItem } from "../hooks/useNeedsYou";
+import type { OrchestratorFollowUp } from "../hooks/useOrchestratorFollowUps";
+import { followUpTimeText, isReminder } from "./bots/OrchestratorFollowUpLine";
 import { useSessionFilesReady } from "../hooks/useCloudWorkspaceReady";
 import { useMoveSession, useMoveTargets } from "../hooks/useMoveSession";
 import { useSessionCanvas } from "../hooks/useSessionCanvas";
@@ -76,6 +78,7 @@ import {
 } from "../types/workspace";
 import { PRAvatar } from "./PRComments";
 import { ArtifactThumbnail } from "./ArtifactThumbnail";
+import { WithArtifactView } from "./WithArtifactView";
 import { ArtifactSnapshotThumbnail } from "./ArtifactSnapshotThumbnail";
 import { ChangeCountDescription } from "./ChangedFilesList";
 import { useContinueHere } from "./cloud-suggestions/ContinueHereButton";
@@ -149,6 +152,9 @@ export type SessionQuickDetailsProps = {
 	onOpenSubagent?: (id: string) => void;
 	/** A bot's routines, one line each: its name, then when it runs. A row opens Summary, which says the rest. */
 	botRoutines?: readonly { id: string; name: string; scheduleText: string; paused?: boolean }[];
+	/** An orchestrator's reminders and watches: one row with how many are open and the next reminder's time. */
+	botFollowUps?: readonly OrchestratorFollowUp[];
+	onOpenFollowUps?: () => void;
 };
 
 /**
@@ -233,8 +239,10 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	needsYou,
 	onOpenNeedsYou,
 	botRoutines,
+	botFollowUps,
+	onOpenFollowUps,
 }: SessionQuickDetailsProps) {
-	const { t } = useTranslation();
+	const { t, i18n } = useTranslation();
 	const workerLabels = useWorkerLabels();
 	const copyToClipboard = useCopyToClipboard();
 	const hostId = hostIdProp ?? session.hostId;
@@ -248,6 +256,8 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	const [subagentsExpanded, setSubagentsExpanded] = useState(false);
 	const listedSubagents = useMemo(() => subagentsToList(botSubagents ?? []).filter(isUnfinished), [botSubagents]);
 	const [routinesExpanded, setRoutinesExpanded] = useState(false);
+	const openFollowUps = botFollowUps?.filter((f) => f.status === "open") ?? [];
+	const nextReminderAt = openFollowUps.flatMap((f) => (isReminder(f) && f.dueAt ? [f.dueAt] : [])).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
 
 	const artifactsUnseen = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.artifactsUnseen));
 
@@ -717,6 +727,22 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 					</div>
 				</>
 			) : null}
+			{openFollowUps.length > 0 ? (
+				<>
+					<div className="mx-2 my-1.5 border-t border-border" />
+					<QuickRow
+						arrow
+						icon={<Eye aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground group-hover:text-foreground" />}
+						label={t("followUps.panel.title")}
+						labelDetail={String(openFollowUps.length)}
+						meta={nextReminderAt ? t("quickDetails.nextReminder", { time: followUpTimeText(nextReminderAt, i18n.language) }) : undefined}
+						muted
+						onClick={() => onOpenFollowUps?.()}
+						stacked={Boolean(nextReminderAt)}
+						testId="quick-details-link-follow-ups"
+					/>
+				</>
+			) : null}
 			{botCard ? artifactsSection : null}
 		</div>
 	);
@@ -869,7 +895,7 @@ function QuickArtifactPreviewTile({
 				    every vsync for a card 129 px wide. */}
 				{row.kind === "html" && !row.cloud && (!row.hostId || row.hostId === LOCAL_HOST)
 					? <ArtifactSnapshotThumbnail key={`${row.rawUrl}:${row.inlineUrl}:${row.updatedAt}`} previewLive={previewLive} row={row} size="16:10" />
-					: <ArtifactThumbnail key={`${row.rawUrl}:${row.inlineUrl}:${row.updatedAt}`} previewLive={previewLive} row={row} />}
+					: <WithArtifactView key={`${row.rawUrl}:${row.inlineUrl}:${row.updatedAt}`} row={row}>{(view) => <ArtifactThumbnail previewLive={previewLive} row={row} view={view} />}</WithArtifactView>}
 			</span>
 			<span className="flex min-w-0 gap-1 text-caption text-muted-foreground group-hover:text-foreground">
 				<span className="truncate">{artifactTitle(artifact.name)}</span>
@@ -1263,6 +1289,7 @@ function QuickRow({
 		return () => controller.abort();
 	}, [menuLoading, pendingMenu]);
 	const [openEntries, setOpenEntries] = useState<MenuEntry[] | null>(null);
+	const arrowIcon = arrow ? <ChevronRight aria-hidden="true" className="size-icon-sm shrink-0 text-passive group-hover:text-muted-foreground" /> : null;
 	const row = (
 		<Pressable
 			className={cn(
@@ -1289,7 +1316,7 @@ function QuickRow({
 						</span>
 						{labelDetail ? <span className="shrink-0 text-muted-foreground group-hover:text-foreground">{labelDetail}</span> : null}
 					</span>
-					<span className="col-span-2 flex min-h-4 min-w-0 items-center justify-between gap-2 text-xs" data-quick-row-meta="">
+					<span className={cn("flex min-h-4 min-w-0 items-center justify-between gap-2 text-xs", arrow ? "col-start-2" : "col-span-2")} data-quick-row-meta="">
 						{meta ? <span className={cn("min-w-0", metaClassName ?? "text-passive group-hover:text-muted-foreground")}>{meta}</span> : <span />}
 						{metaEnd}
 					</span>
@@ -1301,13 +1328,13 @@ function QuickRow({
 					{labelDetail ? <span className="shrink-0 text-passive group-hover:text-muted-foreground">{labelDetail}</span> : null}
 				</span>
 			)}
-			{stacked ? null : <span className={cn("flex items-center gap-1.5", truncateMeta ? "min-w-0" : "shrink-0")}>
+			{stacked ? arrowIcon : <span className={cn("flex items-center gap-1.5", truncateMeta ? "min-w-0" : "shrink-0")}>
 				{badge ? <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" /> : null}
 				{meta ? <span className={cn("text-xs", truncateMeta && "truncate", metaClassName ?? "text-passive group-hover:text-muted-foreground")}>{meta}</span> : null}
 				{count !== undefined && count > 0 ? (
 					<span className="font-mono text-xs tabular-nums text-passive group-hover:text-muted-foreground">{count}</span>
 				) : null}
-				{arrow ? <ChevronRight aria-hidden="true" className="size-icon-sm text-passive group-hover:text-muted-foreground" /> : null}
+				{arrowIcon}
 			</span>}
 		</Pressable>
 	);
@@ -1609,10 +1636,10 @@ function QuickShowMore({ grouped = false, expanded, onToggle, testId }: { groupe
 	);
 }
 
-const NEEDS_YOU_LOOK: Record<NeedsYouItem["kind"], { icon: typeof Eye; tone: string; action: "approve" | "answer" | "review" | "merge" | "look" }> = {
+const NEEDS_YOU_LOOK: Record<NeedsYouItem["kind"], { icon: typeof Eye; tone: string; words?: string; action: "approve" | "answer" | "review" | "merge" | "look" }> = {
 	permission: { icon: ShieldQuestion, tone: "text-status-needs-you", action: "approve" },
-	question: { icon: CircleHelp, tone: "text-caution", action: "answer" },
-	review: { icon: Eye, tone: "text-caution", action: "review" },
+	question: { icon: CircleHelp, tone: "text-caution", words: "text-caution-text", action: "answer" },
+	review: { icon: Eye, tone: "text-caution", words: "text-caution-text", action: "review" },
 	merge: { icon: GitPullRequest, tone: "text-success", action: "merge" },
 	failed: { icon: CircleX, tone: "text-destructive", action: "look" },
 	stuck: { icon: CircleAlert, tone: "text-status-needs-you", action: "look" },
@@ -1659,6 +1686,7 @@ function NeedsYouRow({ item, onOpen, onOpenPR, tooltipSide }: {
 	const { t } = useTranslation();
 	const look = NEEDS_YOU_LOOK[item.kind];
 	const Icon = look.icon;
+	const words = look.words ?? look.tone;
 	const title = item.title || t(`needsYou.untitled.${item.kind}`);
 	const action = t(`needsYou.action.${look.action}`);
 	const { prUrl } = item;
@@ -1683,7 +1711,7 @@ function NeedsYouRow({ item, onOpen, onOpenPR, tooltipSide }: {
 								{prNumber ? <span className="shrink-0 whitespace-pre tabular-nums">{t("pr.others.short", { number: prNumber })}<span className="text-passive">{" · "}</span></span> : null}
 								<span className="truncate">{item.sessionName}</span>
 								{wait ? <span className="shrink-0 whitespace-pre text-passive">{item.sessionName ? ` · ${wait}` : wait}</span> : null}
-								<span aria-hidden={prUrl ? true : undefined} className={cn("ml-auto shrink-0 pl-2", prUrl ? "invisible" : look.tone)}>{action}</span>
+								<span aria-hidden={prUrl ? true : undefined} className={cn("ml-auto shrink-0 pl-2", prUrl ? "invisible" : words)}>{action}</span>
 							</span>
 						</span>
 					</Pressable>
@@ -1693,7 +1721,7 @@ function NeedsYouRow({ item, onOpen, onOpenPR, tooltipSide }: {
 			{prUrl ? (
 				<Pressable
 					aria-label={t("needsYou.openPR", { action, title })}
-					className={cn("absolute right-1 bottom-1 rounded-sm px-1.5 py-1 text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring/60", look.tone)}
+					className={cn("absolute right-1 bottom-1 rounded-sm px-1.5 py-1 text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring/60", words)}
 					onClick={(event) => onOpenPR(prUrl, event)}
 				>
 					{action}
