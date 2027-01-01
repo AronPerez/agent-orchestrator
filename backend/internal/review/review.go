@@ -2554,10 +2554,8 @@ func (e *Engine) terminateReviewer(ctx stdctx.Context, workerID domain.SessionID
 		return TerminateResult{}, err
 	}
 	mu := e.workerMutex(workerID)
-	if !archive {
-		allowWakes := mu.stopWakes()
-		defer allowWakes()
-	}
+	allowWakes := mu.stopWakes()
+	defer allowWakes()
 	mu.Lock()
 	defer mu.Unlock()
 	reviews, err := e.store.ListReviewsBySession(ctx, workerID)
