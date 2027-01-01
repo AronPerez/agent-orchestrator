@@ -32,7 +32,7 @@ import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { Trans, useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
 import { createPortal } from "react-dom";
-import { Activity, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
+import { Activity, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode, type RefObject } from "react";
 import {
 	InspectorActivityTimelineView,
 	InspectorPullRequestCardView,
@@ -313,7 +313,9 @@ export const SessionInspector = memo(function SessionInspector({
 	sessionTabs,
 	subagentTabs,
 	cloudDesktopOffered = false,
+	inspectorToggleRef,
 }: {
+	inspectorToggleRef?: RefObject<HTMLButtonElement | null>;
 	/** The control plane offers Cloud Desktop (offering.features cloud-desktop): the Desktop tab shows, and polls, only then. Null until the offering is read. */
 	cloudDesktopOffered?: boolean | null;
 	/** An orchestrator's rail has Summary, Browser, and contextual Artifacts. */
@@ -975,6 +977,38 @@ export const SessionInspector = memo(function SessionInspector({
 	}, [closeInspectorTab, onViewChange, openInspectorTab, uiSessionId]);
 	const closeSidebarRef = useRef(closeSidebar);
 	closeSidebarRef.current = closeSidebar;
+	const inspectorRef = useRef<HTMLDivElement>(null);
+	const pendingCloseFocus = useRef<{ target: InspectorView; last: boolean } | null>(null);
+	const restoredTabFocus = useRef<HTMLElement | null>(null);
+	useLayoutEffect(() => {
+		const pending = pendingCloseFocus.current;
+		const inspector = inspectorRef.current;
+		if (!inspector) return;
+		const restored = restoredTabFocus.current;
+		if (restored && !restored.isConnected && document.activeElement === document.body) {
+			const selected = inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+			if (selected) {
+				selected.focus();
+				restoredTabFocus.current = selected;
+			}
+		} else if (restored && document.activeElement !== restored) {
+			restoredTabFocus.current = null;
+		}
+		if (!pending) return;
+		const active = document.activeElement;
+		const activeTab = active?.closest<HTMLElement>('[data-testid^="inspector-tab-"]');
+		if (active !== document.body && active?.isConnected && activeTab?.dataset.testid !== `inspector-tab-${pending.target}` && !active.closest('[hidden], [inert], [aria-hidden="true"]')) {
+			pendingCloseFocus.current = null;
+			return;
+		}
+		if (!pending.last && [...inspector.querySelectorAll<HTMLElement>("[data-testid]")].some((element) => element.dataset.testid === `inspector-tab-${pending.target}`)) return;
+		pendingCloseFocus.current = null;
+		const destination = pending.last
+			? inspectorToggleRef?.current ?? inspector.closest('[data-testid="session-detail"]')?.querySelector<HTMLElement>('[data-telemetry-id="topbar.inspector"]')
+			: inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+		destination?.focus();
+		restoredTabFocus.current = pending.last ? null : destination ?? null;
+	});
 	const nothingLeft = shownTab === undefined && requestedView !== "summary";
 	const openedByHand = useRef({ key: uiKey, visible: isInspectorVisible, waiting: false });
 	useEffect(() => {
@@ -1007,6 +1041,9 @@ export const SessionInspector = memo(function SessionInspector({
 			void browserView.closeTab(closingBrowserTabId);
 		}
 		const nextTabIds = openTabIds.filter((id) => !matchesTarget(id));
+		if (inspectorRef.current?.contains(document.activeElement) && document.activeElement) {
+			pendingCloseFocus.current = { target, last: nextTabIds.length === 0 };
+		}
 		if (!closingBrowserTabId) {
 			closedTabsRef.current = [...closedTabsRef.current.filter((id) => id !== target), target].slice(-20);
 		}
@@ -1439,7 +1476,7 @@ export const SessionInspector = memo(function SessionInspector({
 		// see-through hole for the live browser page when the compositor's
 		// shell is raised for an overlay). `contents` keeps this wrapper out of
 		// layout/flex entirely — it exists purely as a CSS selector anchor.
-		<div className="session-inspector contents">
+		<div className="session-inspector contents" ref={inspectorRef}>
 			<SharedSelectionsContext.Provider value={shared.selections}>
 			<InspectorPanelVisibleContext.Provider value={isInspectorVisible}>
 			<SessionInspectorShellView

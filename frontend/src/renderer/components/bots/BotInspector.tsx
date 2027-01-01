@@ -60,7 +60,8 @@ type BotBrowserControlState = {
  * task opened), so each follows the other. Until the home session is
  * read, `enabled` is false and the page keeps the bot panel alone.
  */
-export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChange, setupActive, settledClosed, splitRef }: {
+export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChange, setupActive, settledClosed, splitRef, inspectorToggleRef }: {
+	inspectorToggleRef?: RefObject<HTMLButtonElement | null>;
 	bot: BotView;
 	home?: WorkspaceSession;
 	hostId?: string;
@@ -313,6 +314,7 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
 		),
 		rail: (
 			<BotInspectorRail
+				inspectorToggleRef={inspectorToggleRef}
 				artifactRequest={artifactRequests[uiKey] ?? null}
 				home={home}
 				hostId={hostId}
@@ -349,7 +351,8 @@ export function useBotInspector({ bot, home, hostId, panelOpen, onPanelOpenChang
  * `ao preview`, `ao browser`, or `browser_run` reveals or badges the tab and
  * surfaces takeover handoff controls above the composer, as on the session page.
  */
-function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, sideChatTabs, sideChatView, subagentsView, artifactRequest, onArtifactRequestConsumed, onOpenArtifact, onRevealBrowser, onBrowserControl, onBrowserLink, prSessions, sessionTabs, subagentTabs }: {
+function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, sideChatTabs, sideChatView, subagentsView, artifactRequest, onArtifactRequestConsumed, onOpenArtifact, onRevealBrowser, onBrowserControl, onBrowserLink, prSessions, sessionTabs, subagentTabs, inspectorToggleRef }: {
+	inspectorToggleRef?: RefObject<HTMLButtonElement | null>;
 	home: WorkspaceSession;
 	hostId?: string;
 	panelOpen: boolean;
@@ -451,6 +454,7 @@ function BotInspectorRail({ home, hostId, panelOpen, settledClosed, summaryTab, 
 	}, [browserEmpty, previewWaiting, uiKey]);
 	return (
 		<SessionInspector
+			inspectorToggleRef={inspectorToggleRef}
 			orchestrator
 			session={home}
 			hostId={hostId}

@@ -387,6 +387,7 @@ export function SessionInspectorShellView({
 															!selected && "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 in-data-dragging:pointer-events-auto in-data-dragging:opacity-100",
 														)}
 														data-testid={`inspector-close-tab-${tab.id}`}
+														onMouseDown={(event) => event.preventDefault()}
 														onClick={(event) => {
 															event.stopPropagation();
 															onCloseTab?.(tab.id);

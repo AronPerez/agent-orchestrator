@@ -1,4 +1,4 @@
-import { Activity, useState } from "react";
+import { Activity, createRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -10717,6 +10717,114 @@ describe("SessionInspector without the PR view", () => {
 });
 
 describe("SessionInspector modular sidebar", () => {
+  it("returns focus when closing a session tab from its message box", async () => {
+    const user = userEvent.setup();
+    leaveInspectorShortcutScope();
+    const worker = session([], { id: "worker-a", title: "Worker chat" });
+    function Controlled() {
+      const [view, setView] = useState<NonNullable<ComponentProps<typeof SessionInspector>["view"]>>("session:worker-a");
+      return <SessionInspector isInspectorVisible onViewChange={setView} orchestrator session={session([])} sessionTabs={{ sessions: [worker], pending: false, render: () => <input aria-label="Worker message" />, onOpenPage: vi.fn() }} view={view} />;
+    }
+    renderWithQuery(<div data-testid="panel-inspector"><Controlled /></div>);
+    const input = await screen.findByRole("textbox", { name: "Worker message" });
+    await user.click(input);
+    act(() => runAppShortcut({ id: "close-shell-terminal" }));
+    expect(input.isConnected).toBe(false);
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
+  it.each([false, true])("moves focus after shortcut closes the active panel; last=%s", async (last) => {
+    const user = userEvent.setup();
+    leaveInspectorShortcutScope();
+    renderWithQuery(<div data-testid="session-detail"><button data-telemetry-id="topbar.inspector">Panel</button><div data-testid="panel-inspector"><SessionInspector isInspectorVisible filesView={<input aria-label="Files search" />} session={session([], { outputType: "pr" })} /></div></div>);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    if (last) fireEvent.click(screen.getByRole("button", { name: "Close Summary" }));
+    await user.click(screen.getByRole("textbox", { name: "Files search" }));
+    act(() => runAppShortcut({ id: "close-shell-terminal" }));
+    expect(last ? screen.getByRole("button", { name: "Panel" }) : screen.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
+  it.each(["left", "middle"])("keeps panel field focus when a background tab closes with %s click", async (button) => {
+    const user = userEvent.setup();
+    renderWithQuery(<SessionInspector filesView={<input aria-label="Files search" />} session={session([], { outputType: "pr" })} />);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    const search = screen.getByRole("textbox", { name: "Files search" });
+    await user.type(search, "unsent search");
+    if (button === "left") {
+      fireEvent.mouseDown(screen.getByRole("button", { name: "Close Summary" }), { button: 0 });
+      fireEvent.click(screen.getByRole("button", { name: "Close Summary" }));
+    } else {
+      const frame = screen.getByTestId("inspector-tab-summary");
+      fireEvent.mouseDown(frame, { button: 1 });
+      fireEvent(frame, new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    }
+    expect(search).toHaveFocus();
+    expect(search).toHaveValue("unsent search");
+  });
+
+  it("returns keyboard focus to the selected tab after closing a tab", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<SessionInspector session={session([], { outputType: "pr" })} />);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    screen.getByRole("button", { name: "Close Files" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
+  it("returns focus to the selected tab when a background tab closes", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<SessionInspector session={session([], { outputType: "pr" })} />);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    screen.getByRole("button", { name: "Close Summary" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Files" })).toHaveFocus();
+  });
+
+  it("keeps focus outside the panel when its close button is clicked", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<><input aria-label="Message" /><SessionInspector session={session([], { outputType: "pr" })} /></>);
+    await user.click(screen.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    const message = screen.getByRole("textbox", { name: "Message" });
+    message.focus();
+    await user.click(screen.getByRole("button", { name: "Close Files" }));
+    await user.keyboard("x");
+    expect(message).toHaveFocus();
+    expect(message).toHaveValue("x");
+  });
+
+  it("focuses the panel toggle when its last tab closes by keyboard", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<div data-testid="session-detail"><button data-telemetry-id="topbar.inspector">Panel</button><SessionInspector isInspectorVisible session={session([], { outputType: "pr" })} /></div>);
+    screen.getByRole("button", { name: "Close Summary" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Panel" })).toHaveFocus();
+  });
+
+  it("focuses the orchestrator panel toggle outside the inspector container", async () => {
+    const user = userEvent.setup();
+    const toggle = createRef<HTMLButtonElement>();
+    renderWithQuery(<><button ref={toggle}>Orchestrator panel</button><SessionInspector inspectorToggleRef={toggle} isInspectorVisible orchestrator session={session([], { outputType: "pr" })} /></>);
+    screen.getByRole("button", { name: "Close Summary" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Orchestrator panel" })).toHaveFocus();
+  });
+
+  it("returns focus within the same session when two panels are open", async () => {
+    const user = userEvent.setup();
+    renderWithQuery(<><div data-testid="first-panel"><SessionInspector session={session([], { id: "first", outputType: "pr" })} /></div><div data-testid="second-panel"><SessionInspector session={session([], { id: "second", outputType: "pr" })} /></div></>);
+    const second = within(screen.getByTestId("second-panel"));
+    await user.click(second.getByTestId("inspector-add-tab"));
+    await user.click(screen.getByTestId("inspector-launcher-item-files"));
+    second.getByRole("button", { name: "Close Files" }).focus();
+    await user.keyboard("{Enter}");
+    expect(second.getByRole("tab", { name: "Summary" })).toHaveFocus();
+  });
+
   it("shows closable tabs and a panel launcher outside Developer mode", async () => {
     renderWithQuery(<SessionInspector session={session([], { outputType: "pr" })} />);
 
@@ -11350,6 +11458,10 @@ describe("SessionInspector modular sidebar", () => {
     const reorderTabs = vi.fn<(orderedIds: string[]) => void>();
     let resolveOpenTab!: () => void;
     const openTabGate = new Promise<void>((resolve) => { resolveOpenTab = resolve; });
+    let resolveCloseTab!: () => void;
+    const closeTabGate = new Promise<void>((resolve) => { resolveCloseTab = resolve; });
+    let resolveSecondClose!: () => void;
+    const secondCloseGate = new Promise<void>((resolve) => { resolveSecondClose = resolve; });
     type BrowserViewProp = NonNullable<ComponentProps<typeof SessionInspector>["browserView"]>;
     type AnnotationQueueProp = NonNullable<ComponentProps<typeof SessionInspector>["browserAnnotationQueue"]>;
     const annotationQueue: AnnotationQueueProp = {
@@ -11422,18 +11534,22 @@ describe("SessionInspector modular sidebar", () => {
     useUiStore.getState().setInspectorView(key, "browser");
 
     let setActivity!: (activity: BrowserViewProp["agentBrowserActivity"]) => void;
+    let removeBrowserTabs!: () => void;
     function Controlled() {
       const [activity, setActivityState] = useState<BrowserViewProp["agentBrowserActivity"]>(null);
       setActivity = setActivityState;
       const view = useUiStore((state) => state.inspectorSessions[key]?.view ?? "summary");
       const visible = useUiStore((state) => state.inspectorSessions[key]?.isOpen === true);
       const [browserTabs, setBrowserTabs] = useState(initialTabs);
+      removeBrowserTabs = () => setBrowserTabs([]);
       const [activeId, setActiveId] = useState("t1");
       selectTab.mockImplementation(async (tabId: string) => {
         setActiveId(tabId);
         setBrowserTabs((prev) => prev.map((tab) => ({ ...tab, active: tab.id === tabId })));
       });
       closeTab.mockImplementation(async (tabId: string) => {
+        if (tabId === "t3") await closeTabGate;
+        if (tabId === "t2") await secondCloseGate;
         setBrowserTabs((prev) => {
           const next = prev.filter((tab) => tab.id !== tabId);
           setActiveId((cur) => (cur === tabId ? (next[0]?.id ?? "") : cur));
@@ -11461,7 +11577,7 @@ describe("SessionInspector modular sidebar", () => {
       );
     }
 
-    renderWithQuery(<Controlled />);
+    renderWithQuery(<><input aria-label="Outside panel" /><Controlled /></>);
 
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual([
       "Summary",
@@ -11529,14 +11645,23 @@ describe("SessionInspector modular sidebar", () => {
     await userEvent.click(screen.getByRole("tab", { name: "Log in - Calendly" }));
     expect(document.activeElement).not.toBe(within(screen.getByTestId("inspector-toolbar")).getByRole("textbox", { name: "Browser URL" }));
 
-    await userEvent.click(screen.getByRole("button", { name: "Close Docs" }));
+    screen.getByRole("button", { name: "Close Docs" }).focus();
+    await userEvent.keyboard("{Enter}");
     expect(closeTab).toHaveBeenCalledWith("t3");
-    await userEvent.click(screen.getByRole("button", { name: "Close Sign in - Google" }));
+    screen.getByRole("textbox", { name: "Outside panel" }).focus();
+    await act(async () => { resolveCloseTab(); await closeTabGate; });
+    expect(screen.getByRole("textbox", { name: "Outside panel" })).toHaveFocus();
+    screen.getByRole("button", { name: "Close Sign in - Google" }).focus();
+    await userEvent.keyboard("{Enter}");
     expect(closeTab).toHaveBeenCalledWith("t2");
+    await act(async () => { resolveSecondClose(); await secondCloseGate; });
     expect(screen.getAllByRole("tab").map((tab) => tab.textContent?.trim())).toEqual([
       "Summary",
       "Log in - Calendly",
     ]);
     expect(screen.getByRole("tab", { name: "Log in - Calendly" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tab", { name: "Log in - Calendly" })).toHaveFocus();
+    act(() => removeBrowserTabs());
+    await waitFor(() => expect(screen.getByRole("tab", { name: "Summary" })).toHaveFocus());
   });
 });
