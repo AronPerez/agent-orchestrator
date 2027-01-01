@@ -116,7 +116,7 @@ export function SwarmWorkerRows({ draftId, hostId, projectId, limited, defaultAg
 								<TooltipContent className="max-w-sm whitespace-pre-wrap wrap-anywhere">{worker.task}</TooltipContent>
 							</Tooltip>
 							{worker.task && (
-								<span aria-hidden="true" className="pointer-events-none absolute inset-0 line-clamp-2 bg-(--composer-bg-solid) text-body leading-6 whitespace-pre-wrap wrap-anywhere text-foreground peer-focus:hidden">
+								<span aria-hidden="true" className="pointer-events-none absolute inset-0 line-clamp-2 bg-(--composer-bg) text-body leading-6 whitespace-pre-wrap wrap-anywhere text-foreground peer-focus:hidden">
 									{worker.task}
 								</span>
 							)}
