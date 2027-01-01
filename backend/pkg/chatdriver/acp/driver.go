@@ -1023,7 +1023,7 @@ func (d *Driver) openNewSession(
 	conv.setPlanMode(d.planMode(init))
 	conv.setSessionPreamble(d.sessionPreamble(init, launchCfg))
 	if err := d.applyLaunchSessionOptions(ctx, conv, launchCfg); err != nil {
-		return errors.Errorf("configure ACP session: %w", err)
+		return errors.Errorf("configure ACP session: %w", conv.startRefusal(settings, err))
 	}
 	settingsStarted := time.Now()
 	err = conv.applyTurnSettings(ctx, settings)
@@ -1034,7 +1034,7 @@ func (d *Driver) openNewSession(
 		// does not implement the runtime ACP setters returns -32601; tolerate it
 		// at session start so those bindings can still open a session.
 		if !errors.Is(err, ErrACPSetterUnsupported) {
-			return errors.Errorf("configure ACP session: %w", err)
+			return errors.Errorf("configure ACP session: %w", conv.startRefusal(settings, err))
 		}
 	}
 	return nil
@@ -1402,6 +1402,7 @@ func (d *Driver) resumeSession(
 	}
 	if err := applyResumeSettings(ctx, conv, cfg); err != nil {
 		conv.discard()
+		err = conv.startRefusal(ports.ChatTurnSettings{Approval: cfg.Permissions}, err)
 		return nil, errors.Errorf("%w: configure ACP session: %w", ports.ErrChatResumeFailed, usageLimitedOr(err))
 	}
 	if historyConversation != nil {

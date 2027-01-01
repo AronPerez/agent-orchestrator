@@ -28,9 +28,27 @@ func answeredRefusal(id, value string, err error) error {
 
 // plainRefusal words a refused effort, model or permission setting for the user.
 func (c *conversation) plainRefusal(settings ports.ChatTurnSettings, err error) error {
+	refused := c.refusedSetting(settings, err)
+	if refused == nil {
+		return err
+	}
+	return errors.WithStack(refused)
+}
+
+// startRefusal marks err with the setting the chat's start was refused on.
+func (c *conversation) startRefusal(settings ports.ChatTurnSettings, err error) error {
+	refused := c.refusedSetting(settings, err)
+	if refused == nil {
+		return err
+	}
+	return &ports.ChatStartRefusedError{Setting: refused.Setting, Value: refused.Value, Cause: err}
+}
+
+// refusedSetting names the effort, model or permission setting err refused, or nil.
+func (c *conversation) refusedSetting(settings ports.ChatTurnSettings, err error) *ports.ChatSettingRefusedError {
 	var refusal *settingRefusal
 	if !errors.As(err, &refusal) {
-		return err
+		return nil
 	}
 	refused := &ports.ChatSettingRefusedError{Value: c.choiceName(refusal.id, refusal.value), Cause: err}
 	switch refusal.id {
@@ -49,12 +67,12 @@ func (c *conversation) plainRefusal(settings ports.ChatTurnSettings, err error) 
 			refused.Value = c.approvalName(settings.Approval)
 		}
 	default:
-		return err
+		return nil
 	}
 	if refused.Value == "" {
 		refused.Value = refusal.value
 	}
-	return errors.WithStack(refused)
+	return refused
 }
 
 // choiceName is the name the session's catalog shows for a value, or "".

@@ -313,6 +313,10 @@ def start(parent, binary):
     real_state = (Path.home() / ".ao").resolve()
     if beneath(path, real_state) or not path.is_file() or not os.access(path, os.X_OK):
         raise Refused("expected an executable lab binary outside real service state")
+    store = parent / "dependencies"
+    for folder in (store, store / "npm-cache", store / ".ao-cache-v2", store / ".ao-cache-v2" / "node_modules"):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        private_dir(folder)
     root = Path(tempfile.mkdtemp(prefix="lab-", dir=parent))
     for name in STATE_DIRS:
         (root / name).mkdir(mode=0o700)
@@ -330,6 +334,8 @@ def start(parent, binary):
         "AO_PORT": str(port),
         "AO_TELEMETRY_REMOTE": "off",
         "AO_HARNESS_UPDATE_CHECKS": "off",
+        "AO_WARM_DIR": str(store),
+        "npm_config_cache": str(store / "npm-cache"),
     }
     boot = boot_id()
     lock = os.open(root / "lock", os.O_RDONLY | os.O_CREAT | os.O_EXCL, 0o600)

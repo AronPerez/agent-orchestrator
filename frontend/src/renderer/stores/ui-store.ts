@@ -351,6 +351,8 @@ export type UiState = {
 	newChatSending: boolean;
 	startingStandaloneTitle?: string;
 	settingsModal: SettingsModal | null;
+	/** A Search pick closed Settings, which it does before Search closes: the keyboard stays with the pick and does not go back to what opened Settings. */
+	settingsLeftFromSearch: boolean;
 	accountLogin: string | null;
 	themePreference: ThemePreference;
 	/** Resolved light/dark for React consumers; may track OS while preference is system. */
@@ -916,6 +918,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	isCommandPaletteOpen: false,
 	newChatSending: false,
 	settingsModal: null,
+	settingsLeftFromSearch: false,
 	accountLogin: null,
 	themePreference: initialThemePreference,
 	resolvedTheme: resolveTheme(initialThemePreference),
@@ -1249,6 +1252,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 	closeUpdateInstallPrompt: () => set({ updateInstallPromptOpen: false }),
 	openGlobalSettings: (section, options) => set((state) => ({
 		accountLogin: options?.loginAccountId ?? null,
+		settingsLeftFromSearch: false,
 		settingsModal: {
 			scope: "global",
 			section,
@@ -1285,7 +1289,7 @@ export const useUiStore = create<UiState>((set, get) => ({
 		accountLogin: null,
 		settingsModal: state.settingsModal?.scope === "global" ? state.settingsModal.returnTo ?? null : null,
 	})),
-	leaveSettings: () => set({ accountLogin: null, settingsModal: null }),
+	leaveSettings: () => set((state) => ({ accountLogin: null, settingsModal: null, settingsLeftFromSearch: state.isCommandPaletteOpen })),
 	loginReturn: null,
 	startLoginReturn: (intent) => set({ loginReturn: intent }),
 	completeLoginReturn: (agentId, hostId, accountId) => set((state) => {
