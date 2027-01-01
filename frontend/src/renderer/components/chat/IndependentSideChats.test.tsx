@@ -9,7 +9,6 @@ import type { DictationEvent } from "../../../shared/dictation";
 import { appI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui-store";
 import { setDictationStreaming } from "../../lib/dictation-preferences";
-import { appI18n } from "../../i18n";
 
 const dictation = vi.hoisted(() => ({
 	listeners: new Set<(event: DictationEvent) => void>(),
