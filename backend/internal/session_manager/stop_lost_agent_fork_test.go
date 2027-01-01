@@ -22,6 +22,7 @@ type countingLauncher struct {
 type movingLostChat struct {
 	*movedChat
 	lost *countingLauncher
+	t    *testing.T
 }
 
 func (c *movingLostChat) StopChat(ctx context.Context, id domain.SessionID) error {
@@ -29,12 +30,15 @@ func (c *movingLostChat) StopChat(ctx context.Context, id domain.SessionID) erro
 }
 
 func (c *movingLostChat) SettleLostAgent(ctx context.Context, id domain.SessionID) error {
+	if len(c.queue) != 0 {
+		c.t.Errorf("settled before taking queued messages: %+v", c.queue)
+	}
 	return c.lost.SettleLostAgent(ctx, id)
 }
 
 func TestARefusedMoveKeepsTheLostAgentsQueue(t *testing.T) {
 	m, store, launcher := newMoveOfALostAgent(t, false)
-	chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher}
+	chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher, t: t}
 	m.chat = chat
 	for range 2 {
 		if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); !errors.Is(err, ErrRestartRequired) {
@@ -53,7 +57,7 @@ func TestAMoveOfAStoppedChatKeepsItsQueueAfterTheStop(t *testing.T) {
 	for _, failHold := range []bool{false, true} {
 		t.Run(map[bool]string{false: "hold succeeds", true: "hold fails then succeeds"}[failHold], func(t *testing.T) {
 			m, _, launcher := newMoveOfALostAgent(t, true)
-			chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher}
+			chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher, t: t}
 			m.chat = chat
 			if failHold {
 				chat.cancelErr = errors.New("hold failed")
@@ -73,6 +77,50 @@ func TestAMoveOfAStoppedChatKeepsItsQueueAfterTheStop(t *testing.T) {
 				t.Fatalf("stops = %d, settled = %+v", launcher.stops, launcher.settled)
 			}
 		})
+	}
+}
+
+func TestAMoveOfAStoppedChatWhileAnExitIsInProgress(t *testing.T) {
+	m, _, _ := newMoveOfALostAgent(t, true)
+	if err := m.beginAgentOperation(ctx, "mer-1", agentOperationExit); err != nil {
+		t.Fatal(err)
+	}
+	defer m.endAgentOperation("mer-1", agentOperationExit)
+	if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); !errors.Is(err, ErrAgentExitInProgress) {
+		t.Fatalf("move = %v, want exit in progress", err)
+	}
+}
+
+func TestAMoveOfANormallyExitedChat(t *testing.T) {
+	m, _, launcher := newMoveOfALostAgent(t, true)
+	if err := os.RemoveAll(filepath.Join(m.dataDir, "chat-hosts", "mer-1")); err != nil {
+		t.Fatal(err)
+	}
+	chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}}, lost: launcher, t: t}
+	m.chat = chat
+	if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); err != nil {
+		t.Fatal(err)
+	}
+	if launcher.stops != 0 || len(chat.queue) != 0 {
+		t.Fatalf("stops = %d, queue = %+v", launcher.stops, chat.queue)
+	}
+}
+
+func TestAMoveReleasesTheExitOperationBeforeBundling(t *testing.T) {
+	m, _, launcher := newMoveOfALostAgent(t, true)
+	chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}}, lost: launcher, t: t}
+	m.chat = chat
+	ws := m.workspace.(*moveWorkspace)
+	ws.bundle = func(path string) error {
+		if err := m.beginAgentOperation(ctx, "mer-1", agentOperationExit); err != nil {
+			t.Errorf("exit operation still held during bundle: %v", err)
+		} else {
+			m.endAgentOperation("mer-1", agentOperationExit)
+		}
+		return writeBundle(path)
+	}
+	if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); err != nil {
+		t.Fatal(err)
 	}
 }
 
