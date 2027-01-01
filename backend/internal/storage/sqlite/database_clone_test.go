@@ -412,11 +412,11 @@ func killedWriterDataDir(t *testing.T) string {
 	return dir
 }
 
-// useSomeClone stands in for the clone where the platform has none. Closing ao.db
+// useSomeClone stands in for the clone where the tests have no real one. Closing ao.db
 // drops this process's locks on it, so that waits for the end of the test.
 func useSomeClone(t *testing.T) {
 	t.Helper()
-	if platformCloneSupported {
+	if cloneMethod() == "clone" {
 		return
 	}
 	setCloneDatabaseFile(t, func(source, target string) error {
