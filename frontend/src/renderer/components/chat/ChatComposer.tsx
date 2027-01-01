@@ -4991,6 +4991,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</AttachmentStrip>
 				) : null}
 				{swarmOn && (stripReferences.length > 0 || pendingCanvasComments.length > 0) ? <StaysInDraft notes={draftNotes()} /> : null}
+				{swarmOn ? <span className="px-1.75 text-control font-medium text-muted-foreground">{t("chat.goal.dock")}</span> : null}
 
 				<ComposerEditor
 					ref={editor}

@@ -261,7 +261,6 @@ func TestSuggestRefusesWhatItCannotRun(t *testing.T) {
 	}{
 		{"no goal", "mer", " \n ", "GOAL_REQUIRED", domain.HarnessClaudeCode},
 		{"unknown project", "gone", "goal", "PROJECT_NOT_FOUND", domain.HarnessClaudeCode},
-		{"codex", "mer", "goal", "WORKER_SUGGESTIONS_UNSUPPORTED", domain.HarnessCodex},
 		{"another agent", "mer", "goal", "WORKER_SUGGESTIONS_UNSUPPORTED", domain.HarnessCursor},
 		{"no agent chosen", "mer", "goal", "WORKER_SUGGESTIONS_UNSUPPORTED", ""},
 	} {
@@ -275,8 +274,8 @@ func TestSuggestRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-func TestAvailableOnlyForAClaudeCodeOrchestrator(t *testing.T) {
-	for harness, want := range map[domain.AgentHarness]bool{domain.HarnessClaudeCode: true, domain.HarnessCodex: false, domain.HarnessCursor: false, "": false} {
+func TestAvailableForSupportedOrchestrators(t *testing.T) {
+	for harness, want := range map[domain.AgentHarness]bool{domain.HarnessClaudeCode: true, domain.HarnessCodex: true, domain.HarnessCursor: false, "": false} {
 		if got := newService(&fakePlanner{harness: harness}).Available(context.Background(), "mer"); got != want {
 			t.Errorf("Available(%q) = %v, want %v", harness, got, want)
 		}
@@ -308,10 +307,16 @@ func TestSuggestNamesEachFailure(t *testing.T) {
 		{"anything else", "WORKER_SUGGESTIONS_FAILED", errors.New("secret-marker")},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			planner := &fakePlanner{harness: domain.HarnessClaudeCode, run: fails(tt.err)}
+			planner := &fakePlanner{harness: domain.HarnessCodex, run: fails(tt.err)}
 			_, err := newService(planner).Suggest(context.Background(), "mer", "goal")
 			if code(err) != tt.want || strings.Contains(err.Error(), "secret-marker") {
 				t.Fatalf("error = %v, want %s", err, tt.want)
+			}
+			if tt.want == "CHAT_AUTH_REQUIRED" || tt.want == "CHAT_USAGE_LIMITED" {
+				var typed *apierr.Error
+				if !errors.As(err, &typed) || typed.Details["harness"] != "codex" {
+					t.Fatalf("missing Codex recovery details: %v", err)
+				}
 			}
 		})
 	}
