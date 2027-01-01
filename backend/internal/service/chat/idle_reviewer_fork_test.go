@@ -3,33 +3,66 @@ package chat_test
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	chatsvc "github.com/aoagents/agent-orchestrator/backend/internal/service/chat"
 )
 
 // idleReviewer is a reviewer that has finished the turn it was sent.
 type idleReviewer struct {
 	*unprovenReviewer
 	hibernation *hibernationConversation
+	release     chan struct{}
+	releaseOnce sync.Once
 }
 
-func newIdleReviewer(t *testing.T) *idleReviewer {
+func newIdleReviewer(t *testing.T, force bool) *idleReviewer {
 	t.Helper()
 	r := &idleReviewer{}
 	r.unprovenReviewer = &unprovenReviewer{lostReviewer: newLostReviewer(t, func(l *lostReviewer) {
+		if force {
+			r.release = make(chan struct{})
+			l.onProjected = func(method string) {
+				if method == string(ports.ChatEventTurnCompleted) {
+					<-r.release
+				}
+			}
+		}
 		l.agent = func(conv *fakeConversation) ports.ChatConversation {
 			r.hibernation = &hibernationConversation{fakeConversation: conv}
 			return r.hibernation
 		}
 	})}
+	if force {
+		t.Cleanup(func() { r.releaseOnce.Do(func() { close(r.release) }) })
+	}
 	r.svc.SetReviewerLookInterval(time.Millisecond)
 	r.svc.SetLostAgentCheck(func(domain.SessionID) bool { r.looks.Add(1); return r.proven.Load() }, quickLooks...)
 	r.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-11", TurnState: domain.TurnStateCompleted})
 	r.await(domain.TurnStateCompleted)
+	if force && chatsvc.ReviewerIdleForTest(r.svc, r.owner()) {
+		t.Fatal("reviewer became idle before the held completion was released")
+	}
+	r.waitIdle()
 	return r
+}
+
+func (r *idleReviewer) waitIdle() {
+	r.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !chatsvc.ReviewerIdleForTest(r.svc, r.owner()) {
+		if r.release != nil {
+			r.releaseOnce.Do(func() { close(r.release) })
+		}
+		if time.Now().After(deadline) {
+			r.t.Fatal("reviewer did not become idle after its turn completed")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 // sweep is an idle stop long after the reviewer's last pass.
@@ -46,7 +79,7 @@ func (r *idleReviewer) sweep() error {
 // From the moment a message is being sent until its turn has ended, a reviewer is
 // not idle, however long ago its last pass was.
 func TestAnIdleStopSkipsAReviewerThatIsSentWork(t *testing.T) {
-	r := newIdleReviewer(t)
+	r := newIdleReviewer(t, false)
 	swept := 0
 	staysAt := func(moment string) {
 		t.Helper()
@@ -76,6 +109,7 @@ func TestAnIdleStopSkipsAReviewerThatIsSentWork(t *testing.T) {
 	}
 	r.conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "provider-turn-12", TurnState: domain.TurnStateCompleted})
 	r.await(domain.TurnStateCompleted, domain.TurnStateCompleted)
+	r.waitIdle()
 	if err := r.sweep(); err != nil || r.hibernation.calls.Load() != 1 {
 		t.Fatalf("once its turn has ended: stopped %d times, err=%v; want once", r.hibernation.calls.Load(), err)
 	}
@@ -93,7 +127,7 @@ func TestEndingAReviewerWhoseIdleStopIsUnconfirmed(t *testing.T) {
 		"its host was killed":      {errOnlyHostExited, failed},
 	} {
 		t.Run(name, func(t *testing.T) {
-			r := newIdleReviewer(t)
+			r := newIdleReviewer(t, name == "its host was killed")
 			r.stopErr, r.hibernation.shutdownErr = tc.stopErr, tc.stopErr
 			if err := r.sweep(); !errors.Is(err, tc.stopErr) {
 				t.Fatalf("the idle stop returned %v, want %v", err, tc.stopErr)

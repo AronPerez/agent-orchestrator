@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -99,22 +100,23 @@ type autoSpawnPauser interface {
 
 // Service implements project registration and lookup use-cases for controllers.
 type Service struct {
-	store           Store
-	sessions        SessionTeardowner
-	clock           func() time.Time
-	telemetry       ports.EventSink
-	milestones      ports.InstallMilestones
-	defaultHarness  domain.AgentHarness
-	logger          *slog.Logger
-	githubRepos     ports.GitHubRepositoryResolver
-	greeter         OrchestratorGreeter
-	onConfigChanged func(domain.ProjectID)
-	pauseBacklog    func(context.Context, domain.ProjectID) (func(), error)
-	preferredAgent  func(context.Context) domain.AgentHarness
-	dataDir         string
-	projectFiles    FilesWriter
-	supportsChat    func(domain.AgentHarness) bool
-	mode            func(context.Context) (domain.OrchestratorMode, error)
+	store            Store
+	sessions         SessionTeardowner
+	clock            func() time.Time
+	telemetry        ports.EventSink
+	milestones       ports.InstallMilestones
+	defaultHarness   domain.AgentHarness
+	logger           *slog.Logger
+	githubRepos      ports.GitHubRepositoryResolver
+	greeter          OrchestratorGreeter
+	onConfigChanged  func(domain.ProjectID)
+	pauseBacklog     func(context.Context, domain.ProjectID) (func(), error)
+	preferredAgent   func(context.Context) domain.AgentHarness
+	dataDir          string
+	projectFiles     FilesWriter
+	supportsChat     func(domain.AgentHarness) bool
+	mode             func(context.Context) (domain.OrchestratorMode, error)
+	objectiveChanged atomic.Pointer[func()]
 	// addMu serialises the whole body of Add. Workspace registration performs
 	// filesystem mutations (git init, .gitignore writes, commits) that are not
 	// covered by the store's own writeMu, so path/id conflict checks plus the
@@ -1075,6 +1077,7 @@ func (m *Service) SetConfig(ctx context.Context, id domain.ProjectID, in SetConf
 	}
 	m.notifyCollisionRadarConfigChange(id, row.Config, fresh.Config)
 	m.refreshProjectFiles(ctx, fresh)
+	m.tellObjective(fresh)
 	return m.projectFromRow(ctx, fresh), nil
 }
 

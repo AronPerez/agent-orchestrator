@@ -21,6 +21,9 @@ type FollowUpService interface {
 	Cancel(ctx context.Context, sessionID domain.SessionID, id string) (domain.OrchestratorFollowUp, error)
 	ListProject(ctx context.Context, projectID domain.ProjectID) ([]domain.OrchestratorFollowUp, error)
 	CancelProject(ctx context.Context, projectID domain.ProjectID, id string) (domain.OrchestratorFollowUp, error)
+	ListProjectWithOwn(ctx context.Context, projectID domain.ProjectID) ([]domain.OrchestratorFollowUp, error)
+	CreateProject(ctx context.Context, projectID domain.ProjectID, in orchestratorevent.ProjectFollowUpInput) (domain.OrchestratorFollowUp, error)
+	EditProject(ctx context.Context, projectID domain.ProjectID, id string, edit orchestratorevent.FollowUpEdit) (domain.OrchestratorFollowUp, error)
 }
 
 // FollowUpsController owns an orchestrator session's /follow-ups routes.
@@ -32,6 +35,8 @@ func (c *FollowUpsController) Register(r chi.Router) {
 	r.Post("/sessions/{sessionId}/follow-ups", c.create)
 	r.Post("/sessions/{sessionId}/follow-ups/{followUpId}/cancel", c.cancel)
 	r.Get("/projects/{id}/follow-ups", c.listProject)
+	r.Post("/projects/{id}/follow-ups", c.createProject)
+	r.Patch("/projects/{id}/follow-ups/{followUpId}", c.editProject)
 	r.Post("/projects/{id}/follow-ups/{followUpId}/cancel", c.cancelProject)
 }
 
@@ -40,7 +45,11 @@ func (c *FollowUpsController) listProject(w http.ResponseWriter, r *http.Request
 		apispec.NotImplemented(w, r, "GET", "/api/v1/projects/{id}/follow-ups")
 		return
 	}
-	followUps, err := c.Svc.ListProject(r.Context(), domain.ProjectID(chi.URLParam(r, "id")))
+	list := c.Svc.ListProject
+	if r.URL.Query().Get("own") == "true" {
+		list = c.Svc.ListProjectWithOwn
+	}
+	followUps, err := list(r.Context(), domain.ProjectID(chi.URLParam(r, "id")))
 	if err != nil {
 		envelope.WriteErrorWithCode(w, r, err, "FOLLOW_UP_LIST_FAILED", "Unable to list follow-ups")
 		return

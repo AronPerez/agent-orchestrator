@@ -105,7 +105,7 @@ import { ReviewerChatSurface } from "./chat/ReviewerChatSurface";
 import { CloudReviewerChatSurface } from "./chat/CloudReviewerChatSurface";
 import { SessionInspectorRail, initialInspectorSize, inspectorSizing, sizingGeometryEqual, INSPECTOR_SPRING_MS, type InspectorSizing } from "./SessionInspectorRail";
 import { SessionFiles } from "./SessionFiles";
-import { SwarmFullView, SwarmPanel } from "./swarm/SwarmPanel";
+import { SwarmPanel } from "./swarm/SwarmPanel";
 import { useChatSwarm } from "./swarm/useSwarmRecords";
 import { useOpenSwarmPanelOnFirstWorker, viewSwarmResult } from "./swarm/openSwarm";
 import { swarmAnswer } from "./swarm/swarm-record";
@@ -123,7 +123,6 @@ import { parseChatDraftBoundaryKinds, type ChatDraftBoundaryKind } from "../../s
 import { SessionFileTab } from "./SessionFileTabs";
 import { SessionFileWorkspace } from "./SessionFileWorkspace";
 import { SessionFilesPopOut } from "./SessionFilesPopOut";
-import { SessionSwarmPopOut } from "./SessionSwarmPopOut";
 import { sessionPreviewUnavailable, warmSessionArtifactPreviews } from "../lib/artifact-preview";
 import { nextArtifactRequestKey } from "../lib/artifact-requests";
 import { SessionBrowserPopOut } from "./SessionBrowserPopOut";
@@ -165,7 +164,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { useAgentAccountLabel } from "../hooks/useAgentAccounts";
 import { cloudAgentAccountName, useCloudAgentAccounts } from "../hooks/useCloudAgentAccounts";
 import { useIsCloudSessionCreator } from "../hooks/useCloudAgentSwitch";
-import { useBrowserView, type ObservedBrowserAgentActivity } from "../hooks/useBrowserView";
+import { useBrowserActivityReveal } from "../hooks/useBrowserActivityReveal";
+import { useBrowserView } from "../hooks/useBrowserView";
 import { useSessionBrowserLink } from "../hooks/useSessionBrowserLink";
 import { AppBrowserLinkContext } from "./AppLink";
 import { useFileAnnotation } from "../hooks/useFileAnnotation";
@@ -272,7 +272,7 @@ import { tabShortcutsTargetInspector } from "../lib/inspector-shortcut-scope";
 import { COMPOSER_SELECTOR, queryShown } from "../lib/dom-selectors";
 import { KeepRecentAlive } from "./KeepRecentAlive";
 import { openComposerModelPicker, toggleComposerDictation } from "../lib/composer-shortcuts";
-import { inspectorIsOpen, isBrowserInspectorView, useResolvedTheme, useUiStore, type InspectorView } from "../stores/ui-store";
+import { inspectorIsOpen, isBrowserInspectorView, shownInspectorView, useResolvedTheme, useUiStore, type InspectorView } from "../stores/ui-store";
 import { localComputerUseSessionId, pollsComputerUseTimeline, useComputerUseTimeline } from "../hooks/useComputerUseTimeline";
 import { useComputerUseRunsElsewhere } from "../hooks/useComputerUseRunsElsewhere";
 import { useReportSessionRead } from "../hooks/useReportSessionRead";
@@ -323,11 +323,6 @@ function previewRevealKey(previewUrl?: string, previewRevision?: number): string
 	return `url:${target}`;
 }
 
-const BROWSER_REVEAL_ACTIONS = new Set(["open", "tab-new", "run"]);
-// The user message Browser last opened for, by session. Kept outside the view so
-// coming back to the session does not open a panel the user closed.
-const browserRevealedTurns = new Map<string, string>();
-
 const artifactKey = (file: SessionArtifact) => file.id ?? file.path;
 
 const newestArtifact = (files: SessionArtifact[]) =>
@@ -336,7 +331,7 @@ const newestArtifact = (files: SessionArtifact[]) =>
 function browserIsVisible(sessionId: string, browserPoppedOut: boolean): boolean {
 	if (browserPoppedOut) return true;
 	const { inspectorSessions } = useUiStore.getState();
-	return inspectorIsOpen(inspectorSessions, sessionId) && isBrowserInspectorView(inspectorSessions[sessionId]?.view ?? "summary");
+	return inspectorIsOpen(inspectorSessions, sessionId) && isBrowserInspectorView(shownInspectorView(inspectorSessions, sessionId));
 }
 
 // workingReviewerSurface is the live reviewer to show when the selected one is
@@ -949,10 +944,10 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	// native page follows the rail). Every other toggle stays inside the rail's
 	// host and the top bar button, so it never re-renders the chat beside it.
 	const browserInspectorOpen = useUiStore((state) =>
-		inspectorIsOpen(state.inspectorSessions, uiSessionId) && isBrowserInspectorView(state.inspectorSessions[uiSessionId]?.view ?? "summary"),
+		inspectorIsOpen(state.inspectorSessions, uiSessionId) && isBrowserInspectorView(shownInspectorView(state.inspectorSessions, uiSessionId)),
 	);
 	const computerUseInspectorOpen = useUiStore((state) =>
-		inspectorIsOpen(state.inspectorSessions, uiSessionId) && (state.inspectorSessions[uiSessionId]?.view ?? "summary") === "computerUse",
+		inspectorIsOpen(state.inspectorSessions, uiSessionId) && shownInspectorView(state.inspectorSessions, uiSessionId) === "computerUse",
 	);
 	// Quick Details shows only while the inspector is closed. One derived flag,
 	// so an inspector toggle without Quick Details never re-renders this view.
@@ -978,7 +973,8 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		sessionId,
 		enabled: Boolean(session && !session.cloud && session.mode === "chat"),
 	});
-	const inspectorView = useUiStore((state) => state.inspectorSessions[uiSessionId]?.view ?? "summary");
+	const inspectorView = useUiStore((state) => shownInspectorView(state.inspectorSessions, uiSessionId));
+	const chosenInspectorView = useUiStore((state) => state.inspectorSessions[uiSessionId]?.view ?? "summary");
 	const swarmShown = useUiStore((state) => state.inspectorSessions[uiSessionId]?.view === "swarm" && inspectorIsOpen(state.inspectorSessions, uiSessionId));
 	useOpenSwarmPanelOnFirstWorker(chatSwarm.swarm, uiSessionId, swarmShown);
 	const viewShownSwarmResult = chatSwarm.shown && swarmAnswer(chatSwarm.shown) ? () => void viewSwarmResult(chatSwarm.shown!, sessionId, hostId) : undefined;
@@ -1084,8 +1080,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		openedSession.current = { key: "", checked: true };
 	}, []);
 	const previewBaselineRef = useRef<{ sessionId: string; key: string } | null>(null);
-	const enteredBrowserActivityRef = useRef<ObservedBrowserAgentActivity | null>(null);
-	const revealedBrowserCommandsRef = useRef<{ sessionId: string; commands: Set<string> }>({ sessionId: uiSessionId, commands: new Set() });
 	const sessionSplitRef = useRef<HTMLDivElement | null>(null);
 	const terminalLiveResizeTimerRef = useRef<number | null>(null);
 	const workspaceResizeTimerRef = useRef<number | null>(null);
@@ -1109,13 +1103,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		phase: "docked",
 	});
 	const [filesPoppedOut, setFilesPoppedOut] = useState(false);
-	const [swarmPoppedOut, setSwarmPoppedOut] = useState(false);
-	/** A maximized Files or swarm lies over everything under it. */
-	const workspaceCovered = filesPoppedOut || swarmPoppedOut;
-	const closeMaximized = useCallback(() => {
-		setFilesPoppedOut(false);
-		setSwarmPoppedOut(false);
-	}, []);
+	const closeMaximized = useCallback(() => setFilesPoppedOut(false), []);
 	const [filesSplit, setFilesSplit] = useState(() => window.localStorage.getItem("ao.files.diffStyle") === "split");
 	const [artifactRequestsBySession, setArtifactRequestsBySession] = useState<Record<string, ArtifactOpenRequest>>({});
 	const [fileTabsBySession, setFileTabsBySession] = useState<Record<string, SessionFileTabState>>({});
@@ -1224,7 +1212,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		setReviewerChatId(null);
 		setBrowserPopOutState({ sessionId, phase: "docked" });
 		setFilesPoppedOut(false);
-		setSwarmPoppedOut(false);
 	}
 	const stopTerminalLiveResize = useCallback(() => {
 		if (terminalLiveResizeTimerRef.current !== null) {
@@ -2381,13 +2368,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 
 	const transitionInspectorView = useCallback(
 		(next: InspectorView) => {
-			if (next === inspectorView) return;
+			if (next === chosenInspectorView) return;
 			const nextSizing = inspectorSizing(next);
 			if (!sizingGeometryEqual(sizing, nextSizing)) prepareWorkspaceProfile(nextSizing);
 			setInspectorViewForSession(uiSessionId, next);
 		},
 		[
-			inspectorView,
+			chosenInspectorView,
 			prepareWorkspaceProfile,
 			uiSessionId,
 			setInspectorViewForSession,
@@ -2662,7 +2649,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	const browserUrl = browserView.navState.url.trim();
 	const hasBrowserContent = Boolean((!previewUnavailable && previewUrl) || browserUrl);
 
-	// Entering a session for the first time ever always starts on Summary. This
+	// A session with no saved tabs starts on Summary; saved ones stay as they were. This
 	// must fire exactly once per session's *lifetime*, not once per "was this
 	// the last session I looked at" or "is this view currently mounted" — so
 	// the initialized flag lives in the ui-store (inspectorSessions[sessionId])
@@ -3335,7 +3322,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	useSessionShortcut("split-shell-terminal-down", () => newTabMenuOpenerRef.current?.("bottom"), Boolean(session) && !isOrchestrator);
 
 	const cloudSplitEnabled = Boolean(session?.cloud && cloudCreator && splitPanes && !isOrchestrator && !hostId);
-	const cloudSplitVisible = mainViewVisible && !browserPopOutMounted && !workspaceCovered;
+	const cloudSplitVisible = mainViewVisible && !browserPopOutMounted && !filesPoppedOut;
 	const cloudSplitTarget = useRef<string | null>(null);
 	useLayoutEffect(() => {
 		cloudSplitTarget.current = cloudSplitEnabled && cloudSplitVisible ? uiSessionId : null;
@@ -3619,7 +3606,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 					viewOnly={Boolean(session.cloud.automationRunId)}
 				/>
 			) : null}
-			<SessionTopbarActions route={sessionTopbarRoute} />
+			<SessionTopbarActions route={sessionTopbarRoute} viewedSession={session} />
 		</div>
 	);
 
@@ -3628,13 +3615,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	// Publish which one is showing: the notification runtime lives outside this
 	// subtree and must not treat "on the session route" as "watching the agent".
 	// A file, PR or group tab in front covers it too, as does a filled side panel.
-	const terminalCovered = Boolean(mainActiveFilePath || activeWorkspaceTabKey || sessionPaneHidden || activePRUrl || workspaceCovered || chatUnderPanel);
-	// Another panel tab, a file or a chat coming forward leaves the maximized swarm
-	// first. So does closing the panel, or having no swarm left to show.
-	const noSwarm = !chatSwarm.shown;
-	useEffect(() => {
-		setSwarmPoppedOut(false);
-	}, [noSwarm, panelOpen, inspectorView, activePRUrl, mainActiveFilePath, mainReviewerChatId, activeWorkspaceTabKey, sessionPaneHidden]);
+	const terminalCovered = Boolean(mainActiveFilePath || activeWorkspaceTabKey || sessionPaneHidden || activePRUrl || filesPoppedOut || chatUnderPanel);
 	useEffect(() => {
 		if (terminalCovered) return;
 		setVisibleTerminalKind(uiSessionId, reviewerChatId ? "reviewer" : routedTerminalTarget.kind);
@@ -3698,8 +3679,9 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 	// authoritative at once; stale data is refetched on mount, and until that
 	// read lands the baseline keeps absorbing what it sees. A cloud session's
 	// artifact list loads after the session itself, so it waits for that too.
-	// A local session whose listing failed reads as having none; the next good
-	// read can then open an existing artifact, which is harmless.
+	// So does a session whose files could not be listed. An older service does not
+	// say so and reads as having none; the next good read can then open an
+	// existing artifact, which is harmless.
 	const registeredArtifactsBaselineRef = useRef<{ sessionId: string; keys: Set<string>; settled: boolean } | null>(null);
 	const artifactFiles = session?.artifactFiles;
 	const artifactListUnsettled = (Boolean(hostId) && remoteSessionQuery.isStale) || Boolean(session?.artifactFilesPending);
@@ -3723,11 +3705,17 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		);
 		for (const file of registered) baseline.keys.add(artifactKey(file));
 		if (added.length === 0 || terminated) return;
-		const inspector = useUiStore.getState().inspectorSessions[uiSessionId];
-		const busy = fullscreenArtifactOpen || workspaceCovered || (browserPoppedOut && hasBrowserContent)
-			|| Boolean(inspector?.isOpen && (inspector.view === "files" || (isBrowserInspectorView(inspector.view) && hasBrowserContent)));
+		const { inspectorSessions } = useUiStore.getState();
+		const inspector = inspectorSessions[uiSessionId];
+		const view = shownInspectorView(inspectorSessions, uiSessionId);
+		const busy = fullscreenArtifactOpen || filesPoppedOut || (browserPoppedOut && hasBrowserContent)
+			|| Boolean(inspector?.isOpen && (view === "files" || (isBrowserInspectorView(view) && hasBrowserContent)));
 		const newest = newestArtifact(added);
-		if (busy) {
+		// The panel keeps its view while closed, so one closed on anything but Summary stays closed.
+		const keptView = inspector?.isOpen ? view : inspector?.view ?? "summary";
+		const panelInUse = openPath !== undefined
+			|| (keptView === "artifacts" ? !inspector?.isOpen : isBrowserInspectorView(keptView) ? hasBrowserContent : keptView !== "summary");
+		if (busy || panelInUse) {
 			setArtifactsUnseen(uiSessionId, true);
 			// The badge sits on the rail, which a maximized Browser covers and a
 			// screen reader does not announce; the toast stays above overlays and
@@ -3742,12 +3730,13 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		}
 		if (heldForNarrowChat(uiSessionId, "artifacts", { files: added.map(artifactKey) })) selectArtifact({ path: newest.path });
 		else handleOpenArtifact({ path: newest.path });
-	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, workspaceCovered, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
+	}, [artifactFiles, browserPoppedOut, fullscreenArtifactOpen, filesPoppedOut, handleOpenArtifact, hasBrowserContent, artifactListUnsettled, hasInspector, selectArtifact, setArtifactsUnseen, showGlobalToast, t, terminated, uiSessionId]);
 
 	// A file removed before the panel showed it no longer waits there: the newest
-	// one left does. A list that failed to load reads as empty too, so a file that
-	// comes back counts as new and waits again. A renamed file waits under its new
-	// path only, or the old one would still make it known when it comes back.
+	// one left does. A list that could not be read changes nothing here, but one
+	// from an older service reads as empty, so a file that comes back counts as new
+	// and waits again. A renamed file waits under its new path only, or the old one
+	// would still make it known when it comes back.
 	useEffect(() => {
 		const waiting = useUiStore.getState().inspectorSessions[uiSessionId]?.agentViewsWaiting;
 		if (!hasInspector || artifactListUnsettled || !waiting?.views.includes("artifacts")) return;
@@ -4047,24 +4036,12 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		(next: boolean) => {
 			if (next) {
 				setBrowserPopOutState({ sessionId, phase: "docked" });
-				setSwarmPoppedOut(false);
 			}
 			setFilesPoppedOut(next);
 			transitionInspectorView("files");
 			setInspectorOpenForSession(uiSessionId, true);
 		},
 		[sessionId, uiSessionId, setInspectorOpenForSession, transitionInspectorView],
-	);
-
-	const handleToggleSwarmPopOut = useCallback(
-		(next: boolean) => {
-			if (next) {
-				setBrowserPopOutState({ sessionId, phase: "docked" });
-				setFilesPoppedOut(false);
-			}
-			setSwarmPoppedOut(next);
-		},
-		[sessionId],
 	);
 
 	const handleToggleBrowserPopOut = useCallback(
@@ -4150,76 +4127,29 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		revealBrowserPanel,
 	]);
 
-	// Explicit open commands reveal once per command. A fast command's start
-	// and finish can share a React render, so either event can consume its ID.
-	// Later completion and UI changes must not override a user's close. Only a
-	// command whose start arrived while this session was on screen counts: one
-	// begun while the user was elsewhere would otherwise pop Browser open a
-	// moment after they switch in. browser_run reveals once per user message;
-	// its later commands in that turn only badge Browser, as passive ones do.
-	// Entering a session whose agent is mid-task in the browser opens Browser at
-	// once, unless it already opened for this message.
-	useEffect(() => {
-		if (revealedBrowserCommandsRef.current.sessionId !== uiSessionId) {
-			revealedBrowserCommandsRef.current = { sessionId: uiSessionId, commands: new Set() };
-		}
-		if (!hasInspector || terminated) return;
-		const activity = browserView.agentBrowserActivity;
-		const turn = session?.lastUserMessageAt ?? "";
-		if (activity?.action === "entered" && enteredBrowserActivityRef.current !== activity) {
-			enteredBrowserActivityRef.current = activity;
-			if (browserRevealedTurns.get(uiSessionId) !== turn) {
-				browserRevealedTurns.set(uiSessionId, turn);
-				revealBrowserPanel();
-				return;
-			}
-		}
-		if (activity && (BROWSER_REVEAL_ACTIONS.has(activity.action) || activity.reveal)) {
-			if (!activity.commandId || activity.viewId !== browserView.viewId || !activity.startObserved) {
-				if (browserView.agentBrowserActive && !browserIsVisible(uiSessionId, browserPoppedOut)) setBrowserUnseen(uiSessionId, true);
-				return;
-			}
-			const commands = revealedBrowserCommandsRef.current.commands;
-			if (commands.has(activity.commandId)) return;
-			commands.add(activity.commandId);
-			// Bound deduplication memory while retaining recent overlapping commands.
-			if (commands.size > 64) commands.delete(commands.values().next().value!);
-			if (activity.action !== "run" || browserRevealedTurns.get(uiSessionId) !== turn) {
-				browserRevealedTurns.set(uiSessionId, turn);
-				revealBrowserPanel();
-				return;
-			}
-		}
-		if (!browserView.agentBrowserActive) return;
+	const isBrowserVisibleNow = useCallback(
+		() => browserIsVisible(uiSessionId, browserPoppedOut),
+		[browserPoppedOut, uiSessionId],
+	);
+	const handlePassiveBrowserActivity = useCallback(() => {
 		// Passive activity only badges Browser, including an orchestrator's.
 		if (browserOnly && !useUiStore.getState().inspectorSessions[uiSessionId]?.browserContentRevealed) {
 			setBrowserContentRevealed(uiSessionId, true);
 		}
-		if (!browserIsVisible(uiSessionId, browserPoppedOut)) setBrowserUnseen(uiSessionId, true);
-	}, [
-		browserPoppedOut,
-		browserView.agentBrowserActive,
-		browserView.agentBrowserActivity,
-		browserView.viewId,
-		hasInspector,
-		inspectorView,
-		browserInspectorOpen,
-		session?.lastUserMessageAt,
+	}, [browserOnly, setBrowserContentRevealed, uiSessionId]);
+	useBrowserActivityReveal({
+		enabled: hasInspector && !terminated,
+		clearUnseenOnVisible: hasInspector,
 		uiSessionId,
-		setBrowserUnseen,
-		terminated,
-		browserOnly,
-		setBrowserContentRevealed,
-		revealBrowserPanel,
-	]);
-
-	// Opening Browser consumes the pending activity indicator, including the
-	// case where the inspector was collapsed while already parked on Browser.
-	useEffect(() => {
-		if (hasInspector && browserIsVisible(uiSessionId, browserPoppedOut)) {
-			setBrowserUnseen(uiSessionId, false);
-		}
-	}, [browserPoppedOut, hasInspector, inspectorView, browserInspectorOpen, uiSessionId, setBrowserUnseen]);
+		viewId: browserView.viewId,
+		agentBrowserActive: browserView.agentBrowserActive,
+		agentBrowserActivity: browserView.agentBrowserActivity,
+		lastUserMessageAt: session?.lastUserMessageAt,
+		browserVisible: browserPoppedOut || (browserInspectorOpen && isBrowserInspectorView(inspectorView)),
+		isBrowserVisible: isBrowserVisibleNow,
+		onReveal: revealBrowserPanel,
+		onPassiveActivity: handlePassiveBrowserActivity,
+	});
 
 	// A cloud or remote-host session's browser is not this app's panel to hand over.
 	const browserHandoff = useMemo(
@@ -4443,7 +4373,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 			runStarted ? { sessionId: uiSessionId, dismissed: false, quiet: false } : current?.quiet ? { ...current, quiet: false } : current,
 		);
 		const inspector = useUiStore.getState().inspectorSessions;
-		if (!(inspectorIsOpen(inspector, uiSessionId) && inspector[uiSessionId]?.view === "computerUse")) {
+		if (!(inspectorIsOpen(inspector, uiSessionId) && shownInspectorView(inspector, uiSessionId) === "computerUse")) {
 			setComputerUseUnseen(uiSessionId, true);
 		}
 	}, [
@@ -5006,7 +4936,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 												style={inPane ? paneStyle(paneKey) : FULL_PANE_STYLE}
 											>
 												<SessionFileWorkspace
-													active={visible && !workspaceCovered}
+													active={visible && !filesPoppedOut}
 													focusRequest={paneFocusRequests[paneKey] ?? 0}
 													fileKey={fileKey}
 													hostId={filesHostId}
@@ -5081,7 +5011,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 									<Activity mode={url === activePRUrl ? "visible" : "hidden"}>
 										<PRTabPane
 											// Not on screen while a maximized Browser or Files covers the workspace.
-											active={url === activePRUrl && !browserPoppedOut && !workspaceCovered}
+											active={url === activePRUrl && !browserPoppedOut && !filesPoppedOut}
 											hostId={hostId}
 											onViewInDiff={handleViewThreadInDiff}
 											request={prTabs.request?.url === url ? prTabs.request : undefined}
@@ -5168,7 +5098,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 						stopTerminalLiveResize={stopTerminalLiveResize}
 					>
 						<SessionInspector
-							cloudDesktopOffered={cloudDesktopAvailable}
+							cloudDesktopOffered={cloudDesktopAvailable || (session?.cloud && !sessionOffering.loaded ? null : false)}
 							// Keyed per session: a kept, hidden chat still portals into the container it
 							// last had, so each chat needs its own or its panel shows over the next chat's.
 							sideChatTabs={sideChatTabs}
@@ -5180,8 +5110,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 									swarm={chatSwarm.shown}
 									hostId={hostId}
 									onViewResult={viewShownSwarmResult}
-									maximized={swarmPoppedOut}
-									onToggleMaximized={handleToggleSwarmPopOut}
 								/>
 							) : undefined}
 							swarmPending={chatSwarm.isPending}
@@ -5217,7 +5145,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 							onWorkerMessageSent={showChatSurface || reviewerChatId ? showSessionAfterWorkerMessage : undefined}
 							onToggleBrowserPopOut={handleToggleBrowserPopOut}
 							onViewChange={transitionInspectorView}
-							view={inspectorView}
+							view={chosenInspectorView}
 							browserView={browserView}
 							session={session}
 							standaloneAgent={sessionWorkspace?.standaloneAgent === true}
@@ -5381,14 +5309,6 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 								/>
 							</FilesTopbarHostContext.Provider>
 						}</SessionFilesPopOut>,
-						document.body,
-					)
-				: null}
-			{swarmPoppedOut && chatSwarm.shown
-				? createPortal(
-						<SessionSwarmPopOut onClose={closeMaximized}>
-							<SwarmFullView key={uiSessionId} swarm={chatSwarm.shown} hostId={hostId} onViewResult={viewShownSwarmResult} onClose={closeMaximized} />
-						</SessionSwarmPopOut>,
 						document.body,
 					)
 				: null}

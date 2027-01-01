@@ -1267,7 +1267,7 @@ func (b PreparedBatch) renderReports(out *strings.Builder, reports []domain.Repo
 			if f.Conditional() {
 				fmt.Fprintf(out, "\nYou asked to be woken when: %s", f.Instruction)
 			} else {
-				fmt.Fprintf(out, "\nYour follow-up for this: %s", f.Instruction)
+				fmt.Fprintf(out, "\nYour follow-up for this: %s", f.WakeInstruction())
 			}
 		}
 	}
@@ -1356,7 +1356,7 @@ func (b PreparedBatch) renderByWorker(out *strings.Builder, reports []domain.Rep
 				if f.Conditional() {
 					fmt.Fprintf(out, "\n  You asked to be woken when: %s", f.Instruction)
 				} else {
-					fmt.Fprintf(out, "\n  Your follow-up for this: %s", f.Instruction)
+					fmt.Fprintf(out, "\n  Your follow-up for this: %s", f.WakeInstruction())
 				}
 			}
 		}

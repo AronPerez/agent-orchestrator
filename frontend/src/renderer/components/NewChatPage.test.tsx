@@ -2889,4 +2889,66 @@ describe("NewChatPage after a send whose answer was lost", () => {
 		expect(refusal).toMatchObject({ code: "TASK_CREATE_FAILED", message: "Unable to start task" });
 		expect(screen.queryByText("Already started")).not.toBeInTheDocument();
 	});
+
+	describe("when the first try was a Terminal start", () => {
+		let stubs: { mockRestore: () => void }[] = [];
+		beforeEach(() => {
+			stubs = [
+				vi.spyOn(launchRequests, "writeTerminalLaunchRequest").mockResolvedValue(undefined),
+				vi.spyOn(launchRequests, "readTerminalLaunchRequest").mockResolvedValue(undefined),
+				vi.spyOn(launchRequests, "pruneTerminalLaunchRequests").mockResolvedValue(undefined),
+			];
+		});
+		afterEach(() => stubs.forEach((stub) => stub.mockRestore()));
+
+		/** Starts the task as a Terminal. Every answer is lost, after the page was told what goes out. */
+		const startTerminal = async () => {
+			h.launch.mockImplementation(async (brief: string, options: TaskLaunchOptions) => {
+				// The real request leaves an empty branch out, and a null one here would count as a change.
+				const { branch, ...replay } = options.replay!;
+				const body = { clientRequestId: options.clientRequestId, projectId: "proj-1", brief, ...replay, ...(branch ? { branch } : {}) } as DelegateTaskBody;
+				await options.beforeTerminalRequest?.(body);
+				options.beforeRequest?.(body);
+				throw new TypeError("Failed to fetch");
+			});
+			h.fallbackAction = "tui";
+			useNewTaskGoalStore.getState().setDraft("local", goal);
+			writeChatComposerText(draftScope, "Add a size filter");
+			renderPage();
+			const composer = installTerminalComposer();
+			await act(async () => {
+				fireEvent.click(screen.getByRole("button", { name: "Create as Terminal UI" }));
+				await composer.submit.mock.results[0]!.value;
+			});
+			return composer;
+		};
+
+		it.each([
+			{ what: "keeps the text and the new goal", next: { ...goal, goal: "Ship the colour filter" }, text: "Add a size filter" },
+			{ what: "frees the box when nothing changed", next: undefined, text: "" },
+		])("$what once a plain send is lost too and the task started", async ({ next, text }) => {
+			h.outcome = { kind: "starting" };
+			const composer = await startTerminal();
+			const id = h.launch.mock.calls[0]![1].clientRequestId as string;
+			await waitFor(() => expect(saved().composer).toMatchObject({ text: "Add a size filter", requestId: id }));
+			expect(goalNow()).toEqual(goal);
+
+			h.outcome = { kind: "started", task };
+			if (next) act(() => useNewTaskGoalStore.getState().setDraft("local", next));
+			await act(async () => { await composer.submit(); });
+			expect(await screen.findByText("Already started")).toBeInTheDocument();
+			expect(h.launch.mock.calls.map(([, options]) => [options.clientRequestId, options.replay.mode])).toEqual([[id, "tui"], [id, undefined]]);
+			expect(saved().composer.text).toBe(text);
+			expect(saved().composer.delivery).toBeUndefined();
+			expect(goalNow()).toEqual(next);
+		});
+
+		it("notes nothing when the start could not be saved, since it never left", async () => {
+			vi.mocked(launchRequests.writeTerminalLaunchRequest).mockRejectedValueOnce(new AoError("TERMINAL_REQUEST_SAVE_FAILED", "Terminal request was not saved"));
+			await startTerminal();
+			expect(launchRequests.writeTerminalLaunchRequest).toHaveBeenCalledOnce();
+			expect(saved().composer.text).toBe("Add a size filter");
+			expect(window.localStorage.getItem("ao.newTask.sentRequests.v1:local")).toBe("{}");
+		});
+	});
 });

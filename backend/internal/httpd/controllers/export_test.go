@@ -5,10 +5,13 @@ import (
 	"time"
 )
 
-// SetProjectOverlapStreamPollIntervalForTest shortens the overlap stream's
-// rescan interval for one test.
+func SetArtifactTempWritten(fn func()) func() {
+	previous := artifactTempWritten
+	artifactTempWritten = fn
+	return func() { artifactTempWritten = previous }
+}
+
 func SetProjectOverlapStreamPollIntervalForTest(t *testing.T, interval time.Duration) {
-	t.Helper()
 	previous := projectOverlapStreamPollInterval
 	projectOverlapStreamPollInterval = interval
 	t.Cleanup(func() { projectOverlapStreamPollInterval = previous })

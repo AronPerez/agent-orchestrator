@@ -2250,6 +2250,11 @@ func TestChatSpawnHTTPMCPScopeAndRelayRequirement(t *testing.T) {
 		t.Fatalf("minted = %v, want only claude-code and codex", minted)
 	}
 
+	got := mgr.aoMCPServers(context.Background(), domain.HarnessCursor, map[string]string{EnvSessionID: "not-stored", envQuickReplies: "1"})
+	if len(got) != 1 || got[0].Env[envQuickReplies] != "" {
+		t.Fatalf("a local chat was offered quick replies: %+v", got)
+	}
+
 	// Non-absolute or missing executable must not emit a relay-less HTTP config.
 	for name, execFn := range map[string]func() (string, error){
 		"relative executable": func() (string, error) { return "bin/ao", nil },

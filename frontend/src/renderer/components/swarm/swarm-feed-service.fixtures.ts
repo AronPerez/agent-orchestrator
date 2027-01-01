@@ -35,15 +35,21 @@ export const feedEntry = (minute: number, overrides: Partial<SwarmFeedEntry> = {
 	...overrides,
 });
 
+type FeedGaps = { deletedSessions: string[]; reportsMayBeMissing: boolean };
+type FeedAnswer = { error?: { code: string }; data?: { entries: SwarmFeedEntry[]; nextCursor?: string; gaps: FeedGaps }; response: { status: number } };
+
 /** A stand-in for the feed route: newest first, cut into pages by the last id of the one before. */
 export function createFeedService() {
 	const service = {
 		entries: [] as SwarmFeedEntry[],
 		pageSize: 100,
-		gaps: { deletedSessions: [] as string[], reportsMayBeMissing: false },
+		gaps: { deletedSessions: [], reportsMayBeMissing: false } as FeedGaps,
 		/** Set to answer the next reads with that failure. */
 		failure: undefined as undefined | { status: number; code: string },
 		reads: [] as (string | undefined)[],
+		/** The pages, by their cursor, that get no answer until theirs in `waiting` is called. */
+		silent: undefined as undefined | ((cursor?: string) => boolean),
+		waiting: [] as { cursor?: string; signal?: AbortSignal; answer: () => void }[],
 		write(...entries: SwarmFeedEntry[]) {
 			service.entries = [...entries, ...service.entries.filter((held) => !entries.some((entry) => entry.id === held.id))].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 		},
@@ -53,9 +59,18 @@ export function createFeedService() {
 			service.gaps = { deletedSessions: [], reportsMayBeMissing: false };
 			service.failure = undefined;
 			service.reads = [];
+			service.silent = undefined;
+			service.waiting = [];
 		},
-		get({ cursor }: { cursor?: string }) {
+		get({ cursor }: { cursor?: string }, signal?: AbortSignal): FeedAnswer | Promise<FeedAnswer> {
 			service.reads.push(cursor);
+			if (!service.silent?.(cursor)) return service.page(cursor);
+			return new Promise<FeedAnswer>((resolve, reject) => {
+				service.waiting.push({ cursor, signal, answer: () => resolve(service.page(cursor)) });
+				signal?.addEventListener("abort", () => reject(signal.reason));
+			});
+		},
+		page(cursor?: string): FeedAnswer {
 			if (service.failure) return { error: { code: service.failure.code }, response: { status: service.failure.status } };
 			const start = cursor ? service.entries.findIndex((entry) => entry.id === cursor) + 1 : 0;
 			const entries = service.entries.slice(start, start + service.pageSize);

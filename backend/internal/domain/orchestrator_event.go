@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -148,6 +149,8 @@ type FollowUpDuePayload struct {
 	// PR is set on a PR watch that matched: the PR as owner/repo#12. Event is what it waited for and Outcome what happened.
 	PR      string `json:"pr,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
+	// SetInApp is set when the user set it in the app themselves.
+	SetInApp bool `json:"setInApp,omitempty"`
 }
 
 // FollowUpDueEvent is the event of a timer follow-up that is due.
@@ -155,8 +158,17 @@ func FollowUpDueEvent(f OrchestratorFollowUp, now time.Time) OrchestratorEvent {
 	payload, _ := json.Marshal(FollowUpDuePayloadOf(f))
 	return OrchestratorEvent{
 		Source: OrchestratorEventSourceFollowUp, Kind: OrchestratorEventFollowUpDue, ProjectID: f.ProjectID,
-		DedupeKey: "follow_up:" + f.ID, Payload: payload, OccurredAt: now,
+		DedupeKey: f.FiringKey(), Payload: payload, OccurredAt: now,
 	}
+}
+
+// FiringKey names one firing of a follow-up, so its message is sent once. A PR watch fires again, each time with its own key.
+func (f OrchestratorFollowUp) FiringKey() string {
+	key := "follow_up:" + f.ID
+	if f.ForPR() && f.Attempts > 0 {
+		key += ":" + strconv.Itoa(f.Attempts)
+	}
+	return key
 }
 
 // WorkersIdlePayload is the payload of a workers.idle event.
@@ -285,8 +297,8 @@ func UnpausedEvent(projectID ProjectID, p UnpausedPayload, now time.Time) Orches
 // FollowUpDuePayloadOf is the payload a due timer or timed-out watch wakes with.
 func FollowUpDuePayloadOf(f OrchestratorFollowUp) FollowUpDuePayload {
 	p := FollowUpDuePayload{
-		FollowUpID: f.ID, TargetSessionID: f.TargetSessionID, Instruction: f.Instruction, CreatedAt: f.CreatedAt,
-		DueAt: f.DueAt,
+		FollowUpID: f.ID, TargetSessionID: f.TargetSessionID, Instruction: f.WakeInstruction(), CreatedAt: f.CreatedAt,
+		DueAt: f.DueAt, SetInApp: f.SetInApp(),
 	}
 	if f.Kind == FollowUpEventWatch {
 		p.WatchState = f.MatchState

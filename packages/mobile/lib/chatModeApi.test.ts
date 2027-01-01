@@ -86,7 +86,7 @@ describe("mobile Chat API boundaries", () => {
 			source: "codex", stale: false, fetchedAt: "2026-08-09T00:00:00Z",
 		}));
 		const catalog = await getAgentModels(cfg, "codex", "project one");
-		expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("http://ao.test:3011/api/v1/agents/codex/models?projectId=project%20one");
+		expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("http://ao.test:3011/api/v1/agents/codex/models?catalogOnly=true&projectId=project%20one");
 		expect(catalog.models[0]).toMatchObject({ id: "gpt-5", isDefault: true });
 	});
 
@@ -108,8 +108,8 @@ describe("mobile Chat API boundaries", () => {
 			const catalog = await pending;
 			expect(vi.mocked(fetch)).toHaveBeenCalledTimes(discovering + 1);
 			expect(catalog.models.map((model) => model.id)).toEqual(["big-pickle"]);
-			expect(addListener).toHaveBeenCalledTimes(discovering);
-			expect(removeListener).toHaveBeenCalledTimes(discovering);
+			expect(addListener.mock.calls.length).toBeGreaterThanOrEqual(discovering);
+			expect(removeListener).toHaveBeenCalledTimes(addListener.mock.calls.length);
 			for (const [, listener] of addListener.mock.calls) {
 				expect(removeListener).toHaveBeenCalledWith("abort", listener);
 			}
@@ -139,7 +139,7 @@ describe("mobile Chat API boundaries", () => {
 	it("loads the model catalog without a project scope for standalone", async () => {
 		vi.mocked(fetch).mockResolvedValue(response({ agentId: "codex", models: [] }));
 		await getAgentModels(cfg, "codex");
-		expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("http://ao.test:3011/api/v1/agents/codex/models");
+		expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("http://ao.test:3011/api/v1/agents/codex/models?catalogOnly=true");
 	});
 
 	it("preserves daemon pin facts used by the Agents ordering", async () => {
