@@ -139,6 +139,112 @@ SELECT CASE WHEN age IS NULL THEN 'no valid time'
        sum(no_id) AS no_id, sum(no_id AND accepted AND age >= 7) AS deletable
 FROM event GROUP BY 1 ORDER BY min(age);"
 
+# Which condition of the service's rule keeps old contents. Only events 7 or more
+# days old with contents. "refused" counts events a condition refuses, "only"
+# those no other condition refuses. Below that, each event counts once, under
+# "exactly" the conditions that refuse it.
+query "why old contents are kept: events refused by each condition of the rule, by age in days" "
+WITH newest AS MATERIALIZED (
+    SELECT substr(max(received_at), 1, 19) AS at FROM conversation_provider_events
+), ref AS MATERIALIZED (
+    SELECT at, datetime(at, '-7 days') AS week_ago FROM newest
+), event AS (
+    SELECT e.session_id, e.conversation_id, e.branch_id, e.review_id, substr(e.received_at, 1, 19) AS received,
+           julianday(ref.at) - julianday(substr(e.received_at, 1, 19)) AS age
+    FROM conversation_provider_events AS e CROSS JOIN ref
+    WHERE e.payload_json NOT IN ('null', '{}')
+), part AS MATERIALIZED (
+    SELECT session_id, conversation_id, branch_id, review_id, received > owner.terminated_at AS late,
+           sum(age < 14) AS d7, sum(age >= 14 AND age < 30) AS d14, sum(age >= 30) AS d30
+    FROM event LEFT JOIN sessions AS owner ON owner.id = event.session_id
+    WHERE age >= 7 GROUP BY 1, 2, 3, 4, 5
+), checked AS MATERIALIZED (
+    SELECT d7, d14, d30, (SELECT json_group_array(column1) FILTER (WHERE column2) FROM (VALUES
+        ('session row missing', owner.id IS NULL),
+        ('session open, active in the last 7 days', owner.is_terminated = 0
+            AND substr(owner.activity_last_at, 1, 19) > week_ago),
+        ('session open, quiet for 7 days or more', owner.is_terminated = 0
+            AND (substr(owner.activity_last_at, 1, 19) > week_ago) IS NOT 1),
+        ('session ended but not marked exited', owner.is_terminated = 1 AND owner.activity_state <> 'exited'),
+        ('task preparation', owner.is_task_preparation <> 0),
+        ('asleep', owner.hibernated_at IS NOT NULL),
+        ('move started', owner.move_started <> ''),
+        ('moved', owner.moved_to <> ''),
+        ('no end time, last change under 7 days ago', owner.is_terminated = 1 AND owner.terminated_at IS NULL
+            AND substr(owner.updated_at, 1, 19) > week_ago),
+        ('no end time, last change 7 or more days ago', owner.is_terminated = 1 AND owner.terminated_at IS NULL
+            AND (substr(owner.updated_at, 1, 19) > week_ago) IS NOT 1),
+        ('ended under 7 days ago', owner.is_terminated = 1 AND owner.terminated_at > week_ago),
+        ('end time malformed', owner.is_terminated = 1 AND owner.terminated_at IS NOT NULL
+            AND strftime('%Y-%m-%d %H:%M:%S', owner.terminated_at) IS NOT owner.terminated_at),
+        ('event after the end', late),
+        ('project chat, now held by another session', convo.scope = 'project'
+            AND convo.current_session_id IS NOT owner.id),
+        ('project chat, still held by this session', convo.scope = 'project' AND convo.current_session_id = owner.id),
+        ('review not archived', convo.scope = 'review' AND reviewer.is_archived IS NOT 1),
+        ('review not fully stopped', convo.scope = 'review' AND (convo.current_review_id IS NOT reviewer.id
+            OR reviewer.session_id IS NOT owner.id OR reviewer.reviewer_activity_state IS NOT 'exited'
+            OR reviewer.reviewer_handle_id IS NOT '' OR reviewer.reviewer_launch_id IS NOT ''
+            OR reviewer.controller_generation IS NOT '')),
+        ('review run open', convo.scope = 'review' AND EXISTS (SELECT 1 FROM review_run AS run
+            WHERE run.session_id = owner.id AND run.status IN ('queued', 'launching', 'running', 'cancelling'))),
+        ('chat detached from its session', convo.scope = 'session'
+            AND (convo.session_id IS NOT owner.id OR convo.current_session_id IS NOT owner.id)),
+        ('branch owner missing or different', branch.id IS NULL OR branch.session_id IS NOT owner.id
+            OR (convo.scope = 'session' AND (branch.review_id IS NOT NULL OR part.review_id IS NOT NULL))
+            OR (convo.scope = 'review' AND (branch.review_id IS NOT reviewer.id
+                OR COALESCE(part.review_id, reviewer.id) IS NOT reviewer.id))),
+        ('active branch of another owner', NOT EXISTS (SELECT 1 FROM conversation_branches AS active
+            WHERE active.id = convo.active_branch_id AND active.conversation_id = convo.id
+              AND active.session_id = owner.id AND active.review_id IS branch.review_id)),
+        ('other branch of another owner', EXISTS (SELECT 1 FROM conversation_branches AS other
+            WHERE other.conversation_id = convo.id AND other.id NOT IN (part.branch_id, convo.active_branch_id)
+              AND (other.session_id IS NOT owner.id OR other.review_id IS NOT branch.review_id))),
+        ('login needed', CASE WHEN convo.account_json IS NULL THEN 0
+            WHEN json_valid(convo.account_json) THEN (json_type(convo.account_json) = 'object'
+                AND json_extract(convo.account_json, '\$.reauthRequiredAt') IS NULL
+                AND COALESCE(json_extract(convo.account_json, '\$.reauthReason'), '') = '') IS NOT 1
+            ELSE 1 END),
+        ('turn queued', EXISTS (SELECT 1 FROM conversation_turns AS turn
+            WHERE turn.conversation_id = convo.id AND turn.state = 'queued')),
+        ('turn running', EXISTS (SELECT 1 FROM conversation_turns AS turn
+            WHERE turn.conversation_id = convo.id AND turn.state = 'running')),
+        ('switch in recovery_required', EXISTS (SELECT 1 FROM session_interface_transitions AS step
+            WHERE step.session_id = owner.id AND step.phase = 'recovery_required')),
+        ('switch unfinished', EXISTS (SELECT 1 FROM session_interface_transitions AS step WHERE step.session_id = owner.id
+            AND step.phase NOT IN ('completed', 'failed', 'cancelled', 'recovery_required'))),
+        ('worktree row, restore marker', EXISTS (SELECT 1 FROM session_worktrees AS saved
+            WHERE saved.session_id = owner.id AND saved.state = 'removed')),
+        ('worktree row, other state', EXISTS (SELECT 1 FROM session_worktrees AS saved
+            WHERE saved.session_id = owner.id AND saved.state <> 'removed')),
+        ('version move', EXISTS (SELECT 1 FROM session_version_moves AS move WHERE move.session_id = owner.id))
+    )) AS reasons
+    FROM part CROSS JOIN ref
+    LEFT JOIN sessions AS owner ON owner.id = part.session_id
+    LEFT JOIN conversations AS convo ON convo.id = part.conversation_id
+    LEFT JOIN conversation_branches AS branch ON branch.id = part.branch_id AND branch.conversation_id = convo.id
+    LEFT JOIN review AS reviewer ON reviewer.id = convo.review_id
+), combo AS MATERIALIZED (
+    SELECT reasons, json_array_length(reasons) AS n, sum(d7) AS d7, sum(d14) AS d14, sum(d30) AS d30,
+           reasons <> '[]' AND sum(d7 + d14 + d30) * 1000 < (SELECT sum(d7 + d14 + d30) FROM checked) AS rare
+    FROM checked GROUP BY reasons
+), line AS (
+    SELECT 1 AS section, value AS label, sum(d7) AS d7, sum(d7 * (n = 1)) AS only7, sum(d14) AS d14,
+           sum(d14 * (n = 1)) AS only14, sum(d30) AS d30, sum(d30 * (n = 1)) AS only30
+    FROM combo, json_each(reasons) GROUP BY value
+    UNION ALL
+    SELECT 2, 'exactly: ' || COALESCE((SELECT group_concat(value, ' + ') FROM json_each(reasons)),
+               'no condition, so prunable'), d7, NULL, d14, NULL, d30, NULL
+    FROM combo WHERE NOT rare
+    UNION ALL
+    SELECT 3, 'all ' || count(*) || ' combinations with under 0.1% of these events each',
+           sum(d7), NULL, sum(d14), NULL, sum(d30), NULL
+    FROM combo WHERE rare HAVING count(*) > 0
+)
+SELECT d7 AS refused_7_14, only7 AS only_7_14, d14 AS refused_14_30, only14 AS only_14_30,
+       d30 AS refused_30, only30 AS only_30, label AS condition
+FROM line ORDER BY section, d7 + d14 + d30 DESC;"
+
 snapshot >"$work/after"
 echo
 echo "file after:  $(head -1 "$work/after")"
