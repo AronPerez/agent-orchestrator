@@ -28,6 +28,11 @@ const CoordinationCapabilityHostQualifiedParent = "host-qualified-parent"
 // without it.
 const CoordinationCapabilitySpawnManager = "spawn-manager"
 
+// CoordinationCapabilityFollowUpsManage means the app can set and change a
+// project's reminders and watches, and list the orchestrator's own with them.
+// An older daemon only lists and cancels the user's.
+const CoordinationCapabilityFollowUpsManage = "follow-ups-manage"
+
 // IdentityController serves the unauthenticated host-identity probe.
 //
 // The phone races several endpoints, and a private address is not an identity:
@@ -61,6 +66,7 @@ func (c *IdentityController) coordinationCapabilities(w http.ResponseWriter, _ *
 			CoordinationCapabilityAutomationAuthored,
 			CoordinationCapabilityHostQualifiedParent,
 			CoordinationCapabilitySpawnManager,
+			CoordinationCapabilityFollowUpsManage,
 		},
 	})
 }

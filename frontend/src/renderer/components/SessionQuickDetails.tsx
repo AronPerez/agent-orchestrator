@@ -35,6 +35,8 @@ import {
 } from "@/components/app-icons";
 import { useOrchestratorV2Cached } from "../hooks/useOrchestratorMode";
 import type { NeedsYouItem } from "../hooks/useNeedsYou";
+import type { OrchestratorFollowUp } from "../hooks/useOrchestratorFollowUps";
+import { followUpTimeText, isReminder } from "./bots/OrchestratorFollowUpLine";
 import { useSessionFilesReady } from "../hooks/useCloudWorkspaceReady";
 import { useMoveSession, useMoveTargets } from "../hooks/useMoveSession";
 import { useSessionCanvas } from "../hooks/useSessionCanvas";
@@ -149,6 +151,9 @@ export type SessionQuickDetailsProps = {
 	onOpenSubagent?: (id: string) => void;
 	/** A bot's routines, one line each: its name, then when it runs. A row opens Summary, which says the rest. */
 	botRoutines?: readonly { id: string; name: string; scheduleText: string; paused?: boolean }[];
+	/** An orchestrator's reminders and watches: one row with how many are open and the next reminder's time. */
+	botFollowUps?: readonly OrchestratorFollowUp[];
+	onOpenFollowUps?: () => void;
 };
 
 /**
@@ -233,8 +238,10 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	needsYou,
 	onOpenNeedsYou,
 	botRoutines,
+	botFollowUps,
+	onOpenFollowUps,
 }: SessionQuickDetailsProps) {
-	const { t } = useTranslation();
+	const { t, i18n } = useTranslation();
 	const workerLabels = useWorkerLabels();
 	const copyToClipboard = useCopyToClipboard();
 	const hostId = hostIdProp ?? session.hostId;
@@ -248,6 +255,8 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 	const [subagentsExpanded, setSubagentsExpanded] = useState(false);
 	const listedSubagents = useMemo(() => subagentsToList(botSubagents ?? []).filter(isUnfinished), [botSubagents]);
 	const [routinesExpanded, setRoutinesExpanded] = useState(false);
+	const openFollowUps = botFollowUps?.filter((f) => f.status === "open") ?? [];
+	const nextReminderAt = openFollowUps.flatMap((f) => (isReminder(f) && f.dueAt ? [f.dueAt] : [])).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
 
 	const artifactsUnseen = useUiStore((state) => Boolean(state.inspectorSessions[uiSessionId]?.artifactsUnseen));
 
@@ -715,6 +724,22 @@ export const SessionQuickDetailsPanel = memo(function SessionQuickDetailsPanel({
 							</Pressable>
 						) : null}
 					</div>
+				</>
+			) : null}
+			{openFollowUps.length > 0 ? (
+				<>
+					<div className="mx-2 my-1.5 border-t border-border" />
+					<QuickRow
+						arrow
+						icon={<Eye aria-hidden="true" className="size-icon-sm shrink-0 text-muted-foreground group-hover:text-foreground" />}
+						label={t("followUps.panel.title")}
+						labelDetail={String(openFollowUps.length)}
+						meta={nextReminderAt ? t("quickDetails.nextReminder", { time: followUpTimeText(nextReminderAt, i18n.language) }) : undefined}
+						muted
+						onClick={() => onOpenFollowUps?.()}
+						stacked={Boolean(nextReminderAt)}
+						testId="quick-details-link-follow-ups"
+					/>
 				</>
 			) : null}
 			{botCard ? artifactsSection : null}
@@ -1263,6 +1288,7 @@ function QuickRow({
 		return () => controller.abort();
 	}, [menuLoading, pendingMenu]);
 	const [openEntries, setOpenEntries] = useState<MenuEntry[] | null>(null);
+	const arrowIcon = arrow ? <ChevronRight aria-hidden="true" className="size-icon-sm shrink-0 text-passive group-hover:text-muted-foreground" /> : null;
 	const row = (
 		<Pressable
 			className={cn(
@@ -1289,7 +1315,7 @@ function QuickRow({
 						</span>
 						{labelDetail ? <span className="shrink-0 text-muted-foreground group-hover:text-foreground">{labelDetail}</span> : null}
 					</span>
-					<span className="col-span-2 flex min-h-4 min-w-0 items-center justify-between gap-2 text-xs" data-quick-row-meta="">
+					<span className={cn("flex min-h-4 min-w-0 items-center justify-between gap-2 text-xs", arrow ? "col-start-2" : "col-span-2")} data-quick-row-meta="">
 						{meta ? <span className={cn("min-w-0", metaClassName ?? "text-passive group-hover:text-muted-foreground")}>{meta}</span> : <span />}
 						{metaEnd}
 					</span>
@@ -1301,13 +1327,13 @@ function QuickRow({
 					{labelDetail ? <span className="shrink-0 text-passive group-hover:text-muted-foreground">{labelDetail}</span> : null}
 				</span>
 			)}
-			{stacked ? null : <span className={cn("flex items-center gap-1.5", truncateMeta ? "min-w-0" : "shrink-0")}>
+			{stacked ? arrowIcon : <span className={cn("flex items-center gap-1.5", truncateMeta ? "min-w-0" : "shrink-0")}>
 				{badge ? <span aria-hidden="true" className="size-1.5 rounded-full bg-primary" /> : null}
 				{meta ? <span className={cn("text-xs", truncateMeta && "truncate", metaClassName ?? "text-passive group-hover:text-muted-foreground")}>{meta}</span> : null}
 				{count !== undefined && count > 0 ? (
 					<span className="font-mono text-xs tabular-nums text-passive group-hover:text-muted-foreground">{count}</span>
 				) : null}
-				{arrow ? <ChevronRight aria-hidden="true" className="size-icon-sm text-passive group-hover:text-muted-foreground" /> : null}
+				{arrowIcon}
 			</span>}
 		</Pressable>
 	);

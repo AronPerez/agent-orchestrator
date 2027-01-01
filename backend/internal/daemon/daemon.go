@@ -1318,6 +1318,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		ArtifactDir:   func(id domain.SessionID) string { return sessionartifacts.Dir(cfg.DataDir, id) },
 	})
 	reportCoordinator.SetWakeComposer(wakeOutcomes)
+	followUpSvc.OnUserChanged(wakeOutcomes.FollowUpChanged)
 	store.OnQueuedNotesDropped(wakeOutcomes.QueuedNotesDropped)
 	botMentions := botmention.New(botmention.Deps{Store: store, Chat: chatSvc, Mode: settingsSvc.OrchestratorMode, Logger: log})
 	chatSvc.SetOrchestratorReply(wakeOutcomes.TurnReplied)

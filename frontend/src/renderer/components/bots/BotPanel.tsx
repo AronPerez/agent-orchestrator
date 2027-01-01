@@ -1,4 +1,4 @@
-import { Clock, Eye, Plus, Trash2, X } from "@/components/app-icons";
+import { Clock, Eye, Pencil, Plus, Trash2, X } from "@/components/app-icons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import type { OrchestratorFollowUp } from "../../hooks/useOrchestratorFollowUps";
@@ -23,6 +23,7 @@ import { BotSessionList, matchingBotSessions } from "./BotSessionList";
 import { followUpCondition, followUpTimeText, isReminder } from "./OrchestratorFollowUpLine";
 import { BOT_PANEL_LIST_LIMIT, ShowMoreRow } from "./ShowMoreRow";
 import { BotSubagentList } from "./BotSubagentList";
+import { FollowUpForm, followUpErrorText } from "./FollowUpForm.fork";
 import type { SubagentEntry } from "../chat/subagent-team";
 import { type BotView, useBotOps } from "./bot-ops";
 
@@ -232,14 +233,47 @@ function followUpKindKey(f: OrchestratorFollowUp): MessageKey {
 	return f.target === "pr" ? "followUps.kind.prWatch" : "followUps.kind.watch";
 }
 
-/** The reminders and watches a project orchestrator set up, once it has any, each with its remove. */
-function FollowUpsSection() {
+/** A project orchestrator's open reminders and watches: the user's, then those it set for itself. */
+function FollowUpsSection({ bot }: { bot: BotView }) {
+	const { t } = useTranslation();
+	const { followUps } = useBotOps();
+	const [form, setForm] = useState<{ followUp?: OrchestratorFollowUp; subject?: string } | null>(null);
+	if (!followUps?.available || !followUps.cancel) return null;
+	const open = followUps.data?.filter((f) => f.status === "open") ?? [];
+	const own = open.filter((f) => f.own);
+	const title = t("followUps.panel.title");
+	const setBy = t("followUps.panel.setBy", { name: bot.name });
+	const edit = (followUp: OrchestratorFollowUp, name: string) => setForm({ followUp, subject: followUp.pr || followUp.workerSessionId ? name : undefined });
+	return (
+		<Section
+			id={BOT_PANEL_FOLLOW_UPS_ID}
+			title={title}
+			action={followUps.create ? (
+				<Button type="button" variant="ghost" size="icon-xs" aria-label={t("followUps.panel.add")} title={t("followUps.panel.add")} onClick={() => setForm({})}>
+					<Plus className="size-icon-sm" />
+				</Button>
+			) : undefined}
+		>
+			{followUps.failed && !followUps.data ? (
+				<div role="alert" className="flex items-center gap-2 text-sm text-error">
+					<span className="min-w-0">{t("followUps.panel.loadFailed")}</span>
+					<Button type="button" variant="ghost" size="xs" onClick={() => void followUps.refetch()}>{t("notify.retry")}</Button>
+				</div>
+			) : null}
+			{followUps.data && open.length === 0 ? <p className="text-sm text-muted-foreground">{t("followUps.panel.empty")}</p> : null}
+			<FollowUpList label={title} followUps={open.filter((f) => !f.own)} onEdit={edit} />
+			{own.length > 0 ? <h4 className="mt-2 text-xs text-muted-foreground">{setBy}</h4> : null}
+			<FollowUpList label={setBy} followUps={own} onEdit={edit} />
+			{form ? <FollowUpForm bot={bot} {...form} onClose={() => setForm(null)} /> : null}
+		</Section>
+	);
+}
+
+function FollowUpList({ label, followUps: open, onEdit }: { label: string; followUps: OrchestratorFollowUp[]; onEdit: (f: OrchestratorFollowUp, name: string) => void }) {
 	const { t, i18n } = useTranslation();
 	const { followUps, prSessions, sessions } = useBotOps();
 	const [expanded, setExpanded] = useState(false);
-	const open = followUps?.data?.filter((f) => f.status === "open") ?? [];
-	const unread = Boolean(followUps?.failed && !followUps.data);
-	if (!followUps || (open.length === 0 && !unread)) return null;
+	if (!followUps || open.length === 0) return null;
 	const nameOf = (f: OrchestratorFollowUp) => {
 		if (isReminder(f)) return f.instruction;
 		if (f.target === "pr") return f.pr ?? "";
@@ -247,54 +281,62 @@ function FollowUpsSection() {
 		return (prSessions ?? sessions.data)?.find((session) => session.id === f.workerSessionId)?.title || t("followUps.aWorker");
 	};
 	const whenOf = (f: OrchestratorFollowUp) => {
-		const time = f.dueAt ? followUpTimeText(f.dueAt, i18n.language) : "";
+		const time = f.dueAt ? followUpTimeText(f.dueAt, i18n.language).replaceAll(" ", "\u00a0") : "";
 		if (isReminder(f)) return time;
 		const condition = followUpCondition(f, t);
 		return time ? t("followUps.until", { condition, time }) : condition;
 	};
 	return (
-		<Section id={BOT_PANEL_FOLLOW_UPS_ID} title={t("followUps.panel.title")}>
-			{unread ? (
-				<div role="alert" className="flex items-center gap-2 text-sm text-error">
-					<span className="min-w-0">{t("followUps.panel.loadFailed")}</span>
-					<Button type="button" variant="ghost" size="xs" onClick={() => void followUps.refetch()}>{t("notify.retry")}</Button>
-				</div>
-			) : (
-				<ul className={cn(CARD, "flex flex-col divide-y divide-border")} aria-label={t("followUps.panel.title")}>
-					{(expanded ? open : open.slice(0, BOT_PANEL_LIST_LIMIT)).map((f) => {
-						const Icon = isReminder(f) ? Clock : Eye;
-						const name = nameOf(f);
-						const detail = [t(followUpKindKey(f)), whenOf(f)].filter(Boolean).join(" · ");
-						return (
-							<li key={f.id} data-follow-up-row={f.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5" title={[...new Set([name, detail, f.instruction])].join("\n")}>
-								<span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-									<Icon className="size-icon-sm" />
-								</span>
-								<span className="flex min-w-0 flex-1 flex-col gap-0.5">
-									<span className="truncate text-sm font-medium text-foreground">{name}</span>
-									<span className="truncate text-xs text-muted-foreground">{detail}</span>
-									{followUps.cancelErrors.has(f.id) ? <span role="alert" className="text-xs text-error wrap-anywhere">{apiErrorMessage(followUps.cancelErrors.get(f.id), t("followUps.panel.removeFailed"))}</span> : null}
-								</span>
-								{followUps.cancel ? (
-									<Button
-										type="button"
-										variant="destructive-ghost"
-										size="icon-xs"
-										aria-label={t("followUps.panel.remove", { what: name })}
-										title={t("followUps.panel.removeShort")}
-										loading={followUps.canceling.includes(f.id)}
-										onClick={() => followUps.cancel?.(f.id)}
-									>
-										<Trash2 className="size-icon-sm" />
-									</Button>
-								) : null}
-							</li>
-						);
-					})}
-					{open.length > BOT_PANEL_LIST_LIMIT ? <ShowMoreRow expanded={expanded} onToggle={() => setExpanded((shown) => !shown)} /> : null}
-				</ul>
-			)}
-		</Section>
+		<ul className={cn(CARD, "flex flex-col divide-y divide-border")} aria-label={label}>
+			{(expanded ? open : open.slice(0, BOT_PANEL_LIST_LIMIT)).map((f) => {
+				const Icon = isReminder(f) ? Clock : Eye;
+				const name = nameOf(f);
+				const detail = [t(followUpKindKey(f)), whenOf(f)].filter(Boolean).join(" · ");
+				return (
+					<li key={f.id} data-follow-up-row={f.id} className="flex min-w-0 items-center gap-3 px-3 py-2.5" title={[...new Set([name, detail, f.instruction])].join("\n")}>
+						<span aria-hidden="true" className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+							<Icon className="size-icon-sm" />
+						</span>
+						<span className="flex min-w-0 flex-1 flex-col gap-0.5">
+							<span className="flex min-w-0 text-sm font-medium text-foreground">
+								<span className="truncate">{f.pr ? name.slice(0, name.lastIndexOf("#")) : name}</span>
+								{f.pr ? <span className="shrink-0">{name.slice(name.lastIndexOf("#"))}</span> : null}
+							</span>
+							<span className="text-xs text-muted-foreground">{detail}</span>
+							{followUps.cancelErrors.has(f.id) ? <span role="alert" className="text-xs text-error wrap-anywhere">{followUpErrorText(followUps.cancelErrors.get(f.id), t, t("followUps.panel.removeFailed"))}</span> : null}
+						</span>
+						<span className="flex shrink-0 items-center gap-1">
+							{followUps.edit ? (
+								<Button
+									type="button"
+									variant="ghost"
+									size="icon-xs"
+									aria-label={t("followUps.panel.edit", { what: name })}
+									title={t("followUps.panel.editShort")}
+									onClick={() => onEdit(f, name)}
+								>
+									<Pencil className="size-icon-sm" />
+								</Button>
+							) : null}
+							{followUps.cancel ? (
+								<Button
+									type="button"
+									variant="destructive-ghost"
+									size="icon-xs"
+									aria-label={t("followUps.panel.remove", { what: name })}
+									title={t("followUps.panel.removeShort")}
+									loading={followUps.canceling.includes(f.id)}
+									onClick={() => followUps.cancel?.(f.id)}
+								>
+									<Trash2 className="size-icon-sm" />
+								</Button>
+							) : null}
+						</span>
+					</li>
+				);
+			})}
+			{open.length > BOT_PANEL_LIST_LIMIT ? <ShowMoreRow expanded={expanded} onToggle={() => setExpanded((shown) => !shown)} /> : null}
+		</ul>
 	);
 }
 
@@ -377,7 +419,7 @@ export function BotPanel({ bot, className, home, hostId, open = true, subagents,
 					<BotSubagentList subagents={subagents} onOpen={onOpenSubagent} />
 				</Section>
 			) : null}
-			<FollowUpsSection />
+			<FollowUpsSection bot={bot} />
 			{ops.readOnly ? null : <BotReposSection bot={bot} capped />}
 		</div>
 	);

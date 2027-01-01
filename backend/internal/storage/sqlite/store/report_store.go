@@ -663,7 +663,7 @@ func (s *Store) HoldRepeatReport(ctx context.Context, report domain.ReportRecord
 }
 
 // FireReportWatches closes event watches for a report and wakes it now, together.
-func (s *Store) FireReportWatches(ctx context.Context, reportID string, followUpIDs []string, reason string, at time.Time) (bool, error) {
+func (s *Store) FireReportWatches(ctx context.Context, reportID string, followUps []domain.OrchestratorFollowUp, reason string, at time.Time) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	fired := false
@@ -674,9 +674,9 @@ func (s *Store) FireReportWatches(ctx context.Context, reportID string, followUp
 		if err != nil || n == 0 {
 			return err
 		}
-		for _, id := range followUpIDs {
-			if _, err := q.CloseOrchestratorFollowUp(ctx, gen.CloseOrchestratorFollowUpParams{
-				Status: string(domain.FollowUpFired), ClosedAt: nullTime(at.UTC()), FiredReportID: reportID, ID: id,
+		for _, f := range followUps {
+			if err := q.FireOrchestratorReportWatch(ctx, gen.FireOrchestratorReportWatchParams{
+				ClosedAt: nullTime(at.UTC()), FiredReportID: reportID, ID: f.ID, MatchState: f.MatchState,
 			}); err != nil {
 				return err
 			}

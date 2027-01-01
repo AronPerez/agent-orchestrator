@@ -30,6 +30,9 @@ type FollowUpStore interface {
 	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
 	ListTrackedPRs(ctx context.Context) (map[string]ports.TrackedPR, error)
 	AttachNeedsUserWatch(ctx context.Context, f domain.OrchestratorFollowUp) (domain.OrchestratorFollowUp, error)
+	EditOrchestratorFollowUp(ctx context.Context, before, after domain.OrchestratorFollowUp) (domain.OrchestratorFollowUp, error)
+	DismissPRWatch(ctx context.Context, id string, at time.Time) (bool, error)
+	AttachPRWatch(ctx context.Context, id domain.ProjectID) error
 }
 
 // WorkerMessenger sends a message into a worker's conversation.
@@ -42,6 +45,8 @@ type FollowUps struct {
 	tell    WorkerMessenger
 	now     func() time.Time
 	created func()
+	// userChanged hears that the user changed or removed one the orchestrator set for itself.
+	userChanged func(f domain.OrchestratorFollowUp)
 	// serialize runs fn while no wake is being delivered, so a cancel cannot slip in after a wake took the follow-up.
 	serialize func(context.Context, func()) error
 	// prWatching is set while something looks at watched PRs; without it a PR watch would never fire, so none is set.
@@ -87,6 +92,8 @@ type CreateFollowUpInput struct {
 	// PR makes a watch on a pull request, as owner/repo#12 or its link: State then names a PR event.
 	PR          string
 	RequestedBy domain.FollowUpRequester
+	// inApp is set for one the user sets in the app, which needs no PR watch turned on first.
+	inApp bool
 }
 
 // Create sets a follow-up for the calling orchestrator's project.
@@ -95,12 +102,16 @@ func (s *FollowUps) Create(ctx context.Context, in CreateFollowUpInput) (domain.
 	if err != nil {
 		return domain.OrchestratorFollowUp{}, err
 	}
+	return s.create(ctx, caller.ProjectID, caller.ID, s.now().UTC(), in)
+}
+
+func (s *FollowUps) create(ctx context.Context, projectID domain.ProjectID, creator domain.SessionID, now time.Time, in CreateFollowUpInput) (domain.OrchestratorFollowUp, error) {
 	if in.Timeout < 0 || in.Timeout > MaxFollowUpDelay || (in.Timeout > 0 && (in.State == "" || in.User || in.PR != "")) {
 		return domain.OrchestratorFollowUp{}, apierr.Invalid("INVALID_FOLLOW_UP", "A timeout of up to 30 days can only be set on a watch", nil)
 	}
-	instruction := strings.TrimSpace(in.Instruction)
-	if instruction == "" || utf8.RuneCountInString(instruction) > domain.MaxReportTextCharacters {
-		return domain.OrchestratorFollowUp{}, apierr.Invalid("INVALID_FOLLOW_UP", "An instruction of 1 to 1000 characters is required", nil)
+	instruction, err := followUpInstruction(in.Instruction)
+	if err != nil {
+		return domain.OrchestratorFollowUp{}, err
 	}
 	if in.MaxAttempts < 0 || in.MaxAttempts > domain.MaxFollowUpAttempts {
 		return domain.OrchestratorFollowUp{}, apierr.Invalid("INVALID_FOLLOW_UP", "Max attempts must be from 1 to 10", nil)
@@ -108,10 +119,9 @@ func (s *FollowUps) Create(ctx context.Context, in CreateFollowUpInput) (domain.
 	if !in.RequestedBy.Valid() {
 		return domain.OrchestratorFollowUp{}, apierr.Invalid("INVALID_FOLLOW_UP", "requestedBy must be user or orchestrator", nil)
 	}
-	now := s.now().UTC()
 	f := domain.OrchestratorFollowUp{
-		ID: domain.NewFollowUpID(), ProjectID: caller.ProjectID, TargetSessionID: in.WorkerID,
-		Instruction: instruction, Status: domain.FollowUpOpen, CreatedBySessionID: caller.ID, CreatedAt: now,
+		ID: domain.NewFollowUpID(), ProjectID: projectID, TargetSessionID: in.WorkerID,
+		Instruction: instruction, Status: domain.FollowUpOpen, CreatedBySessionID: creator, CreatedAt: now,
 		MaxAttempts: in.MaxAttempts, RelatedRef: strings.TrimSpace(in.RelatedRef), RequestedBy: in.RequestedBy,
 	}
 	if in.PR != "" {
@@ -147,7 +157,7 @@ func (s *FollowUps) Create(ctx context.Context, in CreateFollowUpInput) (domain.
 			return domain.OrchestratorFollowUp{}, apierr.Invalid("INVALID_FOLLOW_UP", "Set either a delay of up to 30 days or a worker state to watch for", nil)
 		}
 		if f.Kind == domain.FollowUpEventWatch || in.WorkerID != "" {
-			if err := s.requireWorker(ctx, caller.ProjectID, in.WorkerID, f.Kind == domain.FollowUpEventWatch); err != nil {
+			if err := s.requireWorker(ctx, projectID, in.WorkerID, f.Kind == domain.FollowUpEventWatch); err != nil {
 				return domain.OrchestratorFollowUp{}, err
 			}
 		}
@@ -182,7 +192,7 @@ func (s *FollowUps) Create(ctx context.Context, in CreateFollowUpInput) (domain.
 	if err != nil || !created.Conditional() {
 		return created, err
 	}
-	if err := s.tellWorker(ctx, created); err != nil {
+	if err := s.tellWorker(ctx, created, ""); err != nil {
 		_, closeErr := s.store.CloseOrchestratorFollowUp(ctx, created.ID, domain.FollowUpCanceled, s.now().UTC())
 		return domain.OrchestratorFollowUp{}, errors.Join(apierr.Conflict("FOLLOW_UP_WORKER_UNREACHABLE",
 			"Could not ask the worker to confirm the condition, so the watch was not set: "+err.Error(), nil), closeErr)
@@ -222,7 +232,7 @@ func (s *FollowUps) prFollowUp(ctx context.Context, f *domain.OrchestratorFollow
 	if err != nil {
 		return err
 	}
-	if !ok || project.Config.Identity == nil || !project.Config.Identity.PRWatch {
+	if !in.inApp && (!ok || project.Config.Identity == nil || !project.Config.Identity.PRWatch) {
 		return apierr.Conflict("PR_WATCH_NOT_ATTACHED", "You don't have PR watch. If your objective needs it, or the user asked you to watch a PR, attach it with: ao orchestrator set-objective-rules "+string(f.ProjectID)+" --pr-watch on", nil)
 	}
 	if unavailable {
@@ -271,6 +281,14 @@ func (s *FollowUps) lastReportedCI(ctx context.Context, projectID domain.Project
 	return "", nil
 }
 
+func followUpInstruction(text string) (string, error) {
+	text = strings.TrimSpace(text)
+	if text == "" || utf8.RuneCountInString(text) > domain.MaxReportTextCharacters {
+		return "", apierr.Invalid("INVALID_FOLLOW_UP", "An instruction of 1 to 1000 characters is required", nil)
+	}
+	return text, nil
+}
+
 // userFollowUp makes f a follow-up with the user: a timer (--unless makes it a nudge) or a watch on a user event.
 func userFollowUp(f *domain.OrchestratorFollowUp, in CreateFollowUpInput, now time.Time) error {
 	if in.WorkerID != "" {
@@ -296,11 +314,11 @@ func userFollowUp(f *domain.OrchestratorFollowUp, in CreateFollowUpInput, now ti
 	return nil
 }
 
-func (s *FollowUps) tellWorker(ctx context.Context, f domain.OrchestratorFollowUp) error {
+func (s *FollowUps) tellWorker(ctx context.Context, f domain.OrchestratorFollowUp, lead string) error {
 	if s.tell == nil {
 		return errors.New("no way to message workers")
 	}
-	return s.tell(ctx, f.TargetSessionID, WatchRequest(f))
+	return s.tell(ctx, f.TargetSessionID, lead+WatchRequest(f))
 }
 
 // WatchRequest is the message a worker gets when the orchestrator watches it for a condition.
@@ -357,14 +375,18 @@ func (s *FollowUps) Cancel(ctx context.Context, sessionID domain.SessionID, id s
 	if !ok || f.ProjectID != caller.ProjectID {
 		return domain.OrchestratorFollowUp{}, apierr.NotFound("FOLLOW_UP_NOT_FOUND", "Unknown follow-up")
 	}
-	return s.cancel(ctx, id)
+	return s.cancel(ctx, id, s.cancelOne)
 }
 
-func (s *FollowUps) cancel(ctx context.Context, id string) (domain.OrchestratorFollowUp, error) {
+func (s *FollowUps) cancelOne(ctx context.Context, id string, at time.Time) (bool, error) {
+	return s.store.CloseOrchestratorFollowUp(ctx, id, domain.FollowUpCanceled, at)
+}
+
+func (s *FollowUps) cancel(ctx context.Context, id string, closeOne func(context.Context, string, time.Time) (bool, error)) (domain.OrchestratorFollowUp, error) {
 	var closed bool
 	var err error
 	closeIt := func() {
-		closed, err = s.store.CloseOrchestratorFollowUp(ctx, id, domain.FollowUpCanceled, s.now().UTC())
+		closed, err = closeOne(ctx, id, s.now().UTC())
 	}
 	if s.serialize == nil {
 		closeIt()
@@ -375,7 +397,7 @@ func (s *FollowUps) cancel(ctx context.Context, id string) (domain.OrchestratorF
 		return domain.OrchestratorFollowUp{}, err
 	}
 	if !closed {
-		return domain.OrchestratorFollowUp{}, apierr.Conflict("FOLLOW_UP_NOT_OPEN", "The follow-up already fired or was canceled", nil)
+		return domain.OrchestratorFollowUp{}, errFollowUpNotOpen
 	}
 	f, _, err := s.store.GetOrchestratorFollowUp(ctx, id)
 	return f, err
@@ -387,6 +409,10 @@ const FiredFollowUpShown = 30 * 24 * time.Hour
 // ListProject returns a project's open follow-ups and those that fired into its chat lately, oldest first, for the user to see.
 // The orchestrator's own ones are left out; one whose requester was not recorded is kept.
 func (s *FollowUps) ListProject(ctx context.Context, projectID domain.ProjectID) ([]domain.OrchestratorFollowUp, error) {
+	return s.listProject(ctx, projectID, false)
+}
+
+func (s *FollowUps) listProject(ctx context.Context, projectID domain.ProjectID, own bool) ([]domain.OrchestratorFollowUp, error) {
 	if _, ok, err := s.store.GetProject(ctx, string(projectID)); err != nil || !ok {
 		if err == nil {
 			err = apierr.NotFound("PROJECT_NOT_FOUND", "Unknown project")
@@ -400,7 +426,7 @@ func (s *FollowUps) ListProject(ctx context.Context, projectID domain.ProjectID)
 	since := s.now().Add(-FiredFollowUpShown)
 	open := followUps[:0]
 	for _, f := range followUps {
-		if f.RequestedBy == domain.FollowUpRequestedByOrchestrator {
+		if f.RequestedBy == domain.FollowUpRequestedByOrchestrator && (!own || f.Status != domain.FollowUpOpen) {
 			continue
 		}
 		if f.Status == domain.FollowUpOpen || (f.FiredTurnID != "" && f.ClosedAt.After(since)) {
@@ -412,14 +438,19 @@ func (s *FollowUps) ListProject(ctx context.Context, projectID domain.ProjectID)
 
 // CancelProject cancels one of a project's open follow-ups for the user.
 func (s *FollowUps) CancelProject(ctx context.Context, projectID domain.ProjectID, id string) (domain.OrchestratorFollowUp, error) {
-	f, ok, err := s.store.GetOrchestratorFollowUp(ctx, id)
+	f, err := s.projectFollowUp(ctx, projectID, id)
 	if err != nil {
 		return domain.OrchestratorFollowUp{}, err
 	}
-	if !ok || f.ProjectID != projectID {
-		return domain.OrchestratorFollowUp{}, apierr.NotFound("FOLLOW_UP_NOT_FOUND", "Unknown follow-up")
+	own, closeOne := f.RequestedBy == domain.FollowUpRequestedByOrchestrator, s.cancelOne
+	if own && f.MatchEvent == domain.PRWatchNeedsUser {
+		closeOne = s.store.DismissPRWatch
 	}
-	return s.cancel(ctx, id)
+	canceled, err := s.cancel(ctx, id, closeOne)
+	if err == nil && own && s.userChanged != nil {
+		s.userChanged(canceled)
+	}
+	return canceled, err
 }
 
 func (s *FollowUps) orchestrator(ctx context.Context, id domain.SessionID) (domain.SessionRecord, error) {
