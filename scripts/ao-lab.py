@@ -464,6 +464,7 @@ def registered_elsewhere(root, identity, peer_processes):
                 or os.fsencode(f"AO_DATA_DIR={peer / 'data'}") not in environment
                 or run_files[0] != os.fsencode(peer / "running.json")):
             return None
+        peer = peer.resolve()
         if beneath(peer.parent, TEMP):
             validate_registry_path(peer.parent)
         else:
@@ -471,16 +472,16 @@ def registered_elsewhere(root, identity, peer_processes):
             validate_scratch_registry(peer.parent.parent, peer.parent)
             refuse_repository(peer.parent)
         private_dir(peer.parent)
+        if not (peer / MANIFEST).exists():
+            return identity["unique"]
         registration = load(peer.parent, peer)
-        if registration.get("ended") or not launch_matches(peer, registration, identity, environment):
+        if registration.get("ended"):
             return None
         launched = registration["process"]
         if launched["pid"] == pid:
             matches = launched["unique"] == identity["unique"]
         else:
-            matches = identity["unique"] > launched["unique"] and (
-                identity["parent"] == launched["unique"] or pid in host_records(peer)
-            )
+            matches = identity["unique"] > launched["unique"]
         if matches:
             return launched["unique"]
     except (Refused, OSError, ValueError, TypeError, KeyError):
