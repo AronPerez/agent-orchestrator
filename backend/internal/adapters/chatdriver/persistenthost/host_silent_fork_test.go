@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
@@ -25,15 +26,17 @@ func TestConnectLabelsOnlyASilentHost(t *testing.T) {
 		}
 	}
 	for name, tc := range map[string]struct {
-		host    func(net.Conn)
-		closed  bool
-		givesUp bool
-		want    bool
-		text    string
+		host     func(net.Conn)
+		closed   bool
+		givesUp  bool
+		patience time.Duration
+		want     bool
+		text     string
 	}{
 		"takes the connection and says nothing": {host: func(net.Conn) {}, want: true, text: "chat host ownership is inconclusive: context deadline exceeded"},
 		"takes no connection":                   {closed: true, want: true, text: "connection refused"},
 		"the caller gives up":                   {host: func(net.Conn) {}, givesUp: true, text: "context canceled"},
+		"the caller's time is up":               {host: func(net.Conn) {}, patience: 200 * time.Millisecond, text: "context deadline exceeded"},
 		"refuses the token":                     {host: answers(`{"error":"` + ErrUnauthorized.Error() + `"}` + "\n"), text: ErrUnauthorized.Error()},
 		"hangs up":                              {host: answers(""), text: "EOF"},
 		"talks nonsense":                        {host: answers("nonsense\n"), text: "invalid character"},
@@ -41,6 +44,10 @@ func TestConnectLabelsOnlyASilentHost(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
+			if tc.patience > 0 {
+				ctx, cancel = context.WithTimeout(ctx, tc.patience)
+				defer cancel()
+			}
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				t.Fatal(err)
@@ -54,6 +61,7 @@ func TestConnectLabelsOnlyASilentHost(t *testing.T) {
 					if err != nil {
 						return
 					}
+					t.Cleanup(func() { _ = conn.Close() })
 					if tc.givesUp {
 						cancel()
 					}
