@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useContext, useEffect, useRef, type ReactNode, type KeyboardEvent } from "react";
+import { useContext, useRef, type ReactNode, type KeyboardEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
 import { conversationQueryKey } from "../../hooks/useConversation";
@@ -64,15 +64,8 @@ function WorkerState({ state }: { state: keyof typeof WORKER_STATES }) {
 	);
 }
 
-function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; picked: boolean; onOpen: (sessionId: string) => void }) {
+function WorkerRow({ swarm, row, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; onOpen: (sessionId: string) => void }) {
 	const { t, i18n } = useTranslation();
-	const item = useRef<HTMLLIElement>(null);
-	// Bring the picked worker into view and put the keyboard on it.
-	useEffect(() => {
-		if (!picked) return;
-		item.current?.scrollIntoView({ block: "nearest" });
-		(item.current?.querySelector("button") ?? item.current)?.focus({ preventScroll: true });
-	}, [picked]);
 	if (row.state === "deleted") {
 		return <li className="px-2 py-3 text-sm text-muted-foreground wrap-anywhere">{t("swarm.worker.deletedName", { ...VALUES_AS_TYPED, name: row.name })}</li>;
 	}
@@ -98,7 +91,7 @@ function WorkerRow({ swarm, row, picked, onOpen }: { swarm: Swarm; row: SwarmWor
 		</>
 	);
 	return (
-		<li ref={item} tabIndex={picked && !row.canOpen ? -1 : undefined} data-picked={picked || undefined} className={picked ? "bg-interactive-active" : undefined}>
+		<li>
 			{row.canOpen ? (
 				<Pressable className="group flex w-full items-start gap-2 rounded-md px-2 py-3 hover:bg-interactive-hover focus-visible:bg-interactive-hover" onClick={() => onOpen(row.sessionId!)}>
 					{content}
@@ -201,6 +194,7 @@ function useSwarmSurface({ swarm, hostId, onViewResult }: SwarmSurfaceProps, fee
 			if (update.chat && !isWaitingQuestion(update)) requestSessionSearchReveal(sessionUiKey(sessionId, hostId), { messageId: entryMessageId(update.id), text: "" });
 		};
 	};
+	// Who a question or call waits for, as the Workers tab marks them, and the orchestrator with its own.
 	const waiting = new Set([...status.rows.flatMap((row) => (row.state === "needsYou" && row.sessionId ? [row.sessionId] : [])), ...status.questions.map((question) => question.sessionId)]);
 	const failure = status.state === "failed" || status.state === "stopped";
 	const reason = failure ? swarmReason(swarm, t) : undefined;
@@ -238,14 +232,14 @@ function SwarmQuestions({ surface, hostId }: { surface: SwarmSurface; hostId?: H
 	);
 }
 
-function SwarmWorkers({ swarm, surface, picked }: { swarm: Swarm; surface: SwarmSurface; picked?: string }) {
+function SwarmWorkers({ swarm, surface }: { swarm: Swarm; surface: SwarmSurface }) {
 	const { t } = useTranslation();
 	const { rows, open } = surface;
 	if (rows.length > 0) {
 		return (
 			<ul aria-label={t("swarm.workers")} className="-mx-2 flex flex-col divide-y divide-border">
 				{rows.map((row) => (
-					<WorkerRow key={row.key} swarm={swarm} row={row} picked={Boolean(picked) && row.sessionId === picked} onOpen={open} />
+					<WorkerRow key={row.key} swarm={swarm} row={row} onOpen={open} />
 				))}
 			</ul>
 		);
@@ -281,10 +275,12 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	const setTab = (next: string) => patchSwarmView(viewKey, { tab: next as SwarmTab, picked: undefined });
 	const tabs = useRef<HTMLDivElement>(null);
 	const focusTab = (id: SwarmTab) => tabs.current?.querySelector<HTMLElement>(`[data-tab=${id}]`)?.focus();
+	// Both take away what had the keyboard, so it goes to the tab.
 	const showLatest = () => {
 		patchSwarmView(viewKey, { at: undefined, picked: undefined });
 		focusTab("fleet");
 	};
+	/** Escape in Fleet undoes one thing at a time: the picked worker, then Fleet itself. */
 	const leaveFleet = (event: KeyboardEvent) => {
 		if (tab !== "fleet" || event.key !== "Escape" || event.defaultPrevented) return;
 		event.preventDefault();
@@ -296,7 +292,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 	return (
 		<div className="board-scrollbar h-full min-h-0 overflow-y-auto select-text" data-testid="swarm-panel">
 			{/* A full tab is far wider than the panel: keep the rows a readable length. */}
-			{/* Updates scrolls its own list, so it takes the height left rather than growing the panel. */}
+			{/* Updates scrolls its own list, so it takes the height left rather than growing the panel. Fleet fills it, and grows the panel where that is too little. */}
 			<div className={cn("mx-auto flex w-full max-w-180 flex-col px-3 pb-3", tab === "updates" ? "h-full min-h-120" : "min-h-full")}>
 				<header className="-mx-3 border-b border-border px-3">
 					<div className="flex min-h-9 items-center max-md:min-h-11">
@@ -315,7 +311,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 							))}
 						</TabsList>
 						<TabsContent value="workers" className="mt-2">
-							<SwarmWorkers swarm={swarm} surface={surface} picked={view.picked} />
+							<SwarmWorkers swarm={swarm} surface={surface} />
 						</TabsContent>
 						<TabsContent value="updates" className="mt-2 flex min-h-0 flex-col">
 							<SwarmUpdates swarm={swarm} feed={feed} viewKey={viewKey} visible={visible} onOpenEntry={surface.openEntry} />
