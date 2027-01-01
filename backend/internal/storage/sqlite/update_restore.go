@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -17,8 +18,6 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
 	"github.com/aoagents/agent-orchestrator/backend/internal/runfile"
 )
-
-const updateRestoreSpareBytes = 8 << 20
 
 // HostUpdateRecovery identifies the selected predecessor and any preserved converted database.
 type HostUpdateRecovery struct {
@@ -229,6 +228,10 @@ func (s *HostUpdateStartup) recordAbruptExit() error {
 	return s.saveState()
 }
 
+// restoreClones keeps a cloned restore to macOS, even where database copies may clone
+// elsewhere. Replaced in tests.
+var restoreClones = runtime.GOOS == "darwin"
+
 func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 	path := filepath.Join(s.record.DataDir, "ao.db")
 	if s.state.Restored {
@@ -239,6 +242,11 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 			return s.finishDatabaseExchange(path)
 		}
 		return s.resumeDatabaseExchange(ctx, path)
+	}
+	if len(s.state.Failed) != 0 {
+		if err := s.undoFold(path); err != nil {
+			return err
+		}
 	}
 	files, err := updateDatabaseFiles(s.record.DataDir)
 	if err != nil || len(s.state.Failed) == 0 || !maps.Equal(files, s.state.Failed) {
@@ -258,7 +266,7 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 	}
 	defer func() { _ = backup.Close() }()
 	started, staged, method := time.Now(), filepath.Join(dir, "ao.db"), "copy"
-	if cloneSupported {
+	if cloneSupported && restoreClones {
 		if err := cloneSnapshot(s.snapshotPath(), staged); err != nil {
 			slog.Info("database clone not used; copying instead", "reason", err)
 		} else if err := syncUpdateCopyDirectory(dir); err != nil {
@@ -267,10 +275,18 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 			method = "clone"
 		}
 	}
-	// Stays here: after the clone took its room, before anything touches the failed database.
 	if method == "clone" {
-		if err := checkRoomToFold(dir, files); err != nil {
-			slog.Info("database clone not used; copying instead", "reason", err)
+		hold, err := holdFailedDatabase(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = hold.Close() }()
+		folds, err := s.foldClone(ctx, path, files)
+		if err != nil {
+			return err
+		}
+		if !folds {
+			_ = hold.Close() // the copy takes SQLite's own lock
 			if err := os.Remove(staged); err != nil {
 				return err
 			}
@@ -298,6 +314,18 @@ func (s *HostUpdateStartup) restoreDatabase(ctx context.Context) error {
 	before, err := snapshotLedger(ctx, staged)
 	if err != nil || before != s.state.Ledger {
 		return errors.Join(errors.New("staged database does not match the original migration ledger"), err)
+	}
+	if method == "clone" { // and so the failed database was folded on a clone too
+		folded, err := s.swapFoldedClone(path, files)
+		if err != nil {
+			return err
+		}
+		s.state.Converted, s.state.Prepared, s.state.ConvertedFile, s.state.Moved = staged, stagedFile, folded, nil
+		if err := s.saveState(); err != nil {
+			return err
+		}
+		restoreStep("recorded")
+		return s.resumeDatabaseExchange(ctx, path)
 	}
 	guard, err := lockFailedSQLite(ctx, path, files)
 	if err != nil {
@@ -360,23 +388,20 @@ func cloneSnapshot(snapshot, target string) error {
 	return os.Rename(partial, target)
 }
 
-// Folding a cloned ao.db needs a new block per log page, and a half-done fold blocks both versions.
-func checkRoomToFold(dir string, failed map[string]updateCopyFile) error {
-	free, err := cloneFreeSpace(dir)
-	if err != nil {
-		return errors.Errorf("could not read the free space: %w", err)
-	}
-	need := failed["-wal"].Size + failed["-journal"].Size + updateRestoreSpareBytes
-	if free < need {
-		return errors.Errorf("too little room to go back by clone: %d bytes are free and %d are needed", free, need)
-	}
-	return nil
-}
-
 func (s *HostUpdateStartup) resumeDatabaseExchange(ctx context.Context, path string) error {
 	if err := s.checkConvertedPath(); err != nil {
 		return err
 	}
+	retired, err := s.retireFailedDatabase()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = retired.Close() }()
+	restoreStep("marked")
+	if err := unblockDatabase(path); err != nil {
+		return err
+	}
+	restoreStep("unblocked")
 	staged, err := quietUpdateCopyFile(s.state.Converted)
 	if err != nil || staged != s.state.Prepared {
 		return errors.Join(errors.New("interrupted restore's prepared database changed"), err)
@@ -393,6 +418,7 @@ func (s *HostUpdateStartup) resumeDatabaseExchange(ctx context.Context, path str
 	if err := exchangeHostDatabases(path, s.state.Converted); err != nil {
 		return err
 	}
+	restoreStep("exchanged")
 	return s.finishDatabaseExchange(path)
 }
 
@@ -404,7 +430,15 @@ func (s *HostUpdateStartup) finishDatabaseExchange(path string) error {
 		return err
 	}
 	s.state.Restored = true
-	return s.saveState()
+	if err := s.saveState(); err != nil {
+		return err
+	}
+	restoreStep("restored")
+	// The failed files as they were; the converted database holds the same rows.
+	if err := os.RemoveAll(s.foldDir()); err != nil {
+		slog.Warn("could not remove the folding folder", "path", s.foldDir(), "err", err)
+	}
+	return nil
 }
 
 func (s *HostUpdateStartup) verifyExchangedDatabases(path string) error {

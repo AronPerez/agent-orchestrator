@@ -61,6 +61,9 @@ type hostUpdateState struct {
 	Prepared      updateCopyFile            `json:"prepared,omitempty"`
 	ConvertedFile updateCopyFile            `json:"converted_file,omitempty"`
 	Restored      bool                      `json:"restored,omitempty"`
+	// Moved holds, until the swap is recorded, the stamp each failed file had right after a
+	// restore moved it aside, by suffix; "" is ao.db itself.
+	Moved map[string]updateCopyFile `json:"moved,omitempty"`
 }
 
 // HostUpdateStartup tracks the selected candidate and its durable recovery state.

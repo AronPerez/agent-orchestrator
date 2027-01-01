@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -68,6 +69,15 @@ func snapshotClone() func(source, target string) error {
 	return copyDatabaseFile
 }
 
+// setRestoreClone is setCloneDatabaseFile for a restore, which clones on macOS only.
+func setRestoreClone(t *testing.T, clone func(source, target string) error) {
+	t.Helper()
+	setCloneDatabaseFile(t, clone)
+	previous := restoreClones
+	restoreClones = true
+	t.Cleanup(func() { restoreClones = previous })
+}
+
 func requireRestored(t *testing.T, update *HostUpdateStartup, wantMethod string) string {
 	t.Helper()
 	logs := captureLogs(t)
@@ -95,15 +105,15 @@ func TestHostUpdateRestoreClonesTheSnapshot(t *testing.T) {
 	update := newFailedUpdate(t)
 	var sources []string
 	clone := snapshotClone()
-	setCloneDatabaseFile(t, func(source, target string) error {
+	setRestoreClone(t, func(source, target string) error {
 		sources = append(sources, source)
 		return clone(source, target)
 	})
 	if logs := requireRestored(t, update, "clone"); strings.Contains(logs, "would not fit") {
 		t.Errorf("the log says a full copy would not fit, but there is room: %s", logs)
 	}
-	if !slices.Equal(sources, []string{update.snapshotPath()}) {
-		t.Fatalf("cloned %v, want only the snapshot", sources)
+	if want := []string{update.snapshotPath(), filepath.Join(update.record.DataDir, "ao.db")}; !slices.Equal(sources, want) {
+		t.Fatalf("cloned %v, want the snapshot and then the failed database", sources)
 	}
 	if err := update.verifySnapshot(t.Context()); err != nil {
 		t.Fatalf("the clone changed the snapshot: %v", err)
@@ -138,7 +148,7 @@ func TestHostUpdateRestoreCopiesWhenTheSnapshotCannotBeCloned(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			update := newFailedUpdate(t)
 			cloned := false
-			setCloneDatabaseFile(t, func(source, target string) error {
+			setRestoreClone(t, func(source, target string) error {
 				cloned = true
 				return clone(source, target)
 			})
@@ -150,18 +160,30 @@ func TestHostUpdateRestoreCopiesWhenTheSnapshotCannotBeCloned(t *testing.T) {
 	}
 	t.Run("no clone on this platform", func(t *testing.T) {
 		update := newFailedUpdate(t)
-		setCloneDatabaseFile(t, func(string, string) error {
+		setRestoreClone(t, func(string, string) error {
 			t.Error("tried to clone on a platform without clones")
 			return errors.ErrUnsupported
 		})
-		cloneSupported = false // restored by setCloneDatabaseFile
+		cloneSupported = false // restored by setRestoreClone
+		requireRestored(t, update, "copy")
+	})
+	t.Run("clones, but not macOS", func(t *testing.T) {
+		if restoreClones != (runtime.GOOS == "darwin") {
+			t.Errorf("restoreClones = %v on %s", restoreClones, runtime.GOOS)
+		}
+		update := newFailedUpdate(t)
+		setRestoreClone(t, func(string, string) error {
+			t.Error("going back tried to clone outside macOS")
+			return errors.ErrUnsupported
+		})
+		restoreClones = false // restored by setRestoreClone
 		requireRestored(t, update, "copy")
 	})
 }
 
 func TestHostUpdateRestoreRefusesToCloneAChangedSnapshot(t *testing.T) {
 	update := newFailedUpdate(t)
-	setCloneDatabaseFile(t, snapshotClone())
+	setRestoreClone(t, snapshotClone())
 	uri := url.URL{Path: update.snapshotPath()}
 	db, err := sql.Open("sqlite", "file:"+uri.EscapedPath())
 	if err != nil {
@@ -187,9 +209,9 @@ func TestHostUpdateRestoreRefusesToCloneAChangedSnapshot(t *testing.T) {
 }
 
 func TestHostUpdateRestoreNeedsNoRoomForAFullCopyWhenItClones(t *testing.T) {
-	// Larger than the spare room, so that free space can be under a copy and over the floor.
+	// A large table, so that the free space below is clearly too small for a full copy.
 	update := newFailedUpdate(t, `CREATE TABLE big (v BLOB); INSERT INTO big VALUES (zeroblob(16777216))`)
-	setCloneDatabaseFile(t, snapshotClone())
+	setRestoreClone(t, snapshotClone())
 	size := update.state.Snapshot.Copy.Size
 	previous := cloneFreeSpace
 	cloneFreeSpace = func(string) (int64, error) { return size - 1, nil }
@@ -201,38 +223,6 @@ func TestHostUpdateRestoreNeedsNoRoomForAFullCopyWhenItClones(t *testing.T) {
 		}
 	}
 	t.Errorf("no log line says both method=clone and %q", want)
-}
-
-func TestHostUpdateRestoreCopiesWhenThereIsNoRoomToRewriteTheFailedDatabase(t *testing.T) {
-	update := newFailedUpdate(t)
-	setCloneDatabaseFile(t, snapshotClone())
-	previous := cloneFreeSpace
-	cloneFreeSpace = func(string) (int64, error) { return updateRestoreSpareBytes - 1, nil }
-	t.Cleanup(func() { cloneFreeSpace = previous })
-	if logs := requireRestored(t, update, "copy"); !strings.Contains(logs, "too little room to go back by clone") {
-		t.Errorf("the log does not say why the clone was not used: %s", logs)
-	}
-	files, err := filepath.Glob(filepath.Join(filepath.Dir(update.state.Converted), "*.db"))
-	if err != nil || !slices.Equal(files, []string{update.state.Converted}) {
-		t.Errorf("databases beside the converted one: %v, %v", files, err)
-	}
-}
-
-func TestHostUpdateRestoreCountsTheLogAndTheJournal(t *testing.T) {
-	failed := map[string]updateCopyFile{"": {Size: 1 << 30}, "-wal": {Size: 20 << 20}, "-journal": {Size: 1 << 20}}
-	const need = 21<<20 + updateRestoreSpareBytes
-	previous := cloneFreeSpace
-	t.Cleanup(func() { cloneFreeSpace = previous })
-	for free, enough := range map[int64]bool{need: true, need - 1: false} {
-		cloneFreeSpace = func(string) (int64, error) { return free, nil }
-		if err := checkRoomToFold("", failed); (err == nil) != enough {
-			t.Errorf("%d bytes free: %v, want enough = %t", free, err, enough)
-		}
-	}
-	cloneFreeSpace = func(string) (int64, error) { return 0, errors.New("statfs failed") }
-	if err := checkRoomToFold("", failed); err == nil {
-		t.Error("unknown free space counted as enough")
-	}
 }
 
 func TestHostUpdateRestoreChangesNothingWhenNeitherCloneNorCopyFits(t *testing.T) {
@@ -254,7 +244,7 @@ func TestHostUpdateRestoreChangesNothingWhenNeitherCloneNorCopyFits(t *testing.T
 		t.Fatal(err)
 	}
 	cloned := false
-	setCloneDatabaseFile(t, func(_, target string) error {
+	setRestoreClone(t, func(_, target string) error {
 		cloned = true
 		return errors.Join(os.WriteFile(target, []byte("half a database"), 0o600), unix.ENOSPC)
 	})
