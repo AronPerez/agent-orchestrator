@@ -258,6 +258,27 @@ describe("send key preference", () => {
 	});
 
 	it.each([
+		{ state: "Send", name: "Nachricht senden", hint: "Enter zum Senden", typed: true, props: {} },
+		{ state: "Steer", name: "Mit der Nachricht steuern", hint: "Enter zum Steuern", typed: true, props: { willQueue: true, canSteer: true, onSteer: vi.fn() }, steers: true },
+		{ state: "Queue", name: "Nachricht einreihen", hint: "Enter zum Einreihen", typed: true, props: { willQueue: true } },
+		{ state: "Stop", name: "Durchgang stoppen", hint: "Durchgang stoppen", props: { willQueue: true, onInterrupt: vi.fn() } },
+		{ state: "Stopping", name: "Durchgang wird gestoppt", hint: "Wird gestoppt…", props: { willQueue: true, onInterrupt: vi.fn(), stopping: true } },
+		{ state: "Continue", name: "Durchgang fortsetzen", hint: "An der Stelle fortsetzen, an der gestoppt wurde", props: { onContinue: vi.fn() } },
+	])("$state says its name and its hover text in the app's language", async ({ name, hint, typed, props, steers }) => {
+		if (steers) useUiStore.setState({ chatFollowUpMode: "steer" });
+		await act(() => appI18n.changeLanguage("de"));
+		try {
+			render(<ChatComposer onSend={vi.fn()} {...props} />);
+			if (typed) await typeInComposer(screen.getByRole("combobox", { name: "Nachricht an den Agenten" }), "hallo");
+			const button = screen.getByRole("button", { name });
+			await userEvent.hover(button.parentElement!);
+			expect(await screen.findByRole("tooltip")).toHaveTextContent(hint);
+		} finally {
+			await act(() => appI18n.changeLanguage("en"));
+		}
+	});
+
+	it.each([
 		{ action: "send", hint: "Enter zum Senden; Shift+Enter für eine neue Zeile", props: {} },
 		{ action: "queue", hint: "Enter zum Einreihen; Shift+Enter für eine neue Zeile", props: { willQueue: true } },
 		{ action: "queue or steer", hint: /^Enter zum Einreihen; (⌘|Ctrl\+)Enter zum Steuern; Shift\+Enter für eine neue Zeile/, props: { willQueue: true, canSteer: true, onSteer: vi.fn() } },
