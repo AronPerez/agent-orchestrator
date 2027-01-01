@@ -768,9 +768,6 @@ func (m *Manager) aoMCPServers(ctx context.Context, harness domain.AgentHarness,
 	if a2uiChatFor(harness) {
 		serverEnv[envA2UIChat] = a2uiGuide(m.dataDir)
 	}
-	if m.chatOnlyOrchestrator(ctx, kind) {
-		serverEnv[envQuickReplies] = "1"
-	}
 	command, args := mcpServerCommand(executable)
 	stdio := ports.ChatMCPServerConfig{
 		Name: "ao", Type: "stdio", Command: command, Args: args, Env: serverEnv,

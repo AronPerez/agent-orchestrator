@@ -2251,7 +2251,7 @@ func TestChatSpawnHTTPMCPScopeAndRelayRequirement(t *testing.T) {
 	}
 
 	mgr.SetOrchestratorMode(func(context.Context) (domain.OrchestratorMode, error) { return domain.OrchestratorModeV2, nil })
-	for kind, want := range map[domain.SessionKind]string{domain.KindOrchestrator: "1", domain.KindWorker: "", domain.KindSubagent: ""} {
+	for kind, want := range map[domain.SessionKind]string{domain.KindOrchestrator: "", domain.KindWorker: "", domain.KindSubagent: ""} {
 		got := mgr.aoMCPServers(context.Background(), domain.HarnessCursor, kind, map[string]string{EnvSessionID: "not-stored"})
 		if len(got) != 1 || got[0].Env[envQuickReplies] != want {
 			t.Fatalf("%s: quick replies in %+v, want %q", kind, got, want)

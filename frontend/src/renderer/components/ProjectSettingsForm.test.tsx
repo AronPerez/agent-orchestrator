@@ -529,20 +529,32 @@ describe("ProjectSettingsForm", () => {
 
 	describe("the text fields of an Orchestrator V2 page", () => {
 		let stored: { identity: Record<string, unknown>; config: Record<string, unknown> } & Record<string, unknown>;
+		let revision: number;
 		beforeEach(() => {
+			revision = 0;
 			stored = {
 				id: "shop", name: "shop-web", kind: "single_repo", path: "/repo/shop", repo: "", defaultBranch: "main",
 				config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" }, agentRules: "Run focused tests.", orchestratorRules: "Ask before a review." },
 				identity: { name: "Release Bot", nameSet: true, color: "violet", setUp: true, objective: "Keep CI green.", objectiveRules: "- Fix red builds first" },
 			};
+			stored.config.identity = stored.identity;
+			stored.configRevision = "r0";
 			mockProject(stored);
 			const readProject = getMock.getMockImplementation()!;
 			getMock.mockImplementation(async (path: string) => path === "/api/v1/projects/{id}" ? { data: { status: "ok", project: stored }, error: undefined } : readProject(path));
 			patchMock.mockImplementation(async (path: string, { body }: { body: Record<string, string> }) => {
-				stored = path.endsWith("/identity") ? { ...stored, identity: { ...stored.identity, ...body } } : { ...stored, config: { ...stored.config, ...body } };
+				if (path.endsWith("/identity")) {
+					const identity = { ...stored.identity, ...body };
+					stored = { ...stored, identity, config: { ...stored.config, identity } };
+				} else stored = { ...stored, config: { ...stored.config, ...body } };
+				stored.configRevision = `r${++revision}`;
 				return { data: { project: stored }, error: undefined };
 			});
-			putMock.mockResolvedValue({ data: { project: {} }, error: undefined });
+			putMock.mockImplementation(async (_path, { body }) => {
+				if (body.baseRevision !== stored.configRevision) return { error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } };
+				stored = { ...stored, config: body.config, configRevision: `r${++revision}` };
+				return { data: { project: stored }, error: undefined };
+			});
 		});
 		const objectiveSaves = () => patchMock.mock.calls.filter(([path]) => path === "/api/v1/projects/{id}/identity").map(([, init]) => init.body);
 
@@ -617,6 +629,20 @@ describe("ProjectSettingsForm", () => {
 			expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 		});
 
+		it.each([false, true])("uses the objective save's revision while detecting an unrelated change (%s)", async (changedElsewhere) => {
+			renderSettings("shop", undefined, undefined, true);
+			const objective = await screen.findByRole("textbox", { name: "Objective" });
+			if (changedElsewhere) stored = { ...stored, config: { ...stored.config, workerContracts: { stallMinutes: 25 } } };
+			await userEvent.type(objective, " Always.");
+			await userEvent.click(document.body);
+			await waitFor(() => expect(stored.identity.objective).toBe("Keep CI green. Always."));
+			await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe(changedElsewhere ? "r0" : "r1");
+			if (changedElsewhere) expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+			else await screen.findByText("Saved");
+		});
+
 		it("carries the stored instructions over, and a later settings save keeps an edit to them", async () => {
 			const queryClient = renderSettings("shop", undefined, undefined, true);
 			const instructions = await screen.findByRole("textbox", { name: "Your instructions" });
@@ -626,7 +652,7 @@ describe("ProjectSettingsForm", () => {
 			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
 			expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/instructions", { params: { path: { id: "shop" } }, body: { orchestratorRules: "Ask before a review. Keep updates short." } });
 			expect(putMock).toHaveBeenCalledWith("/api/v1/projects/{id}", expect.objectContaining({
-				body: expect.objectContaining({ config: expect.objectContaining({ agentRules: "Run focused tests.", orchestratorRules: "Ask before a review. Keep updates short." }) }),
+				body: expect.objectContaining({ baseRevision: "r1", config: expect.objectContaining({ agentRules: "Run focused tests.", orchestratorRules: "Ask before a review. Keep updates short." }) }),
 			}));
 			queryClient.clear();
 		});
@@ -638,6 +664,12 @@ describe("ProjectSettingsForm", () => {
 			await userEvent.type(instructions, " Use pnpm.");
 			await userEvent.click(document.body);
 			await waitFor(() => expect(patchMock).toHaveBeenCalledWith("/api/v1/projects/{id}/instructions", { params: { path: { id: "shop" } }, body: { agentRules: "Run focused tests. Use pnpm." } }));
+			const stall = await beginEdit("Stall threshold (minutes)");
+			await userEvent.clear(stall);
+			await userEvent.type(stall, "30{Enter}");
+			submitSettings();
+			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+			expect(putMock.mock.calls[0][1].body.baseRevision).toBe("r1");
 		});
 	});
 
@@ -3604,6 +3636,15 @@ describe("ProjectSettingsForm in Orchestrator V2, the settings V1 has", () => {
 		expect(screen.getByRole("button", { name: "Edit Stall threshold (minutes)" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Concurrent backlog sessions (0 = default 3)" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Edit Backlog starts per tick (0 = default 2)" })).toBeInTheDocument();
+		let finish!: (result: { data: { project: Record<string, unknown> } }) => void;
+		putMock.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+		await chooseOption(screen.getByRole("button", { name: "Autonomy" }), "On");
+		submitSettings();
+		await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+		for (const name of ["Autonomy", "Edit Stall threshold (minutes)", "Edit Concurrent backlog sessions (0 = default 3)", "Edit Backlog starts per tick (0 = default 2)"]) {
+			expect(screen.getByRole("button", { name })).toBeDisabled();
+		}
+		await act(async () => finish({ data: { project: {} } }));
 	});
 
 	it("leaves the V1 Agents page as it was", async () => {

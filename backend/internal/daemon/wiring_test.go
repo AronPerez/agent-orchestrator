@@ -2036,8 +2036,7 @@ func TestProviderEventRetentionResumesAFullWindowAfterRestart(t *testing.T) {
 	assertPayload(late, false)
 }
 
-func TestAOMCPServiceOffersQuickRepliesOnlyToV2Orchestrators(t *testing.T) {
-	v2 := true
+func TestLocalAOMCPServiceKeepsQuestionsInTheDecisionLedger(t *testing.T) {
 	svc := newAOMCPService(config.Config{Port: 3011, DataDir: t.TempDir()}, "test", aoMCPDeps{
 		getSession: func(_ context.Context, id domain.SessionID) (domain.SessionRecord, bool, error) {
 			kind := domain.KindWorker
@@ -2049,7 +2048,6 @@ func TestAOMCPServiceOffersQuickRepliesOnlyToV2Orchestrators(t *testing.T) {
 		sideByHostID: func(hostID string) (domain.SideConversation, bool) {
 			return domain.SideConversation{ID: "side-1", SessionID: "orch-1", ProviderHostID: hostID}, true
 		},
-		v2: func(context.Context) bool { return v2 },
 	})
 	defer svc.Wait()
 	offers := func(url string, headers map[string]string, serve func(http.ResponseWriter, *http.Request)) bool {
@@ -2069,15 +2067,11 @@ func TestAOMCPServiceOffersQuickRepliesOnlyToV2Orchestrators(t *testing.T) {
 		url, headers, _ := svc.ForSession(id)
 		return offers(url, headers, func(w http.ResponseWriter, r *http.Request) { svc.ServeSession(w, r, id) })
 	}
-	if !session("orch-1") || session("worker-1") {
-		t.Fatal("want quick replies for the orchestrator and not for its worker")
+	if session("orch-1") || session("worker-1") {
+		t.Fatal("a local session was offered quick replies")
 	}
 	sideURL, sideHeaders, _ := svc.ForSide("btw-run1-side-1")
 	if offers(sideURL, sideHeaders, func(w http.ResponseWriter, r *http.Request) { svc.ServeSide(w, r, "btw-run1-side-1") }) {
 		t.Fatal("a side chat was offered quick replies")
-	}
-	v2 = false
-	if session("orch-1") {
-		t.Fatal("a V1 orchestrator was offered quick replies")
 	}
 }

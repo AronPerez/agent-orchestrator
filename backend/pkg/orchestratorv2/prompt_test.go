@@ -99,7 +99,7 @@ func TestReviewsNeedAYesForTheExactPRAndAgent(t *testing.T) {
 }
 
 func TestPromptChoosesHowToAskByWhetherWorkWaits(t *testing.T) {
-	for name, host := range map[string]Host{"local": Local, "cloud": Cloud} {
+	for name, host := range map[string]Host{"cloud": Cloud} {
 		prompt := SystemPrompt(PromptInput{Host: host, Questions: true})
 		_, asking, ok := strings.Cut(prompt, "## Asking the User")
 		if !ok {

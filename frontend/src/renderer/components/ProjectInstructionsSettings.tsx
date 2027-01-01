@@ -106,7 +106,7 @@ export function OrchestratorInstructionsField({ field, draftKey, value, save, va
 }
 
 /** The same field for an orchestrator on this computer or a remote host. */
-export function LocalOrchestratorInstructions({ field, project, hostId }: { field: RulesField; project: Project; hostId?: string }) {
+export function LocalOrchestratorInstructions({ field, project, hostId, onSaved }: { field: RulesField; project: Project; hostId?: string; onSaved?: (project: Project) => void }) {
 	const { save, refresh } = useSaveProjectInstructions(project.id, hostId);
 	return <OrchestratorInstructionsField
 		field={field}
@@ -114,6 +114,7 @@ export function LocalOrchestratorInstructions({ field, project, hostId }: { fiel
 		value={project.config?.[field] ?? ""}
 		save={async (body) => {
 			const updated = await save(project, body);
+			onSaved?.(updated);
 			refresh();
 			return updated.config?.[field] ?? "";
 		}}

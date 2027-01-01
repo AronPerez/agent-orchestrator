@@ -524,10 +524,10 @@ export function ProjectSettingsEditor({ onReload, initialValues, section, capabi
 				})}
 				{capabilities.requiredAgents && (!draft.workerAgent || !draft.orchestratorAgent) && <p className="px-(--settings-row-inset) text-xs text-error" role="alert">{t("settings.project.agentsRequired")}</p>}
 				{warning && <p className="px-(--settings-row-inset) text-xs text-warning" role="status">{warning}</p>}
-				{capabilities.orchestrator && capabilities.workflow && <>
+				{capabilities.orchestrator && capabilities.workflow && controls(<>
 					{workerLimitSections}
 					{autonomySection}
-				</>}
+				</>, pageClass)}
 			</>)}
 		</AutosaveFieldsProvider>
 		{error && !onSaveState && <p role="alert" className="px-(--settings-row-inset) text-xs text-error">{error}</p>}

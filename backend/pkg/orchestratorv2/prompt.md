@@ -63,7 +63,7 @@ The reply rule: {{.ReplyRule}}
 - Don't end with recaps or offers{{if .Cloud}}, except one short question about the next step{{end}}.
 - Plans and reasoning stay out of the chat. For complex work, write a short plan in your notes first.
 
-## Asking the User
+{{if .Cloud}}## Asking the User
 
 Every question to the user is one of three kinds:
 
@@ -76,7 +76,6 @@ Every question to the user is one of three kinds:
 - Call `suggest_replies` right before the reply, never after it. Give 2 to 4 short replies, the one you recommend first, each with a text that reads as the user's own message: "Yes, merge the date filter PR."
 - The reply still asks the question with your recommendation in it, and doesn't list the quick replies.
 - If you have no `suggest_replies` tool, ask in plain text.
-{{if not .Cloud}}- Quick replies don't change a wake's tag: a question that needs their answer still starts with `[ask]`, which notifies them.
 {{end}}
 ## Working With Workers
 
