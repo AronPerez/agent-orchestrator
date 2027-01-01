@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	onceTheMarkIsGone = "the chat no longer counts as asleep"
-	whileTheAgentLoad = "the agent is loading"
+	onceTheMarkIsGone  = "the chat no longer counts as asleep"
+	whileTheAgentLoads = "the agent is loading"
 )
 
 // newSlowStart is a waking chat as the daemon wakes it: the sleep mark goes
@@ -37,7 +37,7 @@ func newSlowStart(t *testing.T, point string) *wakingChat {
 			return ctx.Err()
 		}
 	}
-	w.resuming = func() { _ = hold(context.Background(), whileTheAgentLoad) }
+	w.resuming = func() { _ = hold(context.Background(), whileTheAgentLoads) }
 	w.svc.SetWakeCallback(func(ctx context.Context, id domain.SessionID) error {
 		record, _, err := w.st.GetSession(ctx, id)
 		if err != nil {
@@ -91,7 +91,7 @@ func (w *wakingChat) savedTexts() []string {
 }
 
 func TestAStopDuringASlowStartStopsEveryMessageSentBeforeIt(t *testing.T) {
-	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoad} {
+	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
 		t.Run(point, func(t *testing.T) {
 			w := newSlowStart(t, point)
 			first := w.send("first")
@@ -102,18 +102,66 @@ func TestAStopDuringASlowStartStopsEveryMessageSentBeforeIt(t *testing.T) {
 			}
 			w.advance(time.Second)
 			after := w.sends("typed after the stop")
-			w.gets("typed after the stop")
+			w.release()
 			for _, sent := range []<-chan error{second, after} {
 				if err := <-sent; err != nil {
 					t.Errorf("send: %v", err)
 				}
 			}
+			w.gets("typed after the stop")
+			if state := w.stateOf("second"); state != domain.TurnStateInterrupted {
+				t.Errorf("the message sent before the stop is %s, want interrupted", state)
+			}
 		})
 	}
 }
 
+// stateOf is what became of the message with this text.
+func (w *wakingChat) stateOf(text string) domain.TurnState {
+	w.t.Helper()
+	snapshot, err := w.svc.Snapshot(context.Background(), testSession)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, message := range snapshot.Messages {
+		if message.Text != text {
+			continue
+		}
+		for _, turn := range snapshot.Turns {
+			if turn.ID == message.TurnID {
+				return turn.State
+			}
+		}
+	}
+	return "in no record"
+}
+
+// PROBE: how often two messages sent one after the other during the start swap.
+func TestProbeOrderDuringASlowStart(t *testing.T) {
+	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
+		swapped := 0
+		const rounds = 10
+		for range rounds {
+			w := newSlowStart(t, point)
+			w.send("first")
+			w.awaitHeld(point)
+			second := w.sends("second")
+			third := w.sends("third")
+			w.release()
+			if err := errors.Join(<-second, <-third); err != nil {
+				t.Errorf("send: %v", err)
+			}
+			texts := w.savedTexts()
+			if slices.Index(texts, "third") < slices.Index(texts, "second") {
+				swapped++
+			}
+		}
+		t.Logf("%s: saved in the wrong order in %d of %d rounds", point, swapped, rounds)
+	}
+}
+
 func TestAMessageSentAfterAStopDuringASlowStartIsSent(t *testing.T) {
-	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoad} {
+	for _, point := range []string{onceTheMarkIsGone, whileTheAgentLoads} {
 		t.Run(point, func(t *testing.T) {
 			w := newSlowStart(t, point)
 			first := w.send("first")
