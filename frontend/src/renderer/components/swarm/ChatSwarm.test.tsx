@@ -1775,6 +1775,8 @@ describe("a chat's recorded swarms", () => {
 			const { user } = renderChat(worker, { text: "" });
 			await settle();
 			await user.click(await screen.findByRole("tab", { name: "Updates" }));
+			const conversations = await screen.findByRole("list", { name: "Conversations" });
+			await user.click(await within(conversations).findByRole("button", { name: /Look at the titles/ }));
 			const updates = await screen.findByRole("list", { name: "Swarm updates" });
 			await user.click(await within(updates).findByRole("button", { name: /Look at the titles/ }));
 		};

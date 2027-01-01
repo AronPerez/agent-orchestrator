@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionCall } from "../../lib/decision-inbox";
 import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { Swarm, SwarmWorker } from "./swarm-record";
+import { resetSwarmViews } from "./swarm-feed";
 
 const { board, local, lookBack, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
 	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
@@ -116,6 +117,7 @@ const draw = (value: Swarm, onViewResult = vi.fn()) => {
 };
 
 beforeEach(() => {
+	resetSwarmViews();
 	navigateMock.mockReset();
 	posts.length = 0;
 	pages.current = {};
