@@ -164,7 +164,7 @@ for (const { name, tab, open } of kinds) {
 
 		await page.getByRole("button", { name: "Open inspector panel" }).click();
 		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-		if (tab === "Artifacts") await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+		if (tab === "Artifacts") await expect(panel.getByText("Upload times").first()).toBeVisible();
 		await page.getByRole("button", { name: "Close inspector panel" }).click();
 		await expect(page.getByText(reply)).toBeInViewport();
 		await expect(dot).toHaveCount(0);
@@ -188,7 +188,7 @@ test("@P1 the panel opens with its selected tab in view when several things wait
 	await expect(dot).toBeVisible();
 	await addFile(page);
 	// The closed panel already holds the file; its tab strip is drawn only once it opens.
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await expect(panel).toBeHidden();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
@@ -202,16 +202,16 @@ test("@P1 the dot stays for a file still waiting when the agent clears its previ
 	const panel = page.getByTestId("panel-inspector");
 	const dot = page.getByTestId("inspector-unseen-indicator");
 	await addFile(page);
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await openPreview(page);
-	await expect(panel.getByText("upload-times.csv")).toHaveCount(0);
+	await expect(panel.getByText("Upload times")).toHaveCount(0);
 	await setPreview(page, "");
-	await expect(panel.getByText("upload-times.csv").first()).toBeAttached();
+	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await expect(dot).toBeVisible();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
-	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await expect(panel.getByText("Upload times").first()).toBeVisible();
 	await expect(dot).toHaveCount(0);
 });
 
@@ -221,7 +221,7 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 	const dot = page.getByTestId("inspector-unseen-indicator");
 	await addFile(page);
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
-	await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+	await expect(panel.getByText("Upload times").first()).toBeVisible();
 	await page.getByRole("button", { name: "Close inspector panel" }).click();
 	// What dragging the tab out beside the chat does, and then going back to the chat.
 	await page.evaluate(async (id) => {
@@ -257,7 +257,7 @@ test("@P1 a new file waits in the panel, not over the chat, when Artifacts is do
 	await expect(dot).toBeVisible();
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
 	await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" })).toHaveAttribute("aria-selected", "true");
-	await expect(panel.getByText("slow-uploads.csv").first()).toBeVisible();
+	await expect(panel.getByText("Slow uploads").first()).toBeVisible();
 });
 
 test("@P1 Canvas opens at once on a phone-width screen when the person presses Design in the session's details", async ({ page }) => {
@@ -316,7 +316,7 @@ for (const { name, tab, open, kept, session, path, button = "Open inspector pane
 		await expect(panel).toBeHidden();
 		await page.getByRole("button", { name: button }).click();
 		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
-		if (tab === "Artifacts") await expect(panel.getByText("upload-times.csv").first()).toBeVisible();
+		if (tab === "Artifacts") await expect(panel.getByText("Upload times").first()).toBeVisible();
 		await page.getByRole("button", { name: button === "Open inspector panel" ? "Close inspector panel" : button }).click();
 		await expect(dot).toHaveCount(0);
 
