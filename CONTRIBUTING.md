@@ -66,8 +66,27 @@ Review the draft and attachments before submitting. A clear observation is usefu
 
 ### Pull requests
 
-GitHub suggests a [template](.github/pull_request_template.md). Adapt it to the change. The [guide and examples](.agents/skills/pr-description/SKILL.md) show how to explain the benefit, strongest objection and proof in a few lines.
+GitHub fills in a [template](.github/pull_request_template.md). Keep its four headings and adapt the rest to the change. The [guide and examples](.agents/skills/pr-description/SKILL.md) show how to explain the benefit, strongest objection and proof in a few lines.
 Also follow **PR hygiene** in [AGENTS.md](AGENTS.md): branch from `main`, one issue per PR, conventional commits, explain intentional omissions, and keep CI green for the area you touched.
+
+#### The PR description check
+
+Every PR into `develop` runs the **PR description** check. It fails when:
+
+- a `##` heading from the template is missing, or has nothing under it. `None` is fine under Ticket.
+- a ready PR changes a screen (a `.tsx` or `.css` file in the desktop renderer,
+  the mobile app or the shared UI, tests aside) without a picture or recording.
+  Attach one with `gh pr edit <number> --attach ./after.png`, or write a line
+  `No visible change: <why>`. A draft only gets a warning for this.
+
+Edit the description and the check runs again by itself. Do not re-run the old
+job: it still has the old text. PRs opened before the start time in
+`scripts/check-pr-description.mjs` get warnings only. Bots are exempt, and a
+`chore: sync ...` PR needs the headings but no picture.
+
+In Claude Code, a hook in `.claude/settings.json` also stops a `gh pr create`
+whose description lacks a heading, before the PR is public. Other agents and
+the GitHub website rely on the check.
 
 ### Native CI coverage
 
