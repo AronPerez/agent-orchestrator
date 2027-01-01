@@ -1,12 +1,14 @@
 package sqlite
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"database/sql"
 	"log/slog"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -233,10 +235,7 @@ func TestCopyDatabaseThroughAReadOnlyConnectionKeepsWALRows(t *testing.T) {
 	dir := t.TempDir()
 	insertCloneTestRows(t, newWALDatabase(t, dir, "&_pragma=wal_autocheckpoint(0)"))
 	requireRowsInWAL(t, dir)
-	setCloneDatabaseFile(t, func(string, string) error {
-		t.Error("cloned although the WAL holds rows")
-		return errors.ErrUnsupported
-	})
+	setCloneDatabaseFile(t, func(string, string) error { return errors.ErrUnsupported })
 	var before map[string]updateCopyFile
 	if updateCopyIdentitySupported {
 		before = databaseFiles(t, dir)
@@ -247,7 +246,7 @@ func TestCopyDatabaseThroughAReadOnlyConnectionKeepsWALRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireCopiedRows(t, path)
-	requireCloneRefusal(t, logs, "the write-ahead log still holds changes")
+	requireCloneRefusal(t, logs, errors.ErrUnsupported.Error())
 	if strings.Contains(logs.String(), "checkpoint refused") {
 		t.Fatalf("a checkpoint was tried through a read-only connection: %s", logs)
 	}
@@ -324,6 +323,294 @@ func TestCopyDatabaseForAHostUpdateKeepsReleaseOnlyRollback(t *testing.T) {
 	if !update.unchangedBeforeWriter() {
 		t.Fatalf("the snapshot changed the database files: %+v, want %+v", databaseFiles(t, dir), update.state.Initial)
 	}
+}
+
+const killedHelperEnv = "AO_TEST_KILLED_HELPER"
+
+// TestKilledHelper is the child process runKilledHelper starts, not a test.
+func TestKilledHelper(t *testing.T) {
+	step, dir, ok := strings.Cut(os.Getenv(killedHelperEnv), "=")
+	if !ok {
+		return
+	}
+	waitToBeKilled := func() {
+		_, _ = os.Stdout.WriteString("ready\n")
+		time.Sleep(time.Minute)
+	}
+	if step == "writer" {
+		// ao.db alone then has the right size, ledger and number of rows, but old ones.
+		db := newWALDatabase(t, dir, "&_pragma=wal_autocheckpoint(0)")
+		insertCloneTestRows(t, db)
+		execCloneTest(t, db, `PRAGMA wal_checkpoint(TRUNCATE)`)
+		execCloneTest(t, db, `UPDATE t SET v = randomblob(500)`)
+		execCloneTest(t, db, `UPDATE t SET v = randomblob(500)`)
+		waitToBeKilled()
+		return
+	}
+	useSomeClone(t)
+	clone := cloneDatabaseFile
+	setCloneDatabaseFile(t, func(source, target string) error {
+		err := clone(source, target)
+		if strings.HasSuffix(target, step) {
+			waitToBeKilled()
+		}
+		return err
+	})
+	_ = startedHostUpdate(t, dir).snapshotBeforeOpeningWriter(t.Context(), dir, false)
+}
+
+// runKilledHelper kills a child process once it is done with step: "writer", or the
+// end of the name of the clone that a host update snapshot just made.
+func runKilledHelper(t *testing.T, step, dir string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestKilledHelper$")
+	child.Env = append(os.Environ(), killedHelperEnv+"="+step+"="+dir)
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	line, readErr := bufio.NewReader(stdout).ReadString('\n')
+	killErr := child.Process.Kill()
+	_ = child.Wait()
+	if readErr != nil || killErr != nil || line != "ready\n" {
+		t.Fatalf("the child was not killed after %q: %q, %v, %v", step, line, readErr, killErr)
+	}
+}
+
+// killedWriterDataDir returns a data dir whose writer was killed with rows in the WAL.
+func killedWriterDataDir(t *testing.T) string {
+	t.Helper()
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runKilledHelper(t, "writer", dir)
+	requireRowsInWAL(t, dir)
+	return dir
+}
+
+// useSomeClone stands in for the clone where the platform has none.
+func useSomeClone(t *testing.T) {
+	t.Helper()
+	if !platformCloneSupported {
+		setCloneDatabaseFile(t, copyDatabaseFile)
+	}
+}
+
+func startedHostUpdate(t *testing.T, dir string) *HostUpdateStartup {
+	t.Helper()
+	return &HostUpdateStartup{
+		release: t.TempDir(),
+		record:  hostUpdateRecord{DataDir: dir},
+		state:   hostUpdateState{PID: os.Getpid(), Initial: databaseFiles(t, dir), BeforeWriter: true},
+	}
+}
+
+// cloneTestContent reads every row of the database at path. Immutable ignores a WAL.
+func cloneTestContent(t *testing.T, path string, immutable bool) string {
+	t.Helper()
+	uri := url.URL{Path: path}
+	dsn := "file:" + uri.EscapedPath() + "?mode=ro"
+	if immutable {
+		dsn += "&immutable=1"
+	}
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	var content string
+	if err := db.QueryRowContext(t.Context(), `SELECT group_concat(id || ':' || hex(v)) FROM t`).Scan(&content); err != nil {
+		t.Fatal(err)
+	}
+	return content
+}
+
+// requireHostUpdateSnapshot takes the snapshot and checks how it was made and that it
+// is one finished file with the content want.
+func requireHostUpdateSnapshot(t *testing.T, update *HostUpdateStartup, wantMethod, want string) *bytes.Buffer {
+	t.Helper()
+	logs := captureLogs(t)
+	if err := update.snapshotBeforeOpeningWriter(t.Context(), update.record.DataDir, false); err != nil {
+		t.Fatal(err)
+	}
+	requireCopiedRows(t, update.snapshotPath())
+	if cloneTestContent(t, update.snapshotPath(), true) != want {
+		t.Fatal("the snapshot does not hold what the live database showed")
+	}
+	if !strings.Contains(logs.String(), "method="+wantMethod) {
+		t.Fatalf("the snapshot was not made by %s:\n%s", wantMethod, logs)
+	}
+	return logs
+}
+
+func TestHostUpdateClonesTheRowsAKilledWriterLeft(t *testing.T) {
+	dir := killedWriterDataDir(t)
+	path := filepath.Join(dir, "ao.db")
+	useSomeClone(t)
+	want := cloneTestContent(t, path, false)
+	if cloneTestContent(t, path, true) == want {
+		t.Fatal("fixture has no rows that are only in the WAL")
+	}
+	before := databaseFiles(t, dir)
+	update := startedHostUpdate(t, dir)
+	requireHostUpdateSnapshot(t, update, "clone", want)
+	if after := databaseFiles(t, dir); after[""] != before[""] || after["-wal"] != before["-wal"] || !update.unchangedBeforeWriter() {
+		t.Fatalf("the snapshot changed the database files: %+v, want %+v", after, before)
+	}
+	if !hostUpdateRestoreSupported {
+		return
+	}
+	writer, err := sql.Open("sqlite", databaseURI(dir)+pragmas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execCloneTest(t, writer, `DELETE FROM t WHERE id > 1`)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	update.state.BeforeWriter = false
+	update.state.Failed = databaseFiles(t, dir)
+	if err := update.restoreDatabase(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if cloneTestContent(t, path, false) != want {
+		t.Fatal("going back did not bring back the rows that were only in the WAL")
+	}
+}
+
+func TestHostUpdateCloneIgnoresATornWALEntryLikeTheLiveDatabase(t *testing.T) {
+	dir := killedWriterDataDir(t)
+	path := filepath.Join(dir, "ao.db")
+	useSomeClone(t)
+	whole := cloneTestContent(t, path, false)
+	if err := os.Truncate(path+"-wal", databaseFiles(t, dir)["-wal"].Size-100); err != nil {
+		t.Fatal(err)
+	}
+	torn := cloneTestContent(t, path, false)
+	if torn == whole || torn == cloneTestContent(t, path, true) {
+		t.Fatal("fixture does not show the commit before the torn one")
+	}
+	requireHostUpdateSnapshot(t, startedHostUpdate(t, dir), "clone", torn)
+}
+
+func TestHostUpdateClearsACloneKilledHalfway(t *testing.T) {
+	for _, step := range []string{".partial", ".partial-wal"} {
+		t.Run(step, func(t *testing.T) {
+			dir := killedWriterDataDir(t)
+			want := cloneTestContent(t, filepath.Join(dir, "ao.db"), false)
+			interrupted := startedHostUpdate(t, dir)
+			runKilledHelper(t, step, dir)
+			for pattern, count := range map[string]int{"*" + step: 1, "ao-before-update*.db": 0, ".ao-before-update*.json": 0} {
+				if found, err := filepath.Glob(filepath.Join(dir, "backups", pattern)); err != nil || len(found) != count {
+					t.Fatalf("after the kill %s matches %v, %v; want %d", pattern, found, err, count)
+				}
+			}
+			if !interrupted.unchangedBeforeWriter() {
+				t.Fatal("the kill switched off going back to the previous version")
+			}
+			useSomeClone(t)
+			requireHostUpdateSnapshot(t, startedHostUpdate(t, dir), "clone", want)
+		})
+	}
+}
+
+// A backup without the WAL's rows passes every other check, so each doubt must copy.
+func TestHostUpdateCopiesWhenTheDatabaseAndItsWALCannotBothBeCloned(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	for _, tc := range []struct {
+		name   string
+		file   string // the clone that after runs behind
+		after  func(t *testing.T, source, target string) error
+		reason string
+	}{
+		{"ao.db fails", "ao.db", func(*testing.T, string, string) error { return errors.New("no clone") }, "no clone"},
+		{"WAL fails", "ao.db-wal", func(*testing.T, string, string) error { return errors.New("no clone") }, "no clone"},
+		{"WAL missing", "ao.db-wal", func(_ *testing.T, _, target string) error { return os.Remove(target) }, ".partial-wal"},
+		{"WAL empty", "ao.db-wal", func(_ *testing.T, _, target string) error { return os.Truncate(target, 0) }, "the clone of ao.db-wal does not have its size"},
+		{"WAL shorter", "ao.db-wal", func(_ *testing.T, _, target string) error { return os.Truncate(target, 4096*40) }, "the clone of ao.db-wal does not have its size"},
+		{"ao.db changes", "ao.db", func(_ *testing.T, source, _ string) error { return os.Chtimes(source, later, later) }, "database changed while cloning it"},
+		{"WAL changes", "ao.db-wal", func(_ *testing.T, source, _ string) error { return os.Chtimes(source, later, later) }, "database changed while cloning it"},
+		{"journal appears", "ao.db-wal", func(_ *testing.T, source, _ string) error {
+			return os.WriteFile(strings.TrimSuffix(source, "-wal")+"-journal", make([]byte, 512), 0o600)
+		}, "database has a rollback journal"},
+		{"WAL not folded", "ao.db-wal", func(t *testing.T, _, target string) error {
+			uri := url.URL{Path: strings.TrimSuffix(target, "-wal")}
+			other, err := sql.Open("sqlite", "file:"+uri.EscapedPath())
+			if err != nil {
+				return err
+			}
+			t.Cleanup(func() { _ = other.Close() })
+			return other.PingContext(t.Context())
+		}, "fold the cloned write-ahead log into the clone"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := killedWriterDataDir(t)
+			want := cloneTestContent(t, filepath.Join(dir, "ao.db"), false)
+			useSomeClone(t)
+			clone := cloneDatabaseFile
+			setCloneDatabaseFile(t, func(source, target string) error {
+				err := clone(source, target)
+				if err == nil && filepath.Base(source) == tc.file {
+					err = tc.after(t, source, target)
+				}
+				return err
+			})
+			logs := requireHostUpdateSnapshot(t, startedHostUpdate(t, dir), "copy", want)
+			requireCloneRefusal(t, logs, tc.reason)
+		})
+	}
+}
+
+func TestHostUpdateCopiesWhenAWALAppearsWhileCloning(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ao.db")
+	writer := newWALDatabase(t, dir, "")
+	insertCloneTestRows(t, writer)
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want := cloneTestContent(t, path, true)
+	setCloneDatabaseFile(t, func(source, target string) error {
+		return errors.Join(copyDatabaseFile(source, target), os.WriteFile(source+"-wal", make([]byte, 4096), 0o600))
+	})
+	logs := requireHostUpdateSnapshot(t, startedHostUpdate(t, dir), "copy", want)
+	requireCloneRefusal(t, logs, "database changed while cloning it")
+}
+
+func TestCopyDatabaseNeverClonesAWALBesideAWriter(t *testing.T) {
+	dir := t.TempDir()
+	db := newWALDatabase(t, dir, "")
+	insertCloneTestRows(t, db)
+	execCloneTest(t, db, `PRAGMA busy_timeout(0)`)
+	reader, err := openReadOnlyDatabase(t, dir).BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback() }()
+	var rows int
+	if err := reader.QueryRowContext(t.Context(), `SELECT count(*) FROM t`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	execCloneTest(t, db, `UPDATE t SET v = randomblob(500)`)
+	setCloneDatabaseFile(t, func(string, string) error {
+		t.Error("cloned although the WAL holds rows")
+		return errors.ErrUnsupported
+	})
+	logs := captureLogs(t)
+	requireCopyFrom(t, db, dir, "copy")
+	requireCloneRefusal(t, logs, "the write-ahead log still holds changes")
 }
 
 func TestCopyDatabaseFallsBackWhenCloneIsUnsupported(t *testing.T) {

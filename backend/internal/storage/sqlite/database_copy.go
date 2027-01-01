@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"maps"
 	"math"
 	"net/url"
 	"os"
@@ -421,13 +422,13 @@ func stepBackup(ctx context.Context, backup *moderncsqlite.Backup) error {
 }
 
 // cloneLiveDatabase replaces partial with a file system clone of liveDataDir's
-// ao.db. A clone holds only the main file, so any error, including doubt about
-// rows outside that file, means the caller must copy through SQLite instead.
+// ao.db, with the rows of a cloned WAL folded in. Any error, including doubt about
+// rows the clone could miss, means the caller must copy through SQLite instead.
 func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial string) error {
-	// A checkpoint that is skipped, fails or is blocked leaves rows in the WAL,
-	// which quietLiveDatabase refuses.
+	// A checkpoint that fails or is blocked leaves rows in the WAL, which
+	// clonableDatabaseFiles refuses.
 	checkpointErr := checkpointLiveWAL(ctx, conn, liveDataDir)
-	before, err := quietLiveDatabase(liveDataDir)
+	before, err := clonableDatabaseFiles(ctx, liveDataDir)
 	if err != nil {
 		if checkpointErr != nil {
 			return errors.Errorf("%w (checkpoint refused: %w)", err, checkpointErr)
@@ -444,18 +445,26 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	if err := os.Remove(partial); err != nil {
 		return err
 	}
-	if err := cloneDatabaseFile(filepath.Join(liveDataDir, "ao.db"), partial); err != nil {
-		return err
+	for _, suffix := range []string{"", "-wal"} {
+		source, ok := before[suffix]
+		if !ok {
+			continue
+		}
+		if err := cloneWholeFile(filepath.Join(liveDataDir, "ao.db"+suffix), partial+suffix, source.Size); err != nil {
+			return err
+		}
 	}
-	after, err := quietLiveDatabase(liveDataDir)
+	after, err := clonableDatabaseFiles(ctx, liveDataDir)
 	if err != nil {
 		return err
 	}
-	if !after.sameFile(before) || after.Size != before.Size || after.Modified != before.Modified {
+	if !maps.EqualFunc(after, before, sameExchangedDatabase) {
 		return errors.New("database changed while cloning it")
 	}
-	if err := os.Chmod(partial, 0o600); err != nil {
-		return err
+	if _, ok := before["-wal"]; ok {
+		if err := foldClonedWAL(ctx, partial); err != nil {
+			return errors.Errorf("fold the cloned write-ahead log into the clone: %w", err)
+		}
 	}
 	info, err := os.Lstat(partial)
 	if err != nil {
@@ -478,6 +487,42 @@ func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial
 	return nil
 }
 
+func cloneWholeFile(source, target string, size int64) error {
+	if err := cloneDatabaseFile(source, target); err != nil {
+		return err
+	}
+	if err := os.Chmod(target, 0o600); err != nil {
+		return err
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		return err
+	}
+	if info.Size() != size {
+		return errors.Errorf("the clone of %s does not have its size", filepath.Base(source))
+	}
+	return nil
+}
+
+// foldClonedWAL moves the rows of the WAL beside the clone at path into it. SQLite
+// deletes a WAL only after all its rows moved, so one that is left means they did not.
+func foldClonedWAL(ctx context.Context, path string) error {
+	uri := url.URL{Path: path}
+	db, err := sql.Open("sqlite", "file:"+uri.EscapedPath()+"?mode=rw")
+	if err != nil {
+		return err
+	}
+	db.SetMaxOpenConns(1)
+	_, err = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	if err := errors.Join(err, db.Close()); err != nil {
+		return err
+	}
+	if _, err := quietUpdateCopyFile(path); err != nil {
+		return errors.Errorf("the clone is not one finished file: %w", err)
+	}
+	return nil
+}
+
 // checkpointLiveWAL moves the rows in dataDir's WAL into ao.db. It leaves an empty
 // WAL alone: SQLite would still truncate it, and a host rollback reads the new
 // file times as a change. For the same reason a read-only snapshot never runs it.
@@ -489,7 +534,7 @@ func checkpointLiveWAL(ctx context.Context, db interface {
 	}
 	wal, err := os.Stat(filepath.Join(dataDir, "ao.db-wal"))
 	if err != nil || wal.Size() == 0 {
-		return nil //nolint:nilerr // quietLiveDatabase decides whether the files can be cloned
+		return nil //nolint:nilerr // clonableDatabaseFiles decides whether the files can be cloned
 	}
 	_, err = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
 	return err
@@ -508,20 +553,25 @@ func checkFullCopyFits(dir string, bytes int64) error {
 	return checkCloneFileSizeLimit(bytes)
 }
 
-// quietLiveDatabase identifies dataDir's ao.db when no committed or in-flight
-// rows live outside it.
-func quietLiveDatabase(dataDir string) (updateCopyFile, error) {
+// clonableDatabaseFiles identifies dataDir's ao.db and, when it holds rows, the WAL
+// that must be cloned with it. Only a read-only snapshot may have one: the data
+// directory lock keeps writers away from it between the two clones.
+func clonableDatabaseFiles(ctx context.Context, dataDir string) (map[string]updateCopyFile, error) {
 	files, err := updateDatabaseFiles(dataDir)
 	if err != nil {
-		return updateCopyFile{}, err
+		return nil, err
 	}
 	if _, ok := files["-journal"]; ok {
-		return updateCopyFile{}, errors.New("database has a rollback journal")
+		return nil, errors.New("database has a rollback journal")
 	}
-	if files["-wal"].Size != 0 {
-		return updateCopyFile{}, errors.New("the write-ahead log still holds changes")
+	clonable := map[string]updateCopyFile{"": files[""]}
+	if wal := files["-wal"]; wal.Size != 0 {
+		if ctx.Value(readOnlySnapshotKey{}) == nil {
+			return nil, errors.New("the write-ahead log still holds changes")
+		}
+		clonable["-wal"] = wal
 	}
-	return files[""], nil
+	return clonable, nil
 }
 
 func recreateUpdateCopyStage(partial string) error {
