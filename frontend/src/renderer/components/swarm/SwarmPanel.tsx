@@ -1,8 +1,9 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { useNavigate } from "@tanstack/react-router";
 import { useContext, useEffect, useRef, type ReactNode, type KeyboardEvent } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
+import { Check, ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
 import { conversationQueryKey } from "../../hooks/useConversation";
 import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode } from "../../lib/api-client";
@@ -30,7 +31,7 @@ import { entryMessageId, leaveOtherSwarms, patchSwarmView, refreshSwarmFeeds, sw
 import { SwarmReplay } from "./SwarmReplay";
 import { SwarmUpdates } from "./SwarmUpdates";
 import { isWaitingQuestion, useSwarmFeed, type SwarmFeedState } from "./useSwarmFeed";
-import { swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
+import { SWARM_POLL_MS, swarmPageKey, useSwarmStatus } from "./useSwarmRecords";
 
 const STATE_KEYS = {
 	inProgress: "swarm.state.inProgress",
@@ -104,7 +105,27 @@ function WorkerRow({ swarm, row, onOpen }: { swarm: Swarm; row: SwarmWorkerRow; 
 	);
 }
 
-function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void }) {
+function ConversationQuestion({ update, asker, hostId, onOpen }: { update: SwarmUpdate; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void }) {
+	const { t } = useTranslation();
+	const sessionId = update.from.sessionId;
+	const page = useQuery({
+		queryKey: swarmPageKey(hostId, sessionId),
+		queryFn: async () => {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", { params: { path: { sessionId }, query: { limit: 100 } } });
+			if (error || !data) throw new AoError("SWARM_CONVERSATION_UNREADABLE", "conversation unreadable");
+			return data;
+		},
+		refetchInterval: ({ state }) => {
+			const saved = state.data?.activities.find((item) => `question:${item.id}` === update.id);
+			return saved?.status === "pending" || (!saved && update.state !== "resolved") ? SWARM_POLL_MS : false;
+		},
+		retry: false,
+	});
+	const activity = page.data?.activities.find((item) => `question:${item.id}` === update.id);
+	return activity ? <Question question={{ sessionId, activity }} asker={asker} hostId={hostId} onOpen={onOpen} inline /> : !page.isPending && update.state === "resolved" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null;
+}
+
+function Question({ question, asker, hostId, onOpen, inline = false }: { question: SwarmQuestion; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void; inline?: boolean }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
 	const { sessionId } = question;
@@ -115,15 +136,45 @@ function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion
 	const cards = approval ? undefined : cardQuestions(activity, asker?.provider);
 	const card = cards?.length === 1 && !cards[0]!.multi ? cards[0] : undefined;
 	const message = approval?.question ?? (typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary);
+	const check = useMutation({
+		mutationFn: async () => {
+			const { data, error } = await clientForSessionHost(hostId).GET("/api/v1/sessions/{sessionId}/conversation", {
+				params: { path: { sessionId }, query: { limit: 100 } },
+			});
+			if (error || !data) return { state: "unconfirmed" as const };
+			const saved = data.activities.find((item) => item.id === question.activity.id && item.requestId === activity.requestId);
+			if (!saved) return { state: "unconfirmed" as const };
+			const detail = saved.detail as Record<string, unknown> | undefined;
+			if (saved.status === "pending") return { state: "pending" as const };
+			if (saved.status === "resolved" && detail?.action === "accept") {
+				const content = detail.content as Record<string, unknown> | undefined;
+				const value = card && content?.[card.name];
+				return { state: "answered" as const, choice: typeof value === "string" ? card?.options.find((option) => option.value === value)?.label ?? value : undefined };
+			}
+			if (saved.status === "resolved" && detail?.action === "decline") return { state: "skipped" as const };
+			if (saved.status === "cancelled" || saved.status === "failed" || (saved.status === "resolved" && (detail?.action === "cancel" || detail?.resolvedBy === "provider"))) return { state: "withdrawn" as const };
+			return { state: "unconfirmed" as const };
+		},
+	});
 	const answer = useMutation({
 		mutationFn: async (value: string) => {
-			const { error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve", {
-				params: { path: { sessionId, requestId: activity.requestId! } },
-				body: { action: "accept", content: { [card!.name]: value } },
-			});
-			if (error && apiErrorCode(error) !== "CHAT_REQUEST_NOT_PENDING") throw error;
+			try {
+				const { error } = await clientForSessionHost(hostId).POST("/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve", {
+					params: { path: { sessionId, requestId: activity.requestId! } },
+					body: { action: "accept", content: { [card!.name]: value } },
+				});
+				if (!error) return "answered" as const;
+				const code = apiErrorCode(error);
+				if (code === "CHAT_REQUEST_NOT_PENDING") return "closed" as const;
+				if (code === "CHAT_REPLY_UNDELIVERED" || code === "CHAT_REPLY_UNCONFIRMED") return "delivery" as const;
+				return code ? "refused" as const : "unconfirmed" as const;
+			} catch {
+				return "unconfirmed" as const;
+			}
 		},
-		onSuccess: () => {
+		onSuccess: (result) => {
+			if (result === "closed") { check.mutate(); return; }
+			if (result !== "answered") return;
 			refreshSwarmFeeds(queryClient);
 			return Promise.all([
 				queryClient.invalidateQueries({ queryKey: swarmPageKey(hostId, sessionId) }),
@@ -131,17 +182,25 @@ function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion
 			]);
 		},
 	});
+	const stored = question.activity.detail as Record<string, unknown> | undefined;
+	const savedChoice = card && (stored?.content as Record<string, unknown> | undefined)?.[card.name];
+	const choice = check.data?.choice ?? (typeof savedChoice === "string" ? card?.options.find((option) => option.value === savedChoice)?.label ?? savedChoice : undefined);
+	const historical = question.activity.status === "resolved" && stored?.action === "accept" ? "answered" : question.activity.status === "resolved" && stored?.action === "decline" ? "skipped" : question.activity.status === "cancelled" || question.activity.status === "failed" || (question.activity.status === "resolved" && (stored?.action === "cancel" || stored?.resolvedBy === "provider")) ? "withdrawn" : undefined;
+	const hardUnconfirmed = answer.data === "delivery";
+	const status = hardUnconfirmed ? "unconfirmed" : check.data?.state ?? (!answer.data ? historical : undefined);
+	const canAnswer = question.activity.status === "pending" && !answer.isPending && !check.isPending && (!answer.data || answer.data === "refused" || (answer.data === "unconfirmed" && status === "pending"));
 	const name = asker?.kind === "orchestrator" ? t("swarm.orchestrator") : (asker?.title ?? sessionId);
 	return (
-		<div className="flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border p-3" role="group" aria-label={card?.prompt ?? message}>
-			<p className="w-full text-sm font-medium text-foreground wrap-anywhere">{card?.prompt ?? message}</p>
+		<div className={inline ? "flex min-w-0 flex-col items-start gap-2" : "flex min-w-0 flex-col items-start gap-2 rounded-lg border border-border p-3"} role="group" aria-label={card?.prompt ?? message}>
+			{!inline ? <p className="w-full text-sm font-medium text-foreground wrap-anywhere">{card?.prompt ?? message}</p> : null}
+			{inline && card?.asked.context ? <p className="text-sm whitespace-pre-wrap text-muted-foreground wrap-anywhere">{card.asked.context}</p> : null}
 			{/* A plan is too long to repeat here; its title already names it. */}
 			{approval && approval.plan === undefined ? (
 				<p className="line-clamp-4 w-full font-mono text-xs whitespace-pre-wrap text-muted-foreground wrap-anywhere" title={approval.subject}>
 					{approval.subject}
 				</p>
 			) : null}
-			<p className="text-sm text-muted-foreground">
+			{!inline ? <p className="text-sm text-muted-foreground">
 				<Trans
 					{...VALUES_AS_TYPED}
 					t={t}
@@ -149,20 +208,28 @@ function Question({ question, asker, hostId, onOpen }: { question: SwarmQuestion
 					values={{ name }}
 					components={{ session: <Pressable className="rounded-xs underline underline-offset-2 hover:text-foreground focus-visible:text-foreground" onClick={() => onOpen(sessionId)} /> }}
 				/>
-			</p>
-			{card ? (
+			</p> : null}
+			{answer.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("chat.login.status.sending")}</p> : null}
+			{check.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("session.statusChecking")}</p> : null}
+			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm shrink-0" /><span className="wrap-anywhere">{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables })}</span></p> : null}
+			{status === "answered" ? choice ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm shrink-0" /><span className="wrap-anywhere">{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice })}</span></p> : <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null}
+			{status === "withdrawn" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.question.withdrawn")}</p> : null}
+			{status === "skipped" ? <p role="status" className="text-sm text-muted-foreground">{t("bots.question.skipped")}</p> : null}
+			{card && canAnswer ? (
 				<div className="flex flex-wrap gap-2">
 					{card.options.map((option) => (
-						<Button key={option.value} className="max-md:min-h-11" size="sm" type="button" variant="secondary" disabled={answer.isPending || answer.isSuccess} onClick={() => answer.mutate(option.value)}>
+						<Button key={option.value} className="max-md:min-h-11" size="sm" type="button" variant="secondary" disabled={answer.isPending || check.isPending} onClick={() => answer.mutate(option.value)}>
 							{option.label}
 						</Button>
 					))}
 				</div>
 			) : null}
-			{answer.isError ? (
-				<p role="alert" className="text-sm text-destructive">
-					{t("bots.question.sendFailed")}
-				</p>
+			{answer.data === "refused" ? <p role="alert" className="text-sm text-destructive">{t("bots.question.sendFailed")}</p> : null}
+			{(answer.data === "unconfirmed" || answer.data === "delivery" || answer.data === "closed") && !check.isPending && (!status || status === "unconfirmed" || (status === "pending" && answer.data !== "unconfirmed")) ? (
+				<div role="alert" className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
+					<p>{t("swarm.question.unconfirmed", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables ?? "" })}</p>
+					<Button size="sm" type="button" className="max-md:min-h-11" onClick={() => check.mutate()}>{t("swarm.question.checkStatus")}</Button>
+				</div>
 			) : null}
 		</div>
 	);
@@ -216,14 +283,12 @@ function SwarmStateLine({ state }: { state: SwarmPanelState }) {
 }
 
 /** A waiting question or call, which stands above whatever the swarm shows. */
-function SwarmQuestions({ surface, hostId }: { surface: SwarmSurface; hostId?: HostId }) {
-	const { questions, sessions, callers, open } = surface;
-	if (questions.length === 0 && callers.length === 0) return null;
+function SwarmQuestions({ surface, hostId, showQuestions }: { surface: SwarmSurface; hostId?: HostId; showQuestions: boolean }) {
+	const { callers, questions, sessions, open } = surface;
+	if (callers.length === 0 && (!showQuestions || questions.length === 0)) return null;
 	return (
 		<div className="flex flex-col gap-3 py-3">
-			{questions.map((question) => (
-				<Question key={question.activity.id} question={question} asker={sessions.get(question.sessionId)} hostId={hostId} onOpen={open} />
-			))}
+			{showQuestions ? questions.map((question) => <Question key={question.activity.id} question={question} asker={sessions.get(question.sessionId)} hostId={hostId} onOpen={open} />) : null}
 			{/* The section pads itself, as it does in session details. */}
 			{callers.map((caller) => (
 				<div key={caller.id} className="-mx-3">
@@ -311,7 +376,7 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 					</div>
 					{reason ? <p className="pb-2 text-sm text-muted-foreground wrap-anywhere">{reason}</p> : null}
 				</header>
-				<SwarmQuestions surface={surface} hostId={hostId} />
+				<SwarmQuestions surface={surface} hostId={hostId} showQuestions={feed.supported === false} />
 				{tabbed ? (
 					<Tabs ref={tabs} value={tab} onValueChange={setTab} onKeyDown={leaveFleet} className={cn("flex min-w-0 flex-col", tab === "updates" && "min-h-0 flex-1", tab === "fleet" && "flex-1")}>
 						<TabsList variant="underline" aria-label={t("swarm.views")}>
@@ -334,6 +399,10 @@ export function SwarmPanel({ swarm, hostId, onViewResult }: SwarmSurfaceProps) {
 								orchestratorAgent={surface.sessions.get(swarm.recipientSessionId)?.provider}
 								takeFocus={takeFocus}
 								onOpenEntry={surface.openEntry}
+								questions={surface.questions}
+								renderQuestion={(update) => {
+									return <ConversationQuestion update={update} asker={surface.sessions.get(update.from.sessionId)} hostId={hostId} onOpen={surface.open} />;
+								}}
 							/>
 						</TabsContent>
 						<TabsContent value="fleet" className="mt-2 flex flex-col">

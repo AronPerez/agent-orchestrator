@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ChevronLeft } from "@/components/app-icons";
 import { VALUES_AS_TYPED } from "../../lib/values-as-typed";
@@ -13,7 +13,7 @@ import { isOlderEntry } from "./useSwarmFeed";
 const BOTTOM_SLACK_PX = 16;
 
 /** What two sides said, oldest at the top. A new line arrives at the bottom without moving someone who scrolled up. */
-export function SwarmConversation({ conversation, words, visible, readUpTo, agentOf, takeFocus, onRead, onBack, onOpenEntry }: {
+export function SwarmConversation({ conversation, words, visible, readUpTo, agentOf, takeFocus, onRead, onBack, onOpenEntry, renderQuestion }: {
 	conversation: Conversation;
 	words: ReturnType<typeof useSwarmEntryWords>;
 	/** On screen: a panel held hidden has not been looked at. */
@@ -26,6 +26,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 	onBack: () => void;
 	/** Undefined for an entry that opens nothing. */
 	onOpenEntry: (update: SwarmUpdate) => (() => void) | undefined;
+	renderQuestion: (update: SwarmUpdate) => ReactNode;
 }) {
 	const { t } = useTranslation();
 	const { updates } = conversation;
@@ -131,7 +132,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 									<time className="whitespace-nowrap tabular-nums" dateTime={update.at}>
 										{words.time(update)}
 									</time>
-									<span className="text-right">{words.kind(update)}</span>
+									<span className="text-right">{update.kind === "question" ? t("swarm.feed.question") : words.kind(update)}</span>
 								</span>
 							</>
 						);
@@ -150,6 +151,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 								) : (
 									<div className={row}>{content}</div>
 								)}
+								{update.kind === "question" ? <div className="ml-6 px-1.5 pb-2">{renderQuestion(update)}</div> : null}
 							</li>
 						);
 					})}

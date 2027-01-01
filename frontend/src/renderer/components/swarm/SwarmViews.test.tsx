@@ -9,14 +9,15 @@ import { TooltipProvider } from "../ui/tooltip";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm-feed-service.fixtures";
 import type { Swarm } from "./swarm-record";
 
-const { conversations: sessionConversations, fake, local, navigateMock } = vi.hoisted(() => ({
+const { board, conversations: sessionConversations, fake, local, navigateMock } = vi.hoisted(() => ({
+	board: { current: { isError: false, data: { calls: [] as unknown[], servingHostId: "h_here" } } },
 	conversations: {} as Record<string, unknown>,
-	fake: {} as { get: (path: string, query: { cursor?: string }, signal?: AbortSignal) => unknown; post: () => unknown; conversation: object },
+	fake: {} as { get: (path: string, query: { cursor?: string }, signal?: AbortSignal) => unknown; post: (...args: any[]) => unknown; conversation: object; conversationFail?: boolean },
 	local: { current: [] as unknown[] },
 	navigateMock: vi.fn(),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigateMock }));
-vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => ({ isError: false, data: { calls: [], servingHostId: "h_here" } }) }));
+vi.mock("../../hooks/useDecisionInbox", () => ({ useDecisionBoard: () => board.current }));
 vi.mock("../../hooks/useHostConnection", () => ({ useConnectedHosts: () => [] }));
 vi.mock("../../hooks/useWorkspaceQuery", () => ({
 	useWorkspaceQuery: () => ({ isSuccess: true, isError: false, data: local.current }),
@@ -26,8 +27,8 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
 		GET: async (path: string, options: { params: { path: { sessionId: string }; query?: { cursor?: string } }; signal?: AbortSignal }) =>
-			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : { data: sessionConversations[options.params.path.sessionId] ?? fake.conversation },
-		POST: async () => fake.post(),
+			path === FEED_PATH ? fake.get(path, options.params.query!, options.signal) : fake.conversationFail ? { error: { code: "INTERNAL" } } : { data: sessionConversations[options.params.path.sessionId] ?? fake.conversation },
+		POST: async (...args: any[]) => fake.post(...args),
 	}),
 }));
 
@@ -67,7 +68,9 @@ const clock = (minute: number) => new Intl.DateTimeFormat("en", { hour: "numeric
 
 beforeEach(() => {
 	service.reset();
+	board.current = { isError: false, data: { calls: [], servingHostId: "h_here" } };
 	fake.conversation = { activities: [], turns: [] };
+	fake.conversationFail = false;
 	fake.post = () => ({ data: {} });
 	resetSwarmViews();
 	resetSessionSearchReveals();
@@ -83,7 +86,322 @@ const orch = { sessionId: "orch", name: "Orchestrator" };
 const filterWorker = { sessionId: "w1", name: "Size filter" };
 const keyboardWorker = { sessionId: "w2", name: "Keyboard review" };
 
+const waitingWorkerQuestion = () => {
+	local.current = [{ id: "storefront", name: "Storefront", path: "/s", sessions: [session("orch", { kind: "orchestrator" }), session("w1", { status: "needs_input" }), session("w2")] }] as WorkspaceSummary[];
+	fake.conversation = { turns: [{ id: "worker-turn" }], messages: [], activities: [{ id: "a1", requestId: "req-1", turnId: "worker-turn", activityKind: "user_input", status: "pending", summary: "Retry?", detail: { message: "Retry?", schema: { type: "object", required: ["question_0"], properties: { question_0: { type: "string", title: "Retry?", oneOf: [{ const: "yes", title: "Yes" }, { const: "no", title: "No" }] } } } } }] };
+	service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "pending", text: "Retry?" }));
+};
+
+const settleWorkerQuestion = (action: string, value?: string) => {
+	const page = fake.conversation as { activities: { id: string; status: string; detail: Record<string, unknown> }[] };
+	const activity = page.activities[0]!;
+	fake.conversation = { ...page, activities: [{ ...activity, status: "resolved", detail: { ...activity.detail, action, ...(value ? { content: { question_0: value } } : {}) } }] };
+};
+
 describe("Swarm conversations", () => {
+	it("answers a worker question inside its conversation through the existing resolver", async () => {
+		waitingWorkerQuestion();
+		let finish!: (value: { data: object }) => void;
+		const post = vi.fn(() => new Promise<{ data: object }>((resolve) => { finish = resolve; }));
+		fake.post = post;
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(within(list()).getByText("Sending…")).toBeVisible();
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+		act(() => finish({ data: {} }));
+		await waitFor(() => expect(post).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve", expect.objectContaining({ params: { path: { sessionId: "w1", requestId: "req-1" } }, body: { action: "accept", content: { question_0: "yes" } } })));
+	});
+
+	it("does not claim an answer when the question is no longer pending", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => { settleWorkerQuestion("cancel"); return { error: { code: "CHAT_REQUEST_NOT_PENDING" } }; };
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText("This question was withdrawn. No answer is needed.")).toBeVisible();
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+	});
+
+	it("shows the recorded answer from another window, not the clicked choice", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => { settleWorkerQuestion("accept", "no"); return { error: { code: "CHAT_REQUEST_NOT_PENDING" } }; };
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText(/Answered · No/)).toBeVisible();
+	});
+
+	it("checks a lost reply without sending the answer twice", async () => {
+		waitingWorkerQuestion();
+		const post = vi.fn(() => { settleWorkerQuestion("accept", "yes"); return { error: {} }; });
+		fake.post = post;
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		await userEvent.click(await within(list()).findByRole("button", { name: "Check status" }));
+		expect(await within(list()).findByText(/Answered · Yes/)).toBeVisible();
+		expect(post).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not offer to resend an unconfirmed answer", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => ({ error: {} });
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByRole("alert")).toHaveTextContent("We couldn’t confirm “Yes”");
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+		expect(within(list()).getByRole("button", { name: "Check status" })).toBeVisible();
+	});
+
+	it.each([
+		["decline", "resolved", "Skipped"],
+		["cancel", "failed", "This question was withdrawn. No answer is needed."],
+	])("shows %s and %s for a stored question", async (action, state, outcome) => {
+		waitingWorkerQuestion();
+		settleWorkerQuestion(action);
+		const page = fake.conversation as { activities: Record<string, unknown>[] };
+		fake.conversation = { ...page, activities: [{ ...page.activities[0]!, status: state }] };
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state, text: "Retry?" }));
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		expect(await within(list()).findByText(outcome)).toBeVisible();
+		expect(within(list()).queryByText("Question · Answered")).not.toBeInTheDocument();
+	});
+
+	it.each([["decline", "resolved", "Skipped"], ["cancel", "failed", "This question was withdrawn. No answer is needed."]])("checks %s and %s after a late answer", async (action, state, outcome) => {
+		waitingWorkerQuestion();
+		fake.post = () => {
+			settleWorkerQuestion(action);
+			const page = fake.conversation as { activities: Record<string, unknown>[] };
+			fake.conversation = { ...page, activities: [{ ...page.activities[0]!, status: state }] };
+			return { error: { code: "CHAT_REQUEST_NOT_PENDING" } };
+		};
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText(outcome)).toBeVisible();
+	});
+
+	it("keeps an unloaded worker question reachable in its conversation", async () => {
+		waitingWorkerQuestion();
+		service.reset();
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
+	});
+
+	it.each([true, false])("shows optional question background without repeating the question: %s", async (hasContext) => {
+		waitingWorkerQuestion();
+		const page = fake.conversation as { activities: { detail: { schema: { properties: Record<string, Record<string, unknown>> } } }[] };
+		const field = page.activities[0]!.detail.schema.properties.question_0!;
+		if (hasContext) {
+			field.description = "Retry?\n\nThe upload is safe to repeat.";
+			field._meta = { _askUserQuestionContext: "The upload is safe to repeat." };
+		}
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		const group = await within(list()).findByRole("group", { name: /Retry/ });
+		if (hasContext) expect(within(group).getByText("The upload is safe to repeat.")).toBeVisible();
+		else expect(group.querySelector("p")).toBeNull();
+		expect(within(list()).getAllByText("Retry?")).toHaveLength(1);
+	});
+
+	it("keeps the orchestrator question reachable without a worker row", async () => {
+		waitingWorkerQuestion();
+		local.current = [{ id: "storefront", name: "Storefront", path: "/s", sessions: [session("orch", { kind: "orchestrator", status: "needs_input" }), session("w1"), session("w2")] }] as WorkspaceSummary[];
+		const page = fake.conversation as { activities: { turnId: string }[]; turns: { id: string }[] };
+		fake.conversation = { ...page, activities: [{ ...page.activities[0]!, turnId: "turn-1" }], turns: [{ id: "turn-1" }] };
+		service.reset();
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Orchestrator, You/);
+		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
+	});
+
+	it("does not guess when the stored-question read fails", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => { fake.conversationFail = true; return { error: { code: "CHAT_REQUEST_NOT_PENDING" } }; };
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByRole("alert")).toHaveTextContent("We couldn’t confirm “Yes”");
+		expect(within(list()).getByRole("button", { name: "Check status" })).toBeVisible();
+	});
+
+	it.each(["CHAT_REPLY_UNDELIVERED", "CHAT_REPLY_UNCONFIRMED"])("keeps %s unconfirmed even if the answer was recorded", async (code) => {
+		waitingWorkerQuestion();
+		const post = vi.fn(() => { settleWorkerQuestion("accept", "yes"); return { error: { code } }; });
+		fake.post = post;
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		await userEvent.click(await within(list()).findByRole("button", { name: "Check status" }));
+		await waitFor(() => expect(within(list()).getByRole("alert")).toHaveTextContent("We couldn’t confirm “Yes”"));
+		expect(within(list()).queryByText(/Answered · Yes/)).not.toBeInTheDocument();
+		expect(post).toHaveBeenCalledTimes(1);
+	});
+
+	it("allows a retry after a successful check says the lost answer is still pending", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => ({ error: {} });
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		await userEvent.click(await within(list()).findByRole("button", { name: "Check status" }));
+		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
+	});
+
+	it("leaves choices available after an explicit refusal", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => ({ error: { code: "CHAT_DECISION_NOT_OFFERED" } });
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByRole("alert")).toHaveTextContent("The answer could not be sent.");
+		expect(within(list()).getByRole("button", { name: "Yes" })).toBeVisible();
+	});
+
+	it("shows provider resolution as withdrawn", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => {
+			const page = fake.conversation as { activities: { detail: Record<string, unknown> }[] };
+			fake.conversation = { ...page, activities: [{ ...page.activities[0]!, status: "resolved", detail: { ...page.activities[0]!.detail, resolvedBy: "provider" } }] };
+			return { error: { code: "CHAT_REQUEST_NOT_PENDING" } };
+		};
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText("This question was withdrawn. No answer is needed.")).toBeVisible();
+	});
+
+	it("shows an answered record without inventing a choice", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => { settleWorkerQuestion("accept"); return { error: { code: "CHAT_REQUEST_NOT_PENDING" } }; };
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByText("Question · Answered")).toBeVisible();
+		expect(within(list()).queryByText(/Answered · Yes/)).not.toBeInTheDocument();
+	});
+
+	it("updates a question answered elsewhere while its conversation stays open", async () => {
+		waitingWorkerQuestion();
+		const { client, redraw } = panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
+		settleWorkerQuestion("accept", "no");
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "resolved", text: "Retry?" }));
+		load("w1", "w2");
+		redraw(<SwarmPanel swarm={feedSwarm()} />);
+		await readAgain(client);
+		expect(await within(list()).findByText(/Answered · No/, {}, { timeout: 7500 })).toBeVisible();
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+	});
+
+	it("does not duplicate a waiting question when the feed later brings it", async () => {
+		waitingWorkerQuestion();
+		service.reset();
+		const { client } = panel();
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(1));
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "pending", text: "Retry?" }));
+		await readAgain(client);
+		expect(rows()).toHaveLength(1);
+		await openConversation(/^Size filter, You/);
+		expect(lines()).toHaveLength(1);
+	});
+
+	it("keeps the existing question card when the service has no feed", async () => {
+		waitingWorkerQuestion();
+		service.failure = { status: 501, code: "ROUTE_NOT_FOUND" };
+		panel();
+		expect(await screen.findByRole("button", { name: "Yes" })).toBeVisible();
+		expect(screen.queryByRole("tab", { name: "Updates" })).not.toBeInTheDocument();
+	});
+
+	it("keeps an open decision link without a feed conversation and no question card", async () => {
+		waitingWorkerQuestion();
+		service.reset();
+		board.current.data.calls = [{ id: "d1", title: "Which order?", state: "needs_you", hostId: "h_here", ownerSessionId: "w1", raisedAt: "2026-06-10T09:00:00Z" }];
+		panel();
+		const decision = await screen.findByRole("button", { name: "Open decision" });
+		expect(decision).toHaveAccessibleDescription("Which order?");
+		expect(screen.queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+		await userEvent.click(decision);
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/decisions", search: { view: "needs", call: "d1" } });
+	});
+
+	it("opens a multi-choice question in the worker chat instead of sending from the panel", async () => {
+		waitingWorkerQuestion();
+		const page = fake.conversation as { activities: { detail: Record<string, unknown> }[] };
+		fake.conversation = { ...page, activities: [{ ...page.activities[0]!, detail: { message: "Retry?", schema: { type: "object", required: ["question_0"], properties: { question_0: { type: "array", description: "Which tests?", items: { anyOf: [{ const: "unit", title: "Unit" }, { const: "browser", title: "Browser" }] } } } } } }] };
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		const entries = list();
+		expect(within(entries).queryByRole("button", { name: "Unit" })).not.toBeInTheDocument();
+		await userEvent.click(within(entries).getByRole("button", { name: /Retry\?/ }));
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "w1" } });
+	});
+
+	it("keeps a not-pending response unconfirmed when the stored question is still pending", async () => {
+		waitingWorkerQuestion();
+		fake.post = () => ({ error: { code: "CHAT_REQUEST_NOT_PENDING" } });
+		panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		expect(await within(list()).findByRole("alert")).toHaveTextContent("We couldn’t confirm “Yes”");
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+	});
+
+	it("shows a withdrawal that arrives while the conversation is open", async () => {
+		waitingWorkerQuestion();
+		const { client } = panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		expect(await within(list()).findByRole("button", { name: "Yes" })).toBeVisible();
+		settleWorkerQuestion("cancel");
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "resolved", text: "Retry?" }));
+		await act(() => Promise.all([client.invalidateQueries({ queryKey: ["swarm-session"] }), client.invalidateQueries({ queryKey: ["swarm-feed"] })]));
+		expect(await within(list()).findByText("This question was withdrawn. No answer is needed.")).toBeVisible();
+		expect(within(list()).queryByRole("button", { name: "Yes" })).not.toBeInTheDocument();
+	});
+
+	it("keeps an open unloaded question after it is answered until the real entry arrives", async () => {
+		waitingWorkerQuestion();
+		service.reset();
+		fake.post = () => { settleWorkerQuestion("accept", "yes"); return { data: {} }; };
+		const { client } = panel();
+		await openTab("Updates");
+		await openConversation(/^Size filter, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Yes" }));
+		await waitFor(() => expect(within(list()).getByText(/Answered · Yes/)).toBeVisible());
+		expect(within(list()).getByText("Retry?")).toBeVisible();
+		service.write(feedEntry(1, { id: "question:a1", kind: "question", from: filterWorker, to: undefined, state: "resolved", text: "Retry?" }));
+		await readAgain(client);
+		expect(lines()).toHaveLength(1);
+		expect(within(list()).getByText(/Answered · Yes/)).toBeVisible();
+	});
+
 	it("has one row for each pair, whichever way it was said, the newest first", async () => {
 		service.write(
 			feedEntry(1, { kind: "assignment", text: "Add the filter." }),
@@ -598,22 +916,24 @@ describe("a swarm's question once it is answered", () => {
 		expect(service.reads).toHaveLength(before);
 	});
 
-	it("no longer needs you at once when it is answered on the panel's card", async () => {
+	it("no longer needs you at once when it is answered inside its conversation", async () => {
 		local.current = [{ id: "storefront", name: "Storefront", path: "/s", sessions: [session("orch", { kind: "orchestrator", status: "needs_input" }), session("w1")] }] as WorkspaceSummary[];
 		fake.conversation = {
 			turns: [{ id: "turn-1" }],
 			messages: [],
 			activities: [{ id: "a1", requestId: "req-1", turnId: "turn-1", activityKind: "user_input", status: "pending", summary: "Question", detail: { message: "Which order?", schema: { type: "object", required: ["question_0"], properties: { question_0: { type: "string", title: "Order", oneOf: [{ const: "Newest", title: "Newest" }] } } } } }],
 		};
-		service.write({ ...ask("pending"), from: orch });
+		service.write({ ...ask("pending"), id: "question:a1", from: orch });
 		panel();
 		await openTab("Updates");
 		await waitFor(() => expect(rows()[0]).toHaveTextContent("Needs you"));
 		fake.post = () => {
-			service.write({ ...ask("resolved"), from: orch });
+			service.write({ ...ask("resolved"), id: "question:a1", from: orch });
 			return { data: {} };
 		};
-		await userEvent.click(await screen.findByRole("button", { name: "Newest" }));
+		await openConversation(/^Orchestrator, You/);
+		await userEvent.click(await within(list()).findByRole("button", { name: "Newest" }));
+		await userEvent.click(back());
 		await waitFor(() => expect(rows()[0]).not.toHaveTextContent("Needs you"));
 	});
 });
