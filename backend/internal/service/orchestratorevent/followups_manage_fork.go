@@ -273,7 +273,8 @@ func (s *FollowUps) saveEdit(ctx context.Context, before, after domain.Orchestra
 	}
 	ask := saved
 	ask.CreatedAt = s.now().UTC()
-	if err := s.tellWorker(ctx, ask); err != nil {
+	replaces := "This replaces the earlier request with the ID " + ask.ID + ". What that one asked for no longer counts, so don't report it.\n\n"
+	if err := s.tellWorker(ctx, ask, replaces); err != nil {
 		_, undoErr := s.storeEdit(ctx, saved, before)
 		return domain.OrchestratorFollowUp{}, errors.Join(apierr.Conflict("FOLLOW_UP_WORKER_UNREACHABLE",
 			"Could not ask the worker to confirm the new condition, so nothing was changed: "+err.Error(), nil), undoErr)

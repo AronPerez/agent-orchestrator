@@ -192,7 +192,7 @@ func (s *FollowUps) create(ctx context.Context, projectID domain.ProjectID, crea
 	if err != nil || !created.Conditional() {
 		return created, err
 	}
-	if err := s.tellWorker(ctx, created); err != nil {
+	if err := s.tellWorker(ctx, created, ""); err != nil {
 		_, closeErr := s.store.CloseOrchestratorFollowUp(ctx, created.ID, domain.FollowUpCanceled, s.now().UTC())
 		return domain.OrchestratorFollowUp{}, errors.Join(apierr.Conflict("FOLLOW_UP_WORKER_UNREACHABLE",
 			"Could not ask the worker to confirm the condition, so the watch was not set: "+err.Error(), nil), closeErr)
@@ -314,11 +314,11 @@ func userFollowUp(f *domain.OrchestratorFollowUp, in CreateFollowUpInput, now ti
 	return nil
 }
 
-func (s *FollowUps) tellWorker(ctx context.Context, f domain.OrchestratorFollowUp) error {
+func (s *FollowUps) tellWorker(ctx context.Context, f domain.OrchestratorFollowUp, lead string) error {
 	if s.tell == nil {
 		return errors.New("no way to message workers")
 	}
-	return s.tell(ctx, f.TargetSessionID, WatchRequest(f))
+	return s.tell(ctx, f.TargetSessionID, lead+WatchRequest(f))
 }
 
 // WatchRequest is the message a worker gets when the orchestrator watches it for a condition.

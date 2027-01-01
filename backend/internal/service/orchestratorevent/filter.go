@@ -697,7 +697,11 @@ func prWatchText(p domain.FollowUpDuePayload) string {
 	if ref, ok := domain.ParsePRWatchRef(p.PR); ok {
 		link = "[" + p.PR + "](" + ref.URL() + ")"
 	}
-	return fmt.Sprintf("Your PR watch %s on %s fired: %s Your follow-up for it: %s\n%s", p.FollowUpID, link, p.Outcome, p.Instruction, orchestratorv2.PRWatchNote)
+	text := fmt.Sprintf("Your PR watch %s on %s fired: %s Your follow-up for it: %s", p.FollowUpID, link, p.Outcome, p.Instruction)
+	if p.SetInApp {
+		return text
+	}
+	return text + "\n" + orchestratorv2.PRWatchNote
 }
 
 func routinesText(routines []domain.RoutineDue) string {

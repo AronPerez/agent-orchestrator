@@ -110,6 +110,17 @@ func (f OrchestratorFollowUp) SetInApp() bool {
 	return f.RequestedBy == FollowUpRequestedByUser && f.CreatedBySessionID == ""
 }
 
+// SetInAppNote follows the text of a fired watch the user set in the app: the orchestrator never saw them ask for it.
+const SetInAppNote = " (The user set this watch themselves in the app, so tell them what happened.)"
+
+// WakeInstruction is the text of f as the wake it fired gives it.
+func (f OrchestratorFollowUp) WakeInstruction() string {
+	if f.Kind == FollowUpEventWatch && f.SetInApp() {
+		return f.Instruction + SetInAppNote
+	}
+	return f.Instruction
+}
+
 // WithDefaults fills the target kind, fire mode and attempt limit a follow-up has when they are not set.
 func (f OrchestratorFollowUp) WithDefaults() OrchestratorFollowUp {
 	if f.TargetKind == "" {

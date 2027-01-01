@@ -266,7 +266,11 @@ func reportWhy(r domain.ReportRecord, fired []domain.OrchestratorFollowUp) strin
 		if len(fired) > 0 && fired[0].Conditional() {
 			return fmt.Sprintf("%s confirmed what you were waiting for: %s.", name, strings.TrimSuffix(fired[0].Instruction, "."))
 		}
-		return fmt.Sprintf("%s %s. Your watch on %s was waiting for this.", name, stateVerb(r.State), name)
+		whose := "Your"
+		if len(fired) > 0 && fired[0].SetInApp() {
+			whose = "The user's"
+		}
+		return fmt.Sprintf("%s %s. %s watch on %s was waiting for this.", name, stateVerb(r.State), whose, name)
 	case domain.ReportReasonTimerSatisfied:
 		return fmt.Sprintf("%s %s. Your timer on %s was waiting for this, so it closed early.", name, stateVerb(r.State), name)
 	}

@@ -8,6 +8,7 @@ import (
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorv2"
 	needs "github.com/aoagents/agent-orchestrator/backend/pkg/prwatch"
 )
 
@@ -92,6 +93,28 @@ func TestTheUserSetsAndSeesFollowUpsInTheApp(t *testing.T) {
 	f.wantFollowUpError(err, "FOLLOW_UP_NOT_FOUND")
 }
 
+// The orchestrator never saw the request, so the wake has to say whose it is.
+func TestAWorkerWatchSetInTheAppWakesAsTheUsers(t *testing.T) {
+	for name, paused := range map[string]bool{"at once": false, "held while paused": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFlow(t)
+			h := f.healthLoop(domain.OrchestratorModeV2)
+			worker := f.session(domain.KindWorker)
+			if _, err := f.followUps().CreateProject(f.ctx, "proj", ProjectFollowUpInput{WorkerID: worker, Event: "done", Instruction: "tell me"}); err != nil {
+				t.Fatal(err)
+			}
+			f.setPaused(paused)
+			f.report(worker, domain.ReportDone, "all done")
+			f.settle(h)
+			f.setPaused(false)
+			f.settle(h)
+			if len(f.delivery.sent) != 1 || !strings.Contains(f.delivery.sent[0].message, "tell me"+domain.SetInAppNote) || strings.Contains(f.delivery.sent[0].message, "Your watch on") {
+				t.Fatalf("wakes = %+v, want one that says the watch is the user's", f.delivery.sent)
+			}
+		})
+	}
+}
+
 func TestTheOrchestratorLearnsOfTheUsersChangesWithItsNextWake(t *testing.T) {
 	r := newOutcomeRig(t)
 	svc := r.followUps()
@@ -157,8 +180,9 @@ func TestAConditionTheUserRewordsIsAskedAgain(t *testing.T) {
 	if _, err := svc.EditProject(f.ctx, "proj", watch.ID, FollowUpEdit{Instruction: edited("the release is out")}); err != nil {
 		t.Fatal(err)
 	}
-	if last := f.asked[len(f.asked)-1]; len(f.asked) != 2 || !strings.Contains(last.message, "the release is out") || !strings.Contains(last.message, watch.ID) {
-		t.Fatalf("asked = %+v, want the worker asked for the new condition", f.asked)
+	if last := f.asked[len(f.asked)-1]; len(f.asked) != 2 || !strings.Contains(last.message, "the release is out") || !strings.Contains(last.message, watch.ID) ||
+		!strings.Contains(last.message, "replaces") || strings.Contains(f.asked[0].message, "replaces") {
+		t.Fatalf("asked = %+v, want the worker asked for the new condition instead of the first", f.asked)
 	}
 	f.tellErr = domain.ErrInvalidFollowUp
 	_, err = svc.EditProject(f.ctx, "proj", watch.ID, FollowUpEdit{Instruction: edited("never heard")})
@@ -193,6 +217,10 @@ func TestAPRWatchTheUserSetsAttachesPRWatch(t *testing.T) {
 	}
 	r.github.pr.HeadSHA = "b"
 	r.look(time.Minute, 1, "pushed")
+	r.lastWakeHas("tell me" + domain.SetInAppNote)
+	if last := r.delivery.sent[0].message; strings.Contains(last, orchestratorv2.PRWatchNote) {
+		t.Fatalf("the wake tells the orchestrator to keep quiet about what the user asked for:\n%s", last)
+	}
 }
 
 // Each PR already is what the changed watch waits for, so only what happens after the change may fire it.
