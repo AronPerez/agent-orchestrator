@@ -644,8 +644,9 @@ func (m *Manager) AOMCPServersForLiveSwitch(ctx context.Context, harness domain.
 		return nil
 	}
 	if existing == nil {
-		return m.aoMCPServers(ctx, harness, maps.Clone(env))
+		return m.AOMCPServersForHarness(ctx, harness, workspace, env)
 	}
+
 	stdio, ok := m.aoStdioForLiveSwitch(existing, env)
 	if !ok {
 		return nil

@@ -6429,7 +6429,8 @@ describe("SessionView", () => {
 
 		it.each(takenBack)("drops the dot when the agent takes back %s, and opens the panel as it was left", (name, tab, agentOpens, takeBack) => {
 			const view = openChat(name, 390);
-			act(() => useUiStore.getState().setInspectorView("sess-1", "files"));
+			const previous = tab === "artifacts" ? "summary" : "files";
+			act(() => useUiStore.getState().setInspectorView("sess-1", previous));
 			const before = useUiStore.getState().inspectorSessions["sess-1"]?.openTabs;
 			agentOpens(view);
 			expect(shownView()).toBe(tab);
@@ -6437,7 +6438,7 @@ describe("SessionView", () => {
 			takeBack(view);
 			expect(panelDot()).toBeNull();
 			openPanel();
-			expect(shownView()).toBe("files");
+			expect(shownView()).toBe(previous);
 			expect(useUiStore.getState().inspectorSessions["sess-1"]?.openTabs).toEqual(before);
 		});
 
@@ -7693,19 +7694,20 @@ describe("SessionView", () => {
 		}
 	});
 
-	it("only badges Artifacts for a registration while the user is in Files", () => {
+	it.each([true, false])("only badges Artifacts for a registration while the user is in Files with panel open %s", (panelOpen) => {
 		const worker = workerSession("sess-1");
 		worker.artifactFiles = [];
 		try {
 			const view = render(<SessionView sessionId="sess-1" />);
 			act(() => {
-				useUiStore.getState().setInspectorOpen("sess-1", true);
+				useUiStore.getState().setInspectorOpen("sess-1", panelOpen);
 				useUiStore.getState().setInspectorView("sess-1", "files");
 			});
 			worker.artifactFiles = [{ id: "a1", kind: "file", name: "shot.png", path: "shot.png", size: 10, updatedAt: "2026-06-11T00:00:00Z", registered: true }];
 			view.rerender(<SessionView sessionId="sess-1" />);
 
 			expect(useUiStore.getState().inspectorSessions["sess-1"]?.view).toBe("files");
+			expect(inspectorOpen("sess-1")).toBe(panelOpen);
 			expect(useUiStore.getState().inspectorSessions["sess-1"]?.artifactsUnseen).toBe(true);
 			// The toast reaches a maximized Browser and screen readers; Open shows the file.
 			const toast = useUiStore.getState().globalToasts.find((entry) => entry.dedupeKey === "artifact-registered:sess-1");
