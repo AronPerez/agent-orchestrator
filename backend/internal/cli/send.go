@@ -537,6 +537,9 @@ func (c *commandContext) steerMessage(
 			return "", err
 		}
 		if errors.Is(err, errDaemonUnavailable) || !hasResponseErr || responseErr.StatusCode >= 500 {
+			if c.onCloud() {
+				return "", fmt.Errorf("%w; outcome is unknown for delivery handle %s; retry safely with --client-message-id %s", err, clientMessageID, clientMessageID)
+			}
 			return "", fmt.Errorf(
 				"%w; outcome is unknown for delivery handle %s; recover without resending it: %s",
 				err, clientMessageID,

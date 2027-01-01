@@ -1021,8 +1021,12 @@ func TestCloudSteerMovesAQueuedMessageIntoTheRunningTurn(t *testing.T) {
 		_, _ = io.WriteString(w, `{"code":"RATE_LIMITED","message":"slow down"}`)
 		return true
 	}
-	if _, err := f.run(t, "send", "s1", "stop", "--steer", "--wait"); err == nil || !strings.Contains(err.Error(), "the message was sent") || !strings.Contains(err.Error(), "retry safely with --client-message-id") {
+	const clientMessageID = "cloud-steer-read-failed"
+	if _, err := f.run(t, "send", "s1", "stop", "--steer", "--wait", "--client-message-id", clientMessageID); err == nil || !strings.Contains(err.Error(), "the message was sent") || !strings.Contains(err.Error(), "retry safely with --client-message-id "+clientMessageID) || strings.Contains(err.Error(), "--recover-only") {
 		t.Fatalf("a failed read after the send must keep the retry handle: %v", err)
+	}
+	if requests := f.find(http.MethodPost, "/orgs/org_team/sessions/s1/messages"); len(requests) != 1 || requests[0].key != clientMessageID {
+		t.Fatalf("send must use the advertised retry handle: %+v", requests)
 	}
 }
 
