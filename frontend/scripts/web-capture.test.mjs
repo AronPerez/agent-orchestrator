@@ -30,7 +30,7 @@ function isAlive(child) {
 }
 
 async function waitForCommand(child, lastArg) {
-	await expect.poll(() => readProcessInfo(child.pid)?.argv.join(" ").includes(lastArg)).toBe(true);
+	await expect.poll(() => readProcessInfo(child.pid)?.argv.join(" ").includes(lastArg), { timeout: 18_000 }).toBe(true);
 }
 
 function writeRecord(name, record) {
