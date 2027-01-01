@@ -106,17 +106,26 @@ func (c *commandContext) runSupervisedProcess(ctx context.Context, sessionID, re
 	// a stop can tell the group is ours.
 	signals := make(chan os.Signal, len(supervisedSignals))
 	signal.Notify(signals, supervisedSignals...)
+	hungUp := make(chan bool)
 	go func() {
+		heard := false
 		for s := range signals {
 			if s != os.Interrupt {
+				heard = true
 				passHangup(child.Process)
 			}
 		}
+		hungUp <- heard
 	}()
 	failed := crashed(child.Wait())
 	signal.Stop(signals)
 	close(signals)
 
+	// An agent whose terminal was taken away did not end on its own, so there is
+	// nothing to report. It can end with its input before we hear of the hangup.
+	if <-hungUp || terminalGone(c.deps.In) {
+		return
+	}
 	c.reportSupervisedExit(sessionID, reviewID, launchID, failed)
 }
 

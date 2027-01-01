@@ -3,9 +3,12 @@
 package cli
 
 import (
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // supervisedSignals are what an agent's supervisor outlives: Ctrl-C and hangup.
@@ -25,6 +28,22 @@ func passHangup(child *os.Process) {
 	}
 	signal.Reset(syscall.SIGHUP)
 	_ = syscall.Kill(os.Getpid(), syscall.SIGHUP)
+}
+
+// terminalGone reports whether in is a terminal whose other end has closed.
+func terminalGone(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	// macOS reports the hangup only to those who ask for it.
+	fds := []unix.PollFd{{Fd: int32(f.Fd()), Events: unix.POLLHUP}} //nolint:gosec // A descriptor is a small number.
+	_, err = unix.Poll(fds, 0)
+	return err == nil && fds[0].Revents&unix.POLLHUP != 0
 }
 
 // detachSysProcAttr puts the desktop app in a new session (Setsid) so it is no

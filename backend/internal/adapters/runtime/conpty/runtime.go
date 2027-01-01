@@ -5,7 +5,6 @@ package conpty
 
 import (
 	"context"
-	"log/slog"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -210,8 +209,12 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		return ports.RuntimeHandle{}, conptyCreateFailure(errors.Errorf("conpty: reserve pty-host ownership for %q: %w", id, err))
 	}
 
-	addr, pid, err := r.spawner(ctx, id, cfg.WorkspacePath, cfg.Argv, cfg.Env,
-		HostOptions{StartOnAttach: cfg.StartOnAttach, LazySurface: cfg.LazyStyledOutput, Cols: cfg.InitialCols, Rows: cfg.InitialRows, ReplayFile: cfg.ReplayFile, OutputLines: cfg.OutputLines})
+	opts := HostOptions{StartOnAttach: cfg.StartOnAttach, LazySurface: cfg.LazyStyledOutput, Cols: cfg.InitialCols, Rows: cfg.InitialRows, ReplayFile: cfg.ReplayFile, OutputLines: cfg.OutputLines}
+	agentPID := 0
+	if r.recordAgents {
+		opts.AgentPID = &agentPID
+	}
+	addr, pid, err := r.spawner(ctx, id, cfg.WorkspacePath, cfg.Argv, cfg.Env, opts)
 	spawnedBy := time.Now()
 	if err != nil {
 		cause := errors.Errorf("conpty: spawn pty-host for %q: %w", id, err)
@@ -272,13 +275,8 @@ func (r *Runtime) Create(ctx context.Context, cfg ports.RuntimeConfig) (ports.Ru
 		addr: addr, pid: pid, launchID: cfg.Env[runtimeLaunchIDEnv], currentOwner: true,
 		protocolVersion: conPTYHostProtocolVersion, protocolResolved: true, startedBy: spawnedBy,
 	}
-	if r.recordAgents {
-		status, _, err := clientStatusContext(ctx, addr)
-		if err != nil {
-			slog.Default().Warn("conpty: agent not recorded, so a stop cannot find it once its pty-host is lost", "session", id, "error", err)
-		} else if status.PID > 0 {
-			sess.hostStart, sess.agent = agentgroup.Of(pid).Start, agentgroup.Of(status.PID)
-		}
+	if agentPID > 0 {
+		sess.hostStart, sess.agent = agentgroup.Of(pid).Start, agentgroup.Of(agentPID)
 	}
 
 	r.mu.Lock()

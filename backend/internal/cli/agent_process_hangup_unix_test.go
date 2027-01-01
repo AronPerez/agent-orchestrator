@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
 	"golang.org/x/sys/unix"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
@@ -86,6 +87,7 @@ const (
 	agentRuns       = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; exec sleep 60`
 	stubbornAgent   = `trap "" HUP TERM; ` + agentRuns
 	terminatedAgent = `trap "" HUP; ` + agentRuns
+	readingAgent    = `trap "" HUP; echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; cat > /dev/null; exit 3`
 	crashingAgent   = `echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; n=0; while [ ! -e "$F.crash" ] && [ $n -lt 3000 ]; do sleep 0.02; n=$((n+1)); done; exit 3`
 	// Its command stays in its process group and is never told by the agent.
 	agentWithCommand = `sleep 60 & echo $! > "$F.command"; echo $$ > "$F.tmp"; mv "$F.tmp" "$F"; wait`
@@ -284,18 +286,30 @@ func TestKilledHostHangsUpOnlyOnAgentsItsTerminalReaches(t *testing.T) {
 	}
 }
 
-// The supervisor outlives a hangup, and a death it reports shows as a crash.
-func TestOnlyACrashIsReportedAsFailed(t *testing.T) {
+// What a supervisor reports of an agent shows as a crash or an exit, so it says
+// nothing of one whose terminal was taken away.
+func TestNothingIsReportedAfterAHangup(t *testing.T) {
+	killHost := func(s supervisedAgent) error { return syscall.Kill(s.host, syscall.SIGKILL) }
+	stop := func(s supervisedAgent) error { return s.rt.Destroy(context.Background(), s.handle) }
 	for name, tc := range map[string]struct {
 		script string
 		end    func(supervisedAgent) error
 		failed int32
 	}{
-		"crash":                 {crashingAgent, func(s supervisedAgent) error { return os.WriteFile(s.file+".crash", nil, 0o600) }, 1},
-		"stop, obeys a hangup":  {agentRuns, func(s supervisedAgent) error { return s.rt.Destroy(context.Background(), s.handle) }, 0},
-		"stop, ignores hangups": {terminatedAgent, func(s supervisedAgent) error { return s.rt.Destroy(context.Background(), s.handle) }, 0},
+		"crash":                            {crashingAgent, func(s supervisedAgent) error { return os.WriteFile(s.file+".crash", nil, 0o600) }, 1},
+		"killed host, obeys a hangup":      {agentRuns, killHost, 0},
+		"killed host, ends with its input": {readingAgent, killHost, 0},
+		"hangup, terminal stays":           {agentRuns, func(s supervisedAgent) error { return syscall.Kill(s.supervisor, syscall.SIGHUP) }, 0},
+		"stop, obeys a hangup":             {agentRuns, stop, 0},
+		"stop, ignores hangups":            {terminatedAgent, stop, 0},
+		"stop, host hangs": {agentRuns, func(s supervisedAgent) error {
+			if err := syscall.Kill(s.host, syscall.SIGSTOP); err != nil {
+				return err
+			}
+			return stop(s)
+		}, 0},
 		"cancelled move, host lost": {stubbornAgent, func(s supervisedAgent) error {
-			_ = syscall.Kill(s.host, syscall.SIGKILL)
+			_ = killHost(s)
 			return s.rt.DestroyWithLostAgent(context.Background(), s.handle)
 		}, 0},
 	} {
@@ -308,6 +322,45 @@ func TestOnlyACrashIsReportedAsFailed(t *testing.T) {
 			time.Sleep(50 * time.Millisecond)
 			if s.failed.Load() != tc.failed || s.reports.Load() != tc.failed {
 				t.Fatalf("%d deaths in %d reports, want %d", s.failed.Load(), s.reports.Load(), tc.failed)
+			}
+		})
+	}
+}
+
+// An agent can end with its input before its supervisor hears of the hangup, which
+// here never comes: this terminal is not the supervisor's own.
+func TestTheEndOfATerminalIsNoticedWithoutAHangup(t *testing.T) {
+	for name, tc := range map[string]struct {
+		open     func() (in, other *os.File, err error)
+		reported string
+	}{
+		"terminal": {func() (*os.File, *os.File, error) { other, in, err := pty.Open(); return in, other, err }, ""},
+		"pipe":     {os.Pipe, "/api/v1/sessions/ao-7/activity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := setConfigEnv(t)
+			srv, capture := activityServer(t, http.StatusOK, `{"ok":true}`)
+			writeRunFileFor(t, cfg, srv)
+			in, other, err := tc.open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = in.Close(); _ = other.Close() })
+			started := filepath.Join(t.TempDir(), "started")
+			go func() {
+				for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+					if _, err := os.Stat(started); err == nil {
+						break
+					}
+				}
+				_ = other.Close()
+			}()
+			if _, errOut, err := executeCLI(t, Deps{In: in, ProcessAlive: func(int) bool { return true }},
+				"agent-process", "supervise", "--session", "ao-7", "--launch", "launch-3", "--", "sh", "-c", `: > "$0"; cat; exit 3`, started); err != nil {
+				t.Fatalf("supervise: %v\nstderr=%s", err, errOut)
+			}
+			if capture.path != tc.reported {
+				t.Fatalf("reported to %q, want %q", capture.path, tc.reported)
 			}
 		})
 	}

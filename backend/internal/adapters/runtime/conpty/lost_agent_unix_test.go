@@ -26,6 +26,22 @@ import (
 
 var lostHandle = ports.RuntimeHandle{ID: "sess-lost"}
 
+const namelessHostEnv = "AO_TEST_NAMELESS_HOST"
+
+// A pty-host that names no agent when it starts one.
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "pty-host" && os.Getenv(namelessHostEnv) != "" {
+		os.Exit(RunHost(os.Args[2:], namelessStdout{}))
+	}
+}
+
+type namelessStdout struct{}
+
+func (namelessStdout) Write(line []byte) (int, error) {
+	_, err := os.Stdout.Write(readyRE.ReplaceAll(line, []byte("READY:0 $2")))
+	return len(line), err
+}
+
 // startGroup runs script as the leader of a process group of its own.
 func startGroup(t *testing.T, script string) *exec.Cmd {
 	t.Helper()
@@ -290,8 +306,11 @@ func TestHostThatDiesDuringTheStop(t *testing.T) {
 			}
 			sess := rt.sessions["sess-dies"]
 			t.Cleanup(func() {
-				_ = syscall.Kill(sess.pid, syscall.SIGKILL)
-				_ = syscall.Kill(sess.agent.PID, syscall.SIGKILL)
+				for _, pid := range []int{sess.pid, sess.agent.PID} {
+					if pid > 0 { // 0 is this test's own process group.
+						_ = syscall.Kill(pid, syscall.SIGKILL)
+					}
+				}
 			})
 			time.Sleep(100 * time.Millisecond) // The shell sets its trap.
 			rt.killHost = func(string) error { return syscall.Kill(sess.pid, syscall.SIGKILL) }
@@ -357,4 +376,68 @@ func TestCreateRecordsNoAgentBeforeItStarts(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A host that hangs right after its start has named its agent by then.
+func TestCreateRecordsTheAgentOfAHostThatHangs(t *testing.T) {
+	t.Cleanup(func() { ptyregistry.SetRunFilePath("") })
+	dir := t.TempDir()
+	rt := New(Options{RunFilePath: filepath.Join(dir, "running.json")})
+	rt.destroyWait = 100 * time.Millisecond
+	rt.spawner = func(ctx context.Context, id, cwd string, argv []string, env map[string]string, opts HostOptions) (string, int, error) {
+		addr, pid, err := defaultSpawnHost(ctx, id, cwd, argv, env, opts)
+		if err == nil {
+			err = syscall.Kill(pid, syscall.SIGSTOP)
+			t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		}
+		return addr, pid, err
+	}
+	ctx := context.Background()
+	handle, err := rt.Create(ctx, ports.RuntimeConfig{SessionID: "sess-hangs", WorkspacePath: dir,
+		Argv: []string{"/bin/sh", "-c", `trap "" HUP; echo $$ > pid.tmp; mv pid.tmp pid; exec sleep 60`}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := startedAgent(t, dir)
+	entries, err := ptyregistry.List(ctx)
+	if err != nil || len(entries) != 1 || entries[0].AgentPID != agent || entries[0].AgentStart == "" || entries[0].HostStart == "" {
+		t.Errorf("registry = %+v, %v, want agent %d recorded", entries, err, agent)
+	}
+	if err := rt.DestroyWithLostAgent(ctx, handle); err != nil || pidAlive(agent) {
+		t.Errorf("DestroyWithLostAgent = %v, agent running %t, want it ended", err, pidAlive(agent))
+	}
+}
+
+// Without the agent's number a later stop could not tell whether it still runs.
+func TestCreateFailsWhenTheHostNamesNoAgent(t *testing.T) {
+	t.Cleanup(func() { ptyregistry.SetRunFilePath("") })
+	dir := t.TempDir()
+	rt := New(Options{RunFilePath: filepath.Join(dir, "running.json")})
+	ctx := context.Background()
+	handle, err := rt.Create(ctx, ports.RuntimeConfig{SessionID: "sess-nameless", WorkspacePath: dir, Env: map[string]string{namelessHostEnv: "1"},
+		Argv: []string{"/bin/sh", "-c", `echo $$ > pid.tmp; mv pid.tmp pid; exec sleep 60`}})
+	if err == nil {
+		agent := startedAgent(t, dir)
+		t.Errorf("Create = %v, want a failed start; agent %d runs", handle, agent)
+		if err := rt.Destroy(ctx, ports.RuntimeHandle{ID: "sess-nameless"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "pid")); err == nil {
+		if agent, _ := strconv.Atoi(strings.TrimSpace(string(data))); pidAlive(agent) {
+			t.Errorf("agent %d still runs", agent)
+		}
+	}
+	requireNoEntries(t)
+}
+
+func startedAgent(t *testing.T, dir string) (agent int) {
+	t.Helper()
+	waitUntil(t, "the agent to start", func() bool {
+		data, _ := os.ReadFile(filepath.Join(dir, "pid"))
+		agent, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		return agent > 0
+	})
+	t.Cleanup(func() { _ = syscall.Kill(agent, syscall.SIGKILL) })
+	return agent
 }

@@ -329,45 +329,6 @@ func TestAnAgentThatExitsOnItsOwnIsReportedOnceAsDied(t *testing.T) {
 	}
 }
 
-// An agent that outlived its terminal host reports its end once it ends.
-func TestALateExitReportIsNoSecondDeath(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		rec  domain.SessionRecord
-		want string
-	}{
-		{"after the reaper ended the session", domain.SessionRecord{Activity: domain.Activity{State: domain.ActivityIdle}, Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch"}}, "[s-1]"},
-		{"after the session was archived", domain.SessionRecord{IsTerminated: true, Activity: domain.Activity{State: domain.ActivityExited}, Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch"}}, "[]"},
-		{"after the agent was stopped", domain.SessionRecord{Activity: domain.Activity{State: domain.ActivityExited}, Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch", RuntimeReleasedLaunchID: "launch"}}, "[]"},
-		{"after the session got its next agent", domain.SessionRecord{Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now()}, Metadata: domain.SessionMetadata{RuntimeLaunchID: "launch-2"}}, "[]"},
-		{"of an import that was cancelled", domain.SessionRecord{Activity: domain.Activity{State: domain.ActivityIdle, LastActivityAt: time.Now()}}, "[]"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			st := newFakeStore()
-			events := &fakeAgentEvents{}
-			m := New(st, nil, WithAgentEvents(events))
-			m.SetSessionOperationGate(fixedSessionOperationGate(false))
-			tc.rec.ID, tc.rec.ProjectID, tc.rec.Mode = "s-1", "p", domain.SessionModeTUI
-			st.sessions["s-1"] = tc.rec
-			if tc.want != "[]" {
-				if err := m.ApplyRuntimeObservation(ctx, "s-1", ports.RuntimeFacts{Runtime: ports.ProbeDead, Workload: ports.ProbeDead, LaunchID: "launch"}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			before := st.sessions["s-1"]
-			if err := m.ApplyActivitySignal(ctx, "s-1", ports.ActivitySignal{Valid: true, State: domain.ActivityExited, Event: "process-failed", LaunchID: "launch", Timestamp: time.Now()}); err != nil {
-				t.Fatal(err)
-			}
-			if got := fmt.Sprint(events.died); got != tc.want {
-				t.Errorf("died = %v, want %s", got, tc.want)
-			}
-			if after := st.sessions["s-1"]; after.Activity.State != before.Activity.State || after.IsTerminated != before.IsTerminated {
-				t.Errorf("the late report changed the session from %+v to %+v", before.Activity, after.Activity)
-			}
-		})
-	}
-}
-
 type fakeTurnRecorder struct {
 	events   []string
 	m        *Manager
