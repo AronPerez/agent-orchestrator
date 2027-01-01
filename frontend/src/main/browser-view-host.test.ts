@@ -5331,7 +5331,9 @@ describe("agent browser runtime", () => {
 		expect(shown()).toBe(true);
 
 		await invoke("browser:clear", viewId);
-		expect(await navState()).toMatchObject({ url: "" });
+		// The popup is not the preview, so clearing the preview leaves it.
+		expect(await navState()).toMatchObject({ url: "about:blank" });
+		expect(shown()).toBe(true);
 
 		await invoke("browser:openTab", { viewId });
 		expect(await navState()).toMatchObject({ url: "" });
