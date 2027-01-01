@@ -15,7 +15,8 @@ const NOT_COUNTED = {
 	closingLine: /^.*Generated with \[Claude Code\].*$/gm,
 	linkAddresses: /(?<=\])\(.*?\)/g,
 	htmlTags: /<[^>]+>/g,
-	marks: /[*`[\]]/g,
+	tableRules: /^\|[ :|-]*$/gm,
+	marks: /[*`|[\]]/g,
 };
 
 function withoutComments(text) {
@@ -64,7 +65,8 @@ export function isScreen(file) {
 	const folders = ["frontend/src/renderer/", "packages/mobile/", "packages/product-ui/"];
 	const inApp = folders.some((folder) => file.startsWith(folder));
 	const isStyledPart = file.endsWith(".tsx") || file.endsWith(".css");
-	return inApp && isStyledPart && !file.includes(".test.");
+	const isTest = [".test.", "/test/", "/tests/", "/__tests__/"].some((part) => file.includes(part));
+	return inApp && isStyledPart && !isTest;
 }
 
 export function showsScreens(description) {

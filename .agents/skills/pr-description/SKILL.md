@@ -44,8 +44,8 @@ Anticipate the follow-up. What still works? What bounds disk growth?
 Will older clients break? Keep blockers, rollout order and irreversible costs up front.
 
 For someone with two minutes, add whatever helps them go deeper, such as
-design choices, omissions, a diagram or where to start reading. Collapse
-long notes with `<details>`.
+design choices, omissions or where to start reading, as boxes in a diagram.
+Text inside `<details>` counts toward the limit.
 
 ## Evidence and privacy
 

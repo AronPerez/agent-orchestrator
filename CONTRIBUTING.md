@@ -76,8 +76,8 @@ Every PR into `develop` runs the **PR description** check. It fails when:
 - a `##` heading from the template is missing, or has nothing under it. `None` is fine.
 - a section is longer than the `max-chars` its heading has in the template, 40
   today. Only what a reader sees counts: mermaid diagrams, pictures, attached
-  videos, link addresses, bold and code marks, comments and the closing
-  "Generated with Claude Code" line are free. Change a limit in the template.
+  videos, link addresses, table lines, bold and code marks, comments and the
+  closing "Generated with Claude Code" line are free. Change a limit in the template.
 - a ready PR changes a screen (a `.tsx` or `.css` file in the desktop renderer,
   the mobile app or the shared UI, tests aside) without a picture or recording.
   Attach one with `gh pr edit <number> --attach ./after.png`, or write a line
