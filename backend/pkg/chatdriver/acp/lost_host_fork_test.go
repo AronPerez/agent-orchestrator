@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/chatdriver/persistenthost"
 	"github.com/aoagents/agent-orchestrator/backend/internal/cdc"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/lifecycle"
@@ -133,9 +134,12 @@ func newTaskWithARunningCommand(t *testing.T, inTurn bool) *startingTask {
 }
 
 // newTaskWhoseAgentOutlivesItsHost runs the scripted agent below a shell that stays.
-func newTaskWhoseAgentOutlivesItsHost(t *testing.T) *startingTask {
+func newTaskWhoseAgentOutlivesItsHost(t *testing.T, prepare ...func(*startingTask)) *startingTask {
 	t.Helper()
 	s := newStartingTask(t, domain.HarnessQwen)
+	for _, change := range prepare {
+		change(s)
+	}
 	s.config.Launch = func(context.Context, LaunchConfig) (Launch, error) {
 		return Launch{
 			Command: "/bin/sh", Args: []string{"-c", `trap '' HUP; "$0" "-test.run=^TestScriptedAgent$"; exec sleep 600`, os.Args[0]},
@@ -342,6 +346,7 @@ func TestAParentIsToldOnceOfASubagentKilledWithItsHost(t *testing.T) {
 	}
 }
 
+// oneAccount is the account of every session that runs the scripted agent.
 type oneAccount struct{}
 
 func (oneAccount) SessionLaunchEnv(context.Context, domain.SessionID, domain.AgentHarness) (map[string]string, error) {
@@ -356,7 +361,10 @@ func (oneAccount) BindSession(context.Context, domain.SessionID, domain.AgentHar
 func (oneAccount) CommitSession(context.Context, domain.SessionID, domain.AgentHarness, string) error {
 	return nil
 }
-func (oneAccount) SessionAccountID(context.Context, domain.SessionID, domain.AgentHarness) (string, error) {
+func (oneAccount) SessionAccountID(_ context.Context, _ domain.SessionID, harness domain.AgentHarness) (string, error) {
+	if harness != domain.HarnessQwen {
+		return "", nil
+	}
 	return "account", nil
 }
 func (oneAccount) ValidateAccount(context.Context, domain.AgentHarness, string) error { return nil }
@@ -384,6 +392,113 @@ func TestAnAgentNotProvenGoneBlocksTheRemovalOfItsAccount(t *testing.T) {
 				t.Fatalf("ExitAgentsOnAccount = %v, want it allowed %v", err, proven)
 			}
 		})
+	}
+}
+
+// shareHost puts the chat of a stopped service on a host and agent that other
+// chats may use too.
+func (s *startingTask) shareHost() {
+	s.t.Helper()
+	ctx, folder := s.t.Context(), s.hostedChat.folder
+	if err := persistenthost.Shutdown(ctx, folder, string(s.session)); err != nil {
+		s.t.Fatal(err)
+	}
+	transport, err := persistenthost.ConnectOrStart(ctx, persistenthost.Config{
+		SessionID: string(s.session), DataDir: folder, Workdir: folder, ShareCodex: true,
+		Env: os.Environ(), Argv: []string{"/bin/sh", "-c", "exec sleep 600"},
+	})
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.t.Cleanup(func() { _ = transport.Stdin.Close() })
+}
+
+// Removing an account deletes its folder, so an agent that outlived its host is
+// ended first, though its session may read exited already. What it left open is
+// closed then, long after the service stopped looking for its end.
+func TestRemovingAnAccountEndsAnAgentThatOutlivesItsHost(t *testing.T) {
+	for name, tc := range map[string]struct{ whileRunning, shared bool }{
+		"the service runs":                            {whileRunning: true},
+		"the service was stopped":                     {},
+		"the service was stopped, the host is shared": {shared: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newTaskWhoseAgentOutlivesItsHost(t, func(s *startingTask) {
+				s.hostGone = func(domain.SessionID) bool { return false }
+			})
+			waiting := s.askAndQueue()
+			if !tc.whileRunning {
+				s.svc.StopAll(t.Context())
+			}
+			if tc.shared {
+				s.shareHost()
+			}
+			agent := s.killHost()
+			if tc.whileRunning {
+				eventually(t, "the session never read exited", func() bool { return s.record().Activity.State == domain.ActivityExited })
+			} else {
+				s.startAgain()
+				s.expectLost("before the removal", domain.ActivityStatusRunning, domain.ActivityWaitingInput)
+			}
+			mark := s.mark(resumeMarks)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(mark), 0o700), os.WriteFile(mark, nil, 0o600)); err != nil {
+				t.Fatal(err)
+			}
+			s.manager.SetAgentAccounts(oneAccount{})
+			if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); err != nil {
+				t.Fatalf("the first removal was refused: %v", err)
+			}
+			if _, err := os.Stat(mark); !tc.whileRunning && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("the agent would start again by itself: %v", err)
+			}
+			if !errors.Is(syscall.Kill(-agent, 0), syscall.ESRCH) {
+				t.Fatal("the account would be removed while its agent runs")
+			}
+			s.expectLost("after the removal", domain.ActivityStatusFailed, domain.ActivityExited)
+			if got := s.statusOf(domain.ActivityKindApproval); got != domain.ActivityStatusFailed {
+				t.Errorf("the question reads %s, want it closed", got)
+			}
+			for i, turn := range s.turns() {
+				if turn.State != domain.TurnStateFailed {
+					t.Errorf("message %d reads %s, want failed", i+1, turn.State)
+				}
+			}
+			s.requireCarriedReport(waiting, true)
+			if _, err := s.manager.ResumeAgentWithMode(t.Context(), s.session); !errors.Is(err, ports.ErrChatRecoveryInconclusive) {
+				t.Errorf("Resume = %v, want it refused, so no new work was closed", err)
+			}
+		})
+	}
+}
+
+// What the refusal advises is true: a restart of the computer frees the account.
+func TestAStoppedAgentNotProvenGoneKeepsItsAccountUntilAComputerRestart(t *testing.T) {
+	s := newTaskWhoseAgentOutlivesItsHost(t)
+	boot, _, _ := strings.Cut(s.hostProcesses().AgentStart, " ")
+	agent := s.killHost()
+	eventually(t, "the session never read exited", func() bool { return s.record().Activity.State == domain.ActivityExited })
+	// Without the agent's start nobody can tell whose process it is.
+	path := filepath.Join(s.hostFolder(), "host.json")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(b), s.hostProcesses().AgentStart, boot, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.manager.SetAgentAccounts(oneAccount{})
+	if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); !errors.Is(err, ports.ErrAgentAccountStopUnproven) {
+		t.Fatalf("ExitAgentsOnAccount = %v, want it refused for a stopped session", err)
+	}
+	if err := syscall.Kill(-agent, 0); err != nil {
+		t.Fatalf("a process nobody can tell apart was ended: %v", err)
+	}
+	s.expectLost("while its agent may run", domain.ActivityStatusRunning, domain.ActivityExited)
+	s.waitForTurns(domain.TurnStateRunning)
+	s.killGroup(agent)
+	s.restartComputer()
+	if err := s.manager.ExitAgentsOnAccount(t.Context(), "account"); err != nil {
+		t.Fatalf("after a restart of the computer: %v", err)
 	}
 }
 

@@ -19,7 +19,7 @@ type Ask = {
 	goal: string;
 	signal: AbortSignal;
 	answer: (...workers: SwarmWorker[]) => Promise<void>;
-	refuse: (status: number, code: string, message: string) => Promise<void>;
+	refuse: (status: number, code: string, message: string, harness?: string) => Promise<void>;
 	drop: () => Promise<void>;
 };
 
@@ -44,7 +44,7 @@ vi.mock("../../lib/host-clients", async (original) => {
 			goal: options.body.goal,
 			signal: options.signal,
 			answer: async (...workers: unknown[]) => { resolve({ data: { workers }, response: { status: 200 } }); await flush(); },
-			refuse: async (status: number, code: string, message: string) => { resolve({ error: { code, message }, response: { status } }); await flush(); },
+			refuse: async (status: number, code: string, message: string, harness?: string) => { resolve({ error: { code, message, details: harness ? { harness } : undefined }, response: { status } }); await flush(); },
 			drop: async () => { reject(new TypeError("Failed to fetch")); await flush(); },
 		});
 	});
@@ -226,10 +226,11 @@ describe("a run by itself", () => {
 		await type(" In colour.");
 
 		expect(first.signal.aborted).toBe(true);
-		expect(button("Suggest workers")).toBeInTheDocument();
+		expect(suggestionButtons()).toEqual([]);
 		await first.answer(PRINT);
 		expect(tasks()).toEqual([]);
 		await wait();
+		expect(button("Suggest workers")).toBeInTheDocument();
 		expect(asks()).toHaveLength(1);
 
 		await turnOff(user);
@@ -296,6 +297,7 @@ describe("a run by itself", () => {
 		const { user } = renderPage();
 		await suggested(user);
 		await type(" In colour.");
+		await wait();
 		await press(user, "Suggest again");
 
 		// The menu is drawn outside its row, and takes the focus there.
@@ -370,8 +372,12 @@ describe("asking again", () => {
 		await user.type(screen.getByRole("textbox", { name: "Worker 3 task" }), "Check it on paper.");
 		expect(suggestionButtons()).toEqual([]);
 
-		await type(" In colour.");
-
+		await type(" In colour");
+		await idle(900);
+		await type(".");
+		await idle(900);
+		expect(suggestionButtons()).toEqual([]);
+		await wait();
 		expect(suggestionButtons()).toEqual(["Suggest again"]);
 		await press(user, "Suggest again");
 		expect(lastAsk().goal).toBe(`${GOAL} In colour.`);
@@ -386,10 +392,13 @@ describe("asking again", () => {
 		const { user } = renderPage();
 		await suggested(user);
 		await type("!");
-		expect(button("Suggest again")).toBeInTheDocument();
+		await wait();
+		await press(user, "Suggest again");
 
 		await erase();
 		await type(GOAL);
+		expect(lastAsk().signal.aborted).toBe(true);
+		await wait();
 
 		expect(suggestionButtons()).toEqual([]);
 	});
@@ -398,6 +407,7 @@ describe("asking again", () => {
 		const { user } = renderPage();
 		await suggested(user, PRINT, TESTS);
 		await type("!");
+		await wait();
 		await press(user, "Suggest again");
 		await press(user, "Add worker");
 		const mine = screen.getByRole("textbox", { name: "Worker 3 task" });
@@ -453,6 +463,7 @@ describe("a run that ends without rows", () => {
 		const { user } = renderPage();
 		await suggested(user);
 		await type("!");
+		await wait();
 		await press(user, "Suggest again");
 		const running = lastAsk();
 
@@ -482,6 +493,7 @@ describe("a run that ends without rows", () => {
 		expect(tasks()).toEqual([PRINT.task, TESTS.task]);
 		expect(suggestionButtons()).toEqual([]);
 		await type("!");
+		await wait();
 		await press(user, "Suggest again");
 		await lastAsk().answer(DOCS);
 		expect(tasks()).toEqual([DOCS.task]);
@@ -545,6 +557,7 @@ describe("a run that fails", () => {
 		const { user } = renderPage();
 		await suggested(user);
 		await type("!");
+		await wait();
 		await press(user, "Suggest again");
 		await lastAsk().refuse(503, "WORKER_SUGGESTIONS_UNREADABLE", "The agent's reply could not be read");
 		expect(tasks()).toEqual([PRINT.task, TESTS.task]);
@@ -575,18 +588,20 @@ describe("a run that fails", () => {
 		expect(button("Suggest workers")).toBeInTheDocument();
 	});
 
-	it("shows the app's sign-in notice when the agent is signed out, which leads to Harness", async () => {
+	it.each([undefined, "codex"])("sends a signed-out suggestion to its own login (%s)", async (harness) => {
 		const { user } = renderPage();
 
-		await failed(user, 409, "CHAT_AUTH_REQUIRED", "The agent is signed out");
+		await turnOn(user);
+		await wait();
+		await lastAsk().refuse(409, "CHAT_AUTH_REQUIRED", "The agent is signed out", harness);
 
 		const band = screen.getByTestId("login-band");
-		expect(band).toHaveTextContent("Claude Code is signed out");
+		expect(band).toHaveTextContent(harness ? "Codex is signed out" : "Claude Code is signed out");
 		expect(band).not.toHaveTextContent("message");
 		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 		await press(user, "Log in");
 		// The login starts there, as it does from a chat's own band.
-		expect(useUiStore.getState().settingsModal).toMatchObject({ section: "harness", focusAgentId: "claude-code", startLogin: true });
+		expect(useUiStore.getState().settingsModal).toMatchObject({ section: "harness", focusAgentId: harness ?? "claude-code", startLogin: true });
 		await type("!");
 		expect(screen.queryByTestId("login-band")).not.toBeInTheDocument();
 	});

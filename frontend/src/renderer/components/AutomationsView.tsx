@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -894,7 +894,7 @@ function useRunNotClosed(closingSince?: string | null): boolean {
 	return due !== undefined && passed === due;
 }
 
-function RunNowButton({ name, running, pending, disabled = false, offReason, onRun }: { name: string; running: boolean; pending: boolean; disabled?: boolean; offReason?: string; onRun: () => void }) {
+function RunNowButton({ name, running, pending, disabled = false, offReason, reasonLineId, onRun }: { name: string; running: boolean; pending: boolean; disabled?: boolean; offReason?: string; reasonLineId?: string; onRun: () => void }) {
 	const { t } = useTranslation();
 	const button = (
 		<Button type="button" size="sm" variant="secondary" aria-label={t("automations.cloud.runNow.aria", { name })} disabled={running || pending || disabled} onClick={onRun}>
@@ -906,12 +906,16 @@ function RunNowButton({ name, running, pending, disabled = false, offReason, onR
 	return (
 		// The button names itself; a tooltip only says why it is off (DESIGN.md).
 		// A disabled button takes no pointer or focus, so a focusable wrapper
-		// carries that tooltip (Radix's disabled-trigger pattern).
+		// carries that tooltip (Radix's disabled-trigger pattern). Where a
+		// line below says why (reasonLineId), it describes the wrapper instead of a
+		// tooltip, which would cover it. Only the tooltip's content goes, so the
+		// wrapper keeps its focus; and aria-describedby is left out, not undefined,
+		// without a line, since it would override the tooltip's own.
 		<Tooltip>
 			<TooltipTrigger asChild>
-				<span tabIndex={0} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{button}</span>
+				<span tabIndex={0} {...(reasonLineId ? { "aria-describedby": reasonLineId } : {})} className="inline-flex rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60">{button}</span>
 			</TooltipTrigger>
-			<TooltipContent side="bottom">{offReason ?? t(running ? "automations.cloud.runNow.running" : "automations.runStatus.starting")}</TooltipContent>
+			{reasonLineId ? null : <TooltipContent side="bottom">{offReason ?? t(running ? "automations.cloud.runNow.running" : "automations.runStatus.starting")}</TooltipContent>}
 		</Tooltip>
 	);
 }
@@ -934,6 +938,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 	const runOpen = Boolean(item.activeRun) || (item.latestRun?.status === "pending" && (item.enabled || Boolean(item.latestRun.manual)));
 	const offersRunNow = item.trigger !== "call" && runSupported;
 	const runNotClosed = useRunNotClosed(item.activeRun?.closingSince) && offersRunNow && !unavailable;
+	const notClosedLineId = useId();
 	const closeRef = useRef<HTMLButtonElement>(null);
 	const [visibleRuns, setVisibleRuns] = useState(RUNS_PAGE_SIZE);
 	return (
@@ -950,7 +955,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 						<CloseButton ref={closeRef} aria-label={t("common.close")} onClick={onClose} />
 					</div>
 					<div className="flex items-center gap-1">
-						{offersRunNow ? <RunNowButton name={item.displayName} running={runOpen || Boolean(runRefusal)} pending={runNowPending} disabled={unavailable} offReason={runNotClosed ? t("automations.runNow.notClosed") : runRefusal} onRun={onRunNow} /> : null}
+						{offersRunNow ? <RunNowButton name={item.displayName} running={runOpen || Boolean(runRefusal)} pending={runNowPending} disabled={unavailable} offReason={runRefusal} reasonLineId={runNotClosed ? notClosedLineId : undefined} onRun={onRunNow} /> : null}
 						{onEdit ? (
 							<Button type="button" size="sm" variant="secondary" aria-label={t("automations.edit.aria", { name: item.displayName })} disabled={unavailable} onClick={onEdit}>
 								<Pencil aria-hidden="true" className="size-icon-sm" />
@@ -964,7 +969,7 @@ function AutomationDetails({ item, hostId, hostLabel, unavailable = false, proje
 						<span aria-hidden="true" className="ms-auto text-xs text-muted-foreground">{t(item.enabled ? "automations.details.on" : "automations.details.off")}</span>
 						<Switch checked={item.enabled} disabled={busy || unavailable} aria-label={t(item.enabled ? "automations.disable" : "automations.enable", { name: item.displayName })} onCheckedChange={(checked) => void onToggle(checked)} />
 					</div>
-					{runNotClosed ? <p className="text-xs text-muted-foreground">{t("automations.runNow.notClosed")} {t(hostLabel ? "automations.runNow.notClosedHintOnHost" : "automations.runNow.notClosedHint", { host: hostLabel })}</p> : null}
+					{runNotClosed ? <p id={notClosedLineId} className="text-xs text-muted-foreground">{t("automations.runNow.notClosed")} {t(hostLabel ? "automations.runNow.notClosedHintOnHost" : "automations.runNow.notClosedHint", { host: hostLabel })}</p> : null}
 					{unavailable && hostLabel ? <p className="text-xs text-muted-foreground">{t("automations.host.offlineHint", { host: hostLabel })}</p> : null}
 				</header>
 				<section className="flex flex-col gap-1">

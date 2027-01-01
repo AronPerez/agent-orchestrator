@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { CancelledError, type QueryClient } from "@tanstack/react-query";
 import { Suspense, useLayoutEffect, useMemo, useSyncExternalStore, type ComponentType, type PropsWithChildren } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DaemonStatus } from "../../shared/daemon-status";
+import { slowDaemonStartupStatus, withStartupProgress } from "../../shared/daemon-startup-status";
 import { normalizeSessionDeepLink } from "../../shared/deep-links";
 import { useLocalHostId } from "../hooks/useLocalHostId";
 import type { AppShortcutEvent, KeybindingOverrides } from "../../shared/shortcuts";
@@ -62,12 +64,7 @@ const shellMocks = vi.hoisted(() => {
 			isError: false,
 			isSuccess: true,
 		},
-		daemonStatus: { state: "stopped" } as {
-			state: "ready" | "starting" | "stopped" | "error";
-			port?: number;
-			pid?: number;
-			code?: "not_ready";
-		},
+		daemonStatus: { state: "stopped" } as DaemonStatus,
 		shellValue: undefined as
 				| {
 						workspaceStartupState?: string;
@@ -100,6 +97,8 @@ const shellMocks = vi.hoisted(() => {
 		resolveQuitConfirm: vi.fn(),
 		reportSessionsShown: vi.fn(),
 		shellShown: vi.fn(),
+		writeClipboard: vi.fn(async () => undefined),
+		launchTriage: vi.fn(async () => ({ ok: true })),
 		onNewShellTerminalShortcut: vi.fn((listener: () => void) => {
 			state.newShellTerminalListener = listener;
 			return vi.fn();
@@ -243,6 +242,8 @@ vi.mock("../lib/bridge", () => ({
 		updates: { shellShown: shellMocks.shellShown },
 		cloud: { signIn: shellMocks.cloudSignIn },
 		terminal: { setFocused: () => undefined },
+		clipboard: { writeText: shellMocks.writeClipboard },
+		triage: { launch: shellMocks.launchTriage },
 	},
 }));
 
@@ -1229,6 +1230,47 @@ describe("shell workspace startup", () => {
 		localStorage.clear();
 	});
 
+	it.each([
+		{ sidebar: "with", saved: true },
+		{ sidebar: "without", saved: false },
+	])("shows the slow start banner over the loader $sidebar a saved sidebar, with working actions", async ({ saved }) => {
+		localStorage.clear();
+		if (saved) writeSidebarSnapshot(sidebarScope("", "test-user"), { workspaces, remoteWorkspaces: [], hosts: [] });
+		shellMocks.writeClipboard.mockClear();
+		shellMocks.launchTriage.mockClear();
+		shellMocks.state.daemonStatus = withStartupProgress(
+			slowDaemonStartupStatus({ output: "copying the database", executablePath: "/ao", workingDirectory: "/", handshakePath: null }),
+			{ phase: "database_backup", percent: 40 },
+		);
+		const view = await renderShell();
+		const loader = screen.getByTestId("daemon-startup-loader");
+		expect(screen.queryAllByTestId("sidebar")).toHaveLength(saved ? 1 : 0);
+
+		const banner = screen.getByRole("status");
+		expect(banner).toHaveTextContent("Orchestrator daemon is not ready yet");
+		expect(banner).toHaveTextContent("AO is backing up its database before updating: 40% done.");
+		// Both sit on the overlay layer, so only document order keeps the banner visible.
+		expect(loader.compareDocumentPosition(banner) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+		fireEvent.click(within(banner).getByRole("button", { name: "Show details" }));
+		expect(within(banner).getByText("copying the database")).toBeInTheDocument();
+		fireEvent.click(within(banner).getByRole("button", { name: "Copy details" }));
+		await waitFor(() => expect(shellMocks.writeClipboard).toHaveBeenCalledWith(expect.stringContaining("copying the database")));
+		fireEvent.click(within(banner).getByRole("button", { name: "Report a problem" }));
+		await waitFor(() => expect(shellMocks.launchTriage).toHaveBeenCalledTimes(1));
+		view.unmount();
+		localStorage.clear();
+	});
+
+	it("shows only the loader in a fast start without a saved sidebar", async () => {
+		localStorage.clear();
+		shellMocks.state.daemonStatus = { state: "starting" };
+		await renderShell();
+		expect(screen.getByTestId("daemon-startup-loader")).toBeInTheDocument();
+		expect(screen.queryByTestId("sidebar")).not.toBeInTheDocument();
+		expect(screen.queryByRole("status")).not.toBeInTheDocument();
+	});
+
 	it("waits for the first read and preserves a collapsed sidebar preference", async () => {
 		localStorage.clear();
 		let resolveFetch: ((value: WorkspaceSummary[]) => void) | undefined;
@@ -1947,6 +1989,31 @@ describe("shell application shortcut subscriptions", () => {
 		expect(shellMocks.navigate).toHaveBeenLastCalledWith({
 			to: "/orchestrators/$orchestratorId", params: { orchestratorId: "proj-1" }, search: { host: "box" },
 		});
+	});
+
+	it("skips hidden V2 orchestrators, here and on another machine, when jumping by number", async () => {
+		shellMocks.state.orchestratorMode = "v2";
+		const bot = (name: string) => ({ name, color: "blue", setUp: true, nameSet: true });
+		const remote = { ...workspaces[0], hostId: "box", identity: bot("Scout") };
+		setWorkspaces([{ ...workspaces[0], identity: bot("Atlas") }, { ...workspaces[1], identity: bot("Beta") }]);
+		shellMocks.state.remoteWorkspaces = [remote];
+		useSidebarViewStore.setState({ orchestratorProjectIds: ["proj-1", "proj-2", sessionUiKey("proj-1", "box")], orchestratorSort: "name" });
+		const { setProjectHidden } = useSidebarOrderStore.getState();
+		setProjectHidden(workspaces[0], true);
+		setProjectHidden(remote, true);
+		try {
+			await renderShell();
+			emitAppShortcut({ id: "jump-to-session", index: 0 });
+			expect(shellMocks.navigate).toHaveBeenLastCalledWith({
+				to: "/orchestrators/$orchestratorId", params: { orchestratorId: "proj-2" }, search: {},
+			});
+			shellMocks.navigate.mockClear();
+			emitAppShortcut({ id: "jump-to-session", index: 1 });
+			expect(shellMocks.navigate).not.toHaveBeenCalled();
+		} finally {
+			setProjectHidden(workspaces[0], false);
+			setProjectHidden(remote, false);
+		}
 	});
 
 	it("leaves the digits to the command palette while it is open", async () => {

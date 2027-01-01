@@ -33,6 +33,8 @@ type wakeRun struct {
 
 type backgroundWake struct {
 	drain bool
+	// draining is true from when drain is taken until that send is done.
+	draining bool
 }
 
 // wakeCallers names the call chain that started a wake, nearest first. Wakes
@@ -1124,6 +1126,7 @@ func (s *Service) startBackgroundWakeWithDrain(id domain.SessionID, allowDrain b
 		for {
 			s.wakeMu.Lock()
 			drain := wake.drain
+			wake.draining = drain
 			if !drain {
 				if s.backgroundWakes[id] == wake {
 					delete(s.backgroundWakes, id)

@@ -217,8 +217,9 @@ export const joinHistory = <T extends TurnHistory>(page: T, older: TurnHistory):
  * The turn a question was asked in. AO's own ask tool files its question under
  * no turn: it belongs to the turn that last started before it. Times are whole
  * seconds here, so when that turn started in the question's own second and an
- * earlier one, maybe on an older page, could have asked it, it is no turn's and
- * stays in the chat.
+ * earlier one, maybe on an older page, could have asked it, it is the turn the
+ * service names, else the later one if its agent had written by then. With
+ * neither it is no turn's and stays in the chat.
  */
 function askedInTurn(page: ConversationPage, activity: ConversationActivityRow): string | undefined {
 	if (activity.turnId) return activity.turnId;
@@ -229,7 +230,16 @@ function askedInTurn(page: ConversationPage, activity: ConversationActivityRow):
 		.sort((a, b) => a.at - b.at);
 	const last = started.at(-1);
 	const nothingEarlier = started.length === 1 && !page.hasMoreBefore;
-	return last && (last.at < askedAt || nothingEarlier) ? last.id : undefined;
+	if (!last || last.at < askedAt || nothingEarlier) return last?.id;
+	const { askedInTurnId, inputAsync } = activity.detail ?? {};
+	if (typeof askedInTurnId === "string" && askedInTurnId && !inputAsync) return askedInTurnId;
+	const written = [...page.messages.filter(({ role }) => role !== "user"), ...page.activities.filter(({ detail }) => detail?.event !== "steer")];
+	// Older pages are added at the end, so turns of one second go by their agents' first rows.
+	const [later] = started
+		.filter(({ at }) => at === askedAt)
+		.map(({ id }) => ({ id, from: Math.min(...written.filter(({ turnId }) => turnId === id).map(({ sequence }) => sequence)) }))
+		.sort((a, b) => b.from - a.from);
+	return later && later.from < activity.sequence ? later.id : undefined;
 }
 
 /** A question, or a permission prompt, that waits. A decision card's call is counted on its own. */

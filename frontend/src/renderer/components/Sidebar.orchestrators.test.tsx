@@ -7,6 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { agentReadinessQueryKey } from "../hooks/useAgentReadinessQuery";
 import { sessionUiKey } from "../lib/hosts";
 import { botFaceKey, useBotFaceStore } from "../stores/bot-face-store";
+import { hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 import { publishSavedRemoteHosts } from "../lib/saved-remote-hosts";
 import { agentReadiness } from "../test/agent-readiness-fixtures";
@@ -155,7 +156,10 @@ describe.each([["Sidebar", Sidebar]] as const)("%s's collapsed rail", (_name, Co
 		publishSavedRemoteHosts([{ hostId: "box", label: "Build box", status: "connected" }]);
 	});
 
-	afterEach(() => publishSavedRemoteHosts([]));
+	afterEach(() => {
+		publishSavedRemoteHosts([]);
+		useSidebarOrderStore.setState({ hiddenProjectKeys: [] });
+	});
 
 	it("keeps each orchestrator reachable as its face in V2, a remote machine's named with it", async () => {
 		state.mode = "v2";
@@ -170,6 +174,20 @@ describe.each([["Sidebar", Sidebar]] as const)("%s's collapsed rail", (_name, Co
 		expect(navigate).toHaveBeenLastCalledWith({ to: "/orchestrators/$orchestratorId", params: { orchestratorId: "web" }, search: {} });
 		await userEvent.click(within(rail()!).getByRole("button", { name: "Builder · Build box" }));
 		expect(navigate).toHaveBeenLastCalledWith({ to: "/orchestrators/$orchestratorId", params: { orchestratorId: "api" }, search: { host: "box" } });
+	});
+
+	it.each([
+		["this computer's", project, "Shipper", ["Builder · Build box"]],
+		["another machine's", hosted, "Builder · Build box", ["Shipper"]],
+	])("leaves out %s hidden orchestrator, collapsed as expanded", (_machine, hidden, name, shown) => {
+		state.mode = "v2";
+		useSidebarOrderStore.setState({ hiddenProjectKeys: [hiddenProjectKey(hidden)] });
+		renderSidebar([project], { remote: [hosted], Component });
+		expect(screen.queryByRole("button", { name: `Orchestrator actions for ${name}` })).toBeNull();
+		cleanup();
+		renderSidebar([project], { open: false, remote: [hosted], Component });
+		const labels = within(rail()!).queryAllByRole("button").map((face) => face.getAttribute("aria-label") ?? face.textContent);
+		expect(labels).toEqual(shown);
 	});
 
 	it("marks the orchestrator whose view is showing", () => {

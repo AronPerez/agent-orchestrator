@@ -1,5 +1,4 @@
 import { desktopPostHogEnabled } from "./main/posthog-policy";
-import { createWrappedStatsCache, wrappedDatabasePath } from "./main/wrapped-cache";
 import { AoError, safeSentryCode } from "../../packages/shared/telemetry/ao-error";
 import { parseSharedArtifactLink } from "../../packages/shared/artifacts/shared-artifact-link";
 import { openSharedArtifact, SHARED_ARTIFACT_VIEWER_ORIGINS } from "./main/shared-artifact-window";
@@ -4120,20 +4119,6 @@ ipcMain.handle("localFile:openInDefaultApp", (event, input) => {
 	return localFileService.openInDefaultApp(input && typeof input === "object" ? input : { sessionId: "", path: "" });
 });
 ipcMain.handle("app:getVersion", () => app.getVersion());
-const wrappedStats = createWrappedStatsCache({
-	file: path.join(desktopDataDir, "wrapped-stats.json"),
-	// A dev build's own database is usually empty, so it reads the installed app's.
-	db: app.isPackaged ? path.join(desktopDataDir, "ao.db") : wrappedDatabasePath(),
-	year: 2026,
-	worker: path.join(__dirname, "wrapped-worker.js"),
-});
-ipcMain.handle("wrapped:stats", (event) => {
-	if (event.sender !== getShellWebContents()) throw new AoError("WRAPPED_UNTRUSTED_IPC", "Untrusted wrapped stats request.");
-	return wrappedStats.stats();
-});
-ipcMain.on("wrapped:prefetch", (event) => {
-	if (event.sender === getShellWebContents() && launchTimingLogged) wrappedStats.warm();
-});
 async function triageEnv(): Promise<NodeJS.ProcessEnv> {
 	await ensureShellEnv();
 	const env = process.platform === "win32"
@@ -5525,7 +5510,6 @@ ipcMain.on("app:sessionsShown", (event) => {
 	launchTimingLogged = true;
 	launchTiming.mark("sessionsShown");
 	console.info(launchTiming.line());
-	if (wrappedStats) setTimeout(() => wrappedStats.warm(), 10_000).unref();
 });
 
 ipcMain.on("notifications:soundFailed", (event) => {

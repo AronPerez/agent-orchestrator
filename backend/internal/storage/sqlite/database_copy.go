@@ -149,6 +149,7 @@ func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recove
 		}
 		previous, err := readUpdateCopyReceipt(filepath.Dir(target))
 		if err == nil {
+			previous.OlderCopies = nil
 			update.state.Superseded = &previous
 		}
 		if err := update.saveState(); err != nil {
@@ -243,16 +244,18 @@ func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCo
 		receipt.RetryWAL = source.RetryWAL
 	}
 	dir := filepath.Dir(path)
-	if receipt.RetryBuild != "" && receipt.RetryLedger != "" {
-		older, err := readUpdateCopyReceipt(dir)
-		if err == nil && older.Attempt == "" && older.CaptureReady && older.SourceDB.sameFile(receipt.SourceDB) {
-			ledger, err := snapshotLedger(ctx, path)
-			if err != nil || ledger != receipt.RetryLedger {
-				return errors.Join(errors.New("replacement snapshot migration ledger does not match its source"), err)
-			}
-			receipt.Superseded = updateCopyReference{Name: older.Name, Copy: older.Copy}
-		}
+	older, err := readUpdateCopyReceipt(dir)
+	if err != nil {
+		return writeUpdateCopyReceipt(dir, receipt)
 	}
+	if receipt.RetryBuild != "" && receipt.RetryLedger != "" && older.Attempt == "" && older.CaptureReady && older.SourceDB.sameFile(receipt.SourceDB) {
+		ledger, err := snapshotLedger(ctx, path)
+		if err != nil || ledger != receipt.RetryLedger {
+			return errors.Join(errors.New("replacement snapshot migration ledger does not match its source"), err)
+		}
+		receipt.Superseded = updateCopyReference{Name: older.Name, Copy: older.Copy}
+	}
+	receipt.listOlderCopies(dir, older)
 	return writeUpdateCopyReceipt(dir, receipt)
 }
 

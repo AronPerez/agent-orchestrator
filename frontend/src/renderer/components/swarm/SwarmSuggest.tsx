@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useProjectSettingsQuery } from "../../hooks/useProjectSettingsQuery";
 import { useLatestCallback } from "../../hooks/useStable";
+import { cn } from "../../lib/utils";
 import { LoaderCircle, WandSparkles } from "../app-icons";
 import { Button } from "../ui/button";
 import { useSwarmStore, type SwarmWorker } from "./swarm-request";
@@ -37,6 +38,13 @@ export function SwarmSuggest({ draftId, hostId, projectId, limited, editingRow, 
 	const button = useRef<HTMLButtonElement>(null);
 
 	const goal = suggestionGoal(text);
+	const [settled, setSettled] = useState("");
+	useEffect(() => {
+		setSettled("");
+		if (!goal) return;
+		const timer = window.setTimeout(() => setSettled(text), SUGGEST_AFTER_MS);
+		return () => window.clearTimeout(timer);
+	}, [text, goal]);
 	// Rows added or edited by hand leave the next run to the button.
 	const own = workers.some((worker) => !worker.suggested);
 	const usable = offered && !limited;
@@ -62,16 +70,18 @@ export function SwarmSuggest({ draftId, hostId, projectId, limited, editingRow, 
 	}, [coming, text, draftId, run]);
 
 	// Nothing shows ahead of a run by itself, nor over rows that still fit the goal and project.
-	const shown = usable && (running || (goal !== "" && !coming && (workers.length === 0 || ended || suggestedFor !== suggestedKey(hostId, projectId, goal))));
+	const shown = usable && (running || (goal !== "" && text === settled && !coming && (workers.length === 0 || ended || suggestedFor !== suggestedKey(hostId, projectId, goal))));
 	const again = suggestedFor !== undefined && workers.length > 0;
 	return (
 		<>
 			<span className="sr-only" role="status">{landed ? t("chat.background.workers", { count: landed }) : ""}</span>
 			{shown ? (
-				<Button ref={button} type="button" variant="quiet" size="sm" onClick={running ? () => stopSuggesting(draftId) : run}>
-					{running ? <LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin" /> : <WandSparkles aria-hidden="true" className="size-icon-sm" />}
-					{running ? t("swarm.stopSuggesting") : again ? t("swarm.suggestAgain") : t("swarm.suggestWorkers")}
-				</Button>
+				<span className={cn("flex", again && !running && "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 duration-moderate ease-out")}>
+					<Button ref={button} type="button" variant="quiet" size="sm" onClick={running ? () => stopSuggesting(draftId) : run}>
+						{running ? <LoaderCircle aria-hidden="true" className="size-icon-sm animate-spin" /> : <WandSparkles aria-hidden="true" className="size-icon-sm" />}
+						{running ? t("swarm.stopSuggesting") : again ? t("swarm.suggestAgain") : t("swarm.suggestWorkers")}
+					</Button>
+				</span>
 			) : null}
 		</>
 	);

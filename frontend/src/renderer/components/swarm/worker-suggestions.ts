@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { apiErrorCode, apiErrorMessage } from "../../lib/api-client";
+import { apiErrorCode, apiErrorDetails, apiErrorMessage } from "../../lib/api-client";
 import { clientForSessionHost } from "../../lib/host-clients";
 import { setSwarmSuggestedFor, setSwarmWorkers, useSwarmStore, type SwarmWorker } from "./swarm-request";
 
@@ -11,7 +11,7 @@ import { setSwarmSuggestedFor, setSwarmWorkers, useSwarmStore, type SwarmWorker 
 export const SUGGEST_AFTER_MS = 1500;
 
 type Run = { goal: string; controller: AbortController };
-export type SuggestionFailure = { goal: string; code?: string; message: string };
+export type SuggestionFailure = { goal: string; harness?: "codex" | "claude-code"; code?: string; message: string };
 
 type SuggestionState = {
 	/** The box's text, as typed. */
@@ -19,7 +19,6 @@ type SuggestionState = {
 	/** A turn-on whose one run by itself is still to come. */
 	armed: Record<string, true>;
 	running: Record<string, Run>;
-	/** The last run ended without rows, so it is offered again whatever the goal. */
 	ended: Record<string, true>;
 	failures: Record<string, SuggestionFailure>;
 	/** How many rows the last run brought, to say so once. */
@@ -90,6 +89,7 @@ export function noteSwarmGoal(draftId: string, text: string) {
 	if (texts[draftId] === text) return;
 	const goal = suggestionGoal(text);
 	if (running[draftId] && running[draftId].goal !== goal) stopSuggesting(draftId);
+	if (suggestionGoal(texts[draftId] ?? "") !== goal) set("ended", draftId, undefined);
 	if (failures[draftId] && failures[draftId].goal !== goal) set("failures", draftId, undefined);
 	set("texts", draftId, text);
 }
@@ -142,7 +142,8 @@ export async function suggestWorkers(draftId: string, { hostId, projectId, editi
 				return;
 			}
 		} else {
-			failure = { goal, code: apiErrorCode(error), message: apiErrorMessage(error) };
+			const harness = apiErrorDetails(error)?.harness === "codex" ? "codex" : "claude-code";
+			failure = { goal, harness, code: apiErrorCode(error), message: apiErrorMessage(error) };
 		}
 	} catch (error) {
 		if (!current()) return;

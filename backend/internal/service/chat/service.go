@@ -174,6 +174,8 @@ type Service struct {
 	promptSuggestionSlots chan struct{}
 	// promptSuggestions holds each session's last promptSuggestionMemo.
 	promptSuggestions sync.Map
+	// agentlessQueues holds each session's *agentlessQueue.
+	agentlessQueues sync.Map
 
 	mu               sync.RWMutex
 	controllers      map[domain.SessionID]*Controller
@@ -1898,6 +1900,8 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	if !controller.busy() && controller.settleAskQuestionsAtTurnEnd() {
 		controller.reportActivity(ctx, domain.ActivityWaitingInput, "chat.input.requested", s.now())
 	}
+	queue := s.agentlessQueue(cfg.SessionID)
+	queue.mu.Lock()
 	s.mu.Lock()
 	if !liveReconnect {
 		controller.started = startedAt
@@ -1919,6 +1923,7 @@ func (s *Service) startLocked(ctx context.Context, cfg StartConfig) (*Controller
 	s.watchForLostAgent(controller)
 	controller.start()
 	s.mu.Unlock()
+	queue.mu.Unlock()
 	if owner.Kind == domain.ConversationOwnerSession {
 		// A live reconnect can bring back tasks that kept running.
 		s.publishBackgroundTasksChanged(cfg.SessionID)
@@ -2509,14 +2514,7 @@ func (s *Service) ResolveInputForOwner(ctx context.Context, owner domain.Convers
 
 // Interrupt cancels a session's in-flight turn.
 func (s *Service) Interrupt(ctx context.Context, id domain.SessionID) error {
-	if _, err := s.requireChatSession(ctx, id); err != nil {
-		return err
-	}
-	controller, err := s.Controller(id)
-	if err != nil {
-		return err
-	}
-	return controller.Interrupt(ctx)
+	return s.InterruptTurn(ctx, id, "")
 }
 
 // InterruptPreservingQueue interrupts a session's in-flight turn without cancelling queued messages.
@@ -2542,12 +2540,18 @@ func (s *Service) InterruptTurnWithCleanup(ctx context.Context, id domain.Sessio
 	if _, err := s.requireChatSession(ctx, id); err != nil {
 		return err
 	}
+	if ran, err := s.stopWithoutAgent(ctx, id, turnID); ran || err != nil {
+		if err != nil || cleanup == nil {
+			return err
+		}
+		return cleanup()
+	}
 	controller, err := s.Controller(id)
 	if err != nil {
 		return err
 	}
 	if cleanup == nil {
-		return controller.InterruptTurn(ctx, turnID)
+		return s.stopTurn(ctx, controller, turnID)
 	}
 	controller.mu.Lock()
 	controller.stopCleanups++
@@ -2564,7 +2568,7 @@ func (s *Service) InterruptTurnWithCleanup(ctx context.Context, id domain.Sessio
 			controller.triggerDrain()
 		}
 	}()
-	if err := controller.InterruptTurn(ctx, turnID); err != nil {
+	if err := s.stopTurn(ctx, controller, turnID); err != nil {
 		return err
 	}
 	return cleanup()
@@ -2775,7 +2779,8 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 		delete(s.startConfigs, owner)
 		s.mu.Unlock()
 		if owner.Kind == domain.ConversationOwnerReview {
-			s.stopDetachedReviewer(ctx, owner)
+			// Nothing more can be stopped here, and the look goes on without proof.
+			_ = s.stopDetachedReviewer(ctx, owner)
 		}
 		return nil
 	}
@@ -2785,7 +2790,11 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 	if controller.idleReviewStop != nil {
 		return s.finishIdleReviewerStop(ctx, owner, controller)
 	}
-	err = controller.Terminate(ctx)
+	if s.canProveReviewerGone(controller) {
+		err = s.stopConnectedReviewer(ctx, owner, controller)
+	} else {
+		err = controller.Terminate(ctx)
+	}
 	select {
 	case <-controller.stopped:
 		s.mu.Lock()
@@ -4401,6 +4410,7 @@ func (s *Service) relayChatTurn(
 		Origin:            domain.MessageOriginAutomation, AuthoredByUser: options.AuthoredByUser,
 		Parked: ports.ParkedFromContext(ctx), KeepsHeldMessages: ports.HeldMessagesKeptFromContext(ctx),
 		ReportClaimToken: ports.ReportClaimFromContext(ctx),
+		MovedFromTurnID:  options.MovedFromTurnID,
 	})
 	if options.SourceDeliveryContentJSON != "" {
 		if err := json.Unmarshal([]byte(options.SourceDeliveryContentJSON), &msg.Content); err != nil {

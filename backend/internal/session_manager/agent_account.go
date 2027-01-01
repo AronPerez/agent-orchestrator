@@ -485,9 +485,9 @@ func (m *Manager) runtimeEnvOnAccount(rec domain.SessionRecord, projectEnv map[s
 	return m.runtimeEnvChecked(rec.ID, rec.ProjectID, rec.IssueID, projectEnv, accountID, rec.Harness)
 }
 
-// ExitAgentsOnAccount stops every running agent that uses accountID, before the
-// account is removed. Each session stays, its agent exited; opening it resumes
-// it on the default account, and a move takes it to another one.
+// ExitAgentsOnAccount stops every agent that uses accountID and may still run,
+// before the account is removed. Each session stays, its agent exited; opening
+// it resumes it on the default account, and a move takes it to another one.
 func (m *Manager) ExitAgentsOnAccount(ctx context.Context, accountID string) error {
 	if m.agentAccounts == nil {
 		return nil
@@ -526,17 +526,14 @@ func (m *Manager) ExitAgentsOnAccount(ctx context.Context, accountID string) err
 			fail(errors.Errorf("session %s is starting its agent on the account", rec.ID))
 			continue
 		}
-		if rec.Activity.State == domain.ActivityExited {
-			continue
-		}
 		wg.Go(func() {
-			if _, err := m.ExitAgent(ctx, rec.ID); err != nil && !errors.Is(err, ErrAgentExited) {
+			if err := m.endAgentForRemoval(ctx, rec); err != nil {
 				fail(err)
 			}
 		})
 	}
 	wg.Wait()
-	return errors.Join(errs...)
+	return removalRefusal(errs)
 }
 
 // launchInFlight reports an agent operation, a transition or an asynchronous

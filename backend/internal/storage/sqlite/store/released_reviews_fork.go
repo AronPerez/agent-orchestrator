@@ -6,8 +6,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
-// ListReleasedReviewsWithOpenTurns returns the reviews whose chat has no owner but
-// still an open turn, also when they are archived or work in a terminal by now.
+// ListReleasedReviewsWithOpenTurns returns the reviews with an open turn whose chat
+// has no owner or whose worker has ended, also when they are archived or work in a
+// terminal by now.
 func (s *Store) ListReleasedReviewsWithOpenTurns(ctx context.Context) ([]string, error) {
 	ids, err := s.qr.ListReleasedReviewsWithOpenTurns(ctx)
 	if err != nil {
