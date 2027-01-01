@@ -981,15 +981,15 @@ it("automatically reveals a remote preview after session data finishes loading",
 	let sessionReads = 0;
 	let releaseInitialSessions!: () => void;
 	const initialSessions = new Promise<void>((resolve) => { releaseInitialSessions = resolve; });
-	let emitTabs: ((state: { viewId: string; activeTabId: string; tabs: { id: string; url: string; title: string; active: boolean }[] }) => void) | undefined;
+	const tabsListeners = new Set<(state: { viewId: string; activeTabId: string; tabs: { id: string; url: string; title: string; active: boolean }[] }) => void>();
 	const resolvePreview = vi.spyOn(aoBridge.remotes, "previewUrl").mockResolvedValue("http://ao-preview.localhost/");
 	const ensure = vi.spyOn(window.ao!.browser, "ensure");
 	const onTabsState = vi.spyOn(window.ao!.browser, "onTabsState").mockImplementation((listener) => {
-		emitTabs = listener;
-		return () => { emitTabs = undefined; };
+		tabsListeners.add(listener);
+		return () => { tabsListeners.delete(listener); };
 	});
 	const navigate = vi.spyOn(window.ao!.browser, "navigate").mockImplementation(async ({ viewId, url }) => {
-		emitTabs?.({ viewId, activeTabId: "t1", tabs: [{ id: "t1", url, title: "QA preview", active: true }] });
+		for (const listener of tabsListeners) listener({ viewId, activeTabId: "t1", tabs: [{ id: "t1", url, title: "QA preview", active: true }] });
 		return { viewId, url, title: "Orchestrator preview", canGoBack: false, canGoForward: false, isLoading: false };
 	});
 	vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {

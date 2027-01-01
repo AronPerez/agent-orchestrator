@@ -2706,7 +2706,7 @@ describe("native Chromium DevTools host", () => {
 		const { closeDevTools, invoke } = setupHost();
 		const nav = await invoke("browser:ensure", "sess-1");
 		const viewId = (nav as BrowserNavState).viewId;
-		await invoke("browser:navigate", { viewId, url: "http://localhost:3000/" });
+		await invoke("browser:navigate", { viewId, url: "http://localhost:3000/", preview: true });
 		await invoke("browser:devtools", { viewId, operation: "open" });
 
 		await invoke("browser:clear", viewId);
@@ -3880,10 +3880,256 @@ describe("isAllowedBrowserURL", () => {
 });
 
 describe("browser:clear", () => {
+	const url = "http://localhost:3000/";
+	type Page = ReturnType<typeof setupTabHost>["views"][number];
+	const press = (page: Page) => (page.listeners.get("before-mouse-event") as unknown as (event: object, mouse: object) => void)({}, { type: "mouseDown" });
+	const arrive = (page: Page, to: string) => (page.listeners.get("did-navigate") as unknown as (event: object, url: string) => void)({}, to);
+	const moveInPage = (page: Page, to: string) =>
+		(page.listeners.get("did-navigate-in-page") as unknown as (event: object, url: string, isMainFrame: boolean) => void)({}, to, true);
+	const openPreview = async (...setup: Parameters<typeof setupTabHost>) => {
+		const host = setupTabHost(...setup);
+		const { viewId } = (await host.invoke("browser:ensure", "sess-1", false)) as BrowserNavState;
+		const shown = host.invoke("browser:navigate", { viewId, url, preview: true });
+		const tabs = async () => (await host.invoke("browser:getTabs", viewId)) as unknown as BrowserTabsState;
+		const changes = () => host.sent.filter(({ channel }) => channel === "browser:tabsState").map(({ payload }) => (payload as BrowserTabsState).change);
+		return { ...host, viewId, shown, tabs, changes };
+	};
+
+	it.each(["preview popup", "popup closed by hand", "own page popup"])("marks only a preview-owned popup closed by clear (%s)", async (scenario) => {
+		const { invoke, viewId, shown, tabs, changes, views, shellFocus } = await openPreview();
+		await shown;
+		let opener = views[0];
+		if (scenario === "own page popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/" });
+			opener = views[1];
+		}
+		opener.webContents.openWindow("https://example.com/popup");
+		await vi.waitFor(async () => expect((await tabs()).tabs.length).toBe(scenario === "own page popup" ? 3 : 2));
+		const popupId = scenario === "own page popup" ? "t3" : "t2";
+		const popup = views[scenario === "own page popup" ? 2 : 1];
+		if (scenario === "preview popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+			await invoke("browser:selectTab", { viewId, tabId: popupId });
+			views[2].webContents.focus.mockClear();
+		}
+		await invoke("browser:clear", viewId);
+		shellFocus.mockClear();
+		if (scenario === "popup closed by hand") {
+			await invoke("browser:closeTab", { viewId, tabId: popupId });
+		} else {
+			const destroyed = popup.listeners.get("destroyed")!;
+			(popup as unknown as { webContents?: unknown }).webContents = undefined;
+			destroyed();
+		}
+		const change = changes().findLast((item) => item?.kind === "closed" && item.tabId === popupId);
+		if (scenario === "preview popup") expect(change).toMatchObject({ withPreview: true });
+		else expect(change).not.toHaveProperty("withPreview");
+		if (scenario === "preview popup") {
+			expect(shellFocus).not.toHaveBeenCalled();
+			expect(views[2].webContents.focus).not.toHaveBeenCalled();
+		}
+	});
+
+	it.each(["popup", "message", "own popup"])("moves native focus from a preview-owned popup only when it holds the keyboard (%s)", async (focused) => {
+		const { invoke, viewId, shown, tabs, views, shellFocus } = await openPreview();
+		await shown;
+		if (focused === "own popup") await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+		views[focused === "own popup" ? 1 : 0].webContents.openWindow("https://example.com/popup");
+		await vi.waitFor(async () => expect((await tabs()).tabs.length).toBe(focused === "own popup" ? 3 : 2));
+		if (focused !== "own popup") {
+			await invoke("browser:openTab", { viewId, url: "https://example.com/other" });
+			if (focused === "popup") await invoke("browser:selectTab", { viewId, tabId: "t2" });
+		}
+		Object.assign(views[1].webContents, { isFocused: () => focused === "popup" });
+		Object.assign(views[2].webContents, { isFocused: () => focused === "own popup" });
+		shellFocus.mockClear();
+		for (const view of views) view.webContents.focus.mockClear();
+		await invoke("browser:clear", viewId);
+		if (focused === "popup") expect(shellFocus).toHaveBeenCalledTimes(1);
+		else expect(shellFocus).not.toHaveBeenCalled();
+		for (const view of views) expect(view.webContents.focus).not.toHaveBeenCalled();
+		if (focused === "own popup") expect((await tabs()).tabs.map((tab) => tab.id)).toContain("t3");
+	});
+
+	it("takes the preview's own tab along and leaves the keyboard in the chat", async () => {
+		const { invoke, viewId, shown, tabs, changes, sent, shellFocus, views } = await openPreview();
+		await shown;
+		arrive(views[0], url);
+		await invoke("browser:annotation:setMode", { viewId, enabled: true });
+		shellFocus.mockClear();
+		expect(await invoke("browser:clear", viewId)).toMatchObject({ viewId, url: "" });
+		expect((await tabs()).tabs).toEqual([]);
+		expect(changes().at(-1)).toMatchObject({ kind: "preview-cleared", tabId: "t1", tab: { active: true } });
+		expect(changes().some((change) => change?.kind === "closed")).toBe(false);
+		expect(sent.some(({ channel }) => channel === "browser:annotation:canceled")).toBe(true);
+		expect(shellFocus).not.toHaveBeenCalled();
+	});
+
+	it("leaves the person's page in front of the preview alone", async () => {
+		const { invoke, viewId, shown, tabs, changes, views } = await openPreview();
+		await shown;
+		await invoke("browser:openTab", { viewId, url: "https://example.com/" });
+		await invoke("browser:clear", viewId);
+		expect(await tabs()).toMatchObject({ activeTabId: "t2", tabs: [{ id: "t2", url: "https://example.com/" }] });
+		expect(views[1].webContents.getURL()).toBe("https://example.com/");
+		expect(changes().at(-1)).toMatchObject({ kind: "preview-cleared", tabId: "t1", tab: { active: false } });
+	});
+
+	it("empties a tab the preview was shown in, and keeps the tab", async () => {
+		const { invoke, views } = setupTabHost();
+		const { viewId } = (await invoke("browser:ensure", "sess-1")) as BrowserNavState;
+		await invoke("browser:navigate", { viewId, url, preview: true });
+		await invoke("browser:clear", viewId);
+		expect(views[0].webContents.getURL()).toBe("about:blank");
+		expect(await invoke("browser:getTabs", viewId)).toMatchObject({ tabs: [{ id: "t1", url: "about:blank" }] });
+		// Nothing of the preview is left for a second clear to find.
+		await invoke("browser:navigate", { viewId, url: "https://example.com/" });
+		await invoke("browser:clear", viewId);
+		expect(views[0].webContents.getURL()).toBe("https://example.com/");
+	});
+
+	it.each<[string, (page: Page) => void]>([
+		["was redirected", (page) => arrive(page, `${url}login`)],
+		["set a #hash while it loaded", (page) => { moveInPage(page, `${url}#start`); arrive(page, `${url}#start`); }],
+		["was reloaded by its server after a click", (page) => { arrive(page, url); press(page); arrive(page, url); }],
+		["was only clicked", (page) => { arrive(page, url); press(page); }],
+		["was clicked before it arrived, and redirected", (page) => { press(page); arrive(page, "about:blank"); arrive(page, url); arrive(page, `${url}login`); }],
+	])("still takes a preview along that %s", async (_case, happens) => {
+		const { invoke, viewId, shown, tabs, views } = await openPreview();
+		await shown;
+		happens(views[0]);
+		await invoke("browser:clear", viewId);
+		expect((await tabs()).tabs).toEqual([]);
+	});
+
+	it.each<[string, (page: Page) => void]>([
+		["followed a link", (page) => arrive(page, `${url}article`)],
+		["moved inside the page", (page) => moveInPage(page, `${url}#article`)],
+		["went away and came back", (page) => { arrive(page, `${url}article`); arrive(page, url); }],
+	])("leaves the page of a person who %s from the preview", async (_case, moves) => {
+		const { invoke, viewId, shown, tabs, views } = await openPreview();
+		await shown;
+		arrive(views[0], url);
+		press(views[0]);
+		moves(views[0]);
+		await invoke("browser:clear", viewId);
+		expect((await tabs()).tabs.map(({ id }) => id)).toEqual(["t1"]);
+		expect(views[0].webContents.getURL()).not.toBe("about:blank");
+	});
+
+	it("leaves an address the person typed over the preview", async () => {
+		const { invoke, viewId, shown, tabs } = await openPreview();
+		await shown;
+		await invoke("browser:navigate", { viewId, url: "https://example.com/" });
+		await invoke("browser:clear", viewId);
+		expect((await tabs()).tabs).toMatchObject([{ id: "t1", url: "https://example.com/" }]);
+	});
+
+	it("takes a preview along that the agent itself moved on", async () => {
+		const { host, invoke, viewId, shown, tabs, views } = await openPreview();
+		await shown;
+		arrive(views[0], url);
+		await host.execute("sess-1", "open", { url: `${url}settings` });
+		arrive(views[0], `${url}settings`);
+		await invoke("browser:clear", viewId);
+		expect((await tabs()).tabs).toEqual([]);
+	});
+
+	it.each(["cleared", "closed by hand"])("moves the agent to the tab in front after its preview was %s", async (how) => {
+		const { host, invoke, viewId, shown } = await openPreview();
+		await shown;
+		await host.execute("sess-1", "get", { property: "url" });
+		await invoke("browser:openTab", { viewId, url: "https://example.com/" });
+		if (how === "cleared") await invoke("browser:clear", viewId);
+		else await invoke("browser:closeTab", { viewId, tabId: "t1" });
+		expect(await host.execute("sess-1", "get", { property: "url" })).toMatchObject({
+			value: "https://example.com/",
+			target: { tabId: "t2", retargeted: true },
+		});
+	});
+
+	it("takes a preview along that failed to load or is still loading", async () => {
+		const loading = await openPreview(undefined, false, async (_view, to) => {
+			if (to === url) await new Promise(() => undefined);
+		});
+		await vi.waitFor(() => expect(loading.views[0]?.webContents.loadURL).toHaveBeenCalledWith(url));
+		await loading.invoke("browser:clear", loading.viewId);
+		expect((await loading.tabs()).tabs).toEqual([]);
+
+		const down = setupTabHost();
+		down.failNavigationTo.add(url);
+		const { viewId } = (await down.invoke("browser:ensure", "sess-1", false)) as BrowserNavState;
+		await down.invoke("browser:navigate", { viewId, url, preview: true });
+		await down.invoke("browser:clear", viewId);
+		expect(await down.invoke("browser:getTabs", viewId)).toMatchObject({ tabs: [] });
+	});
+
+	it.each([true, false])("still knows the preview after a profile switch that sends it to a sign-in (opened for it: %s)", async (own) => {
+		const profile: BrowserProfile = { id: "11111111-1111-4111-8111-111111111111", name: "Work", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+		const { host, invoke, views } = setupTabHost(fakeBrowserProfileStore(profile, { "sess-1": profile.id }));
+		const { viewId } = (await invoke("browser:ensure", "sess-1", !own)) as BrowserNavState;
+		await invoke("browser:navigate", { viewId, url, preview: true });
+		arrive(views[0], url);
+		press(views[0]);
+		await host.switchProfile(viewId, null);
+		const page = views.at(-1)!;
+		expect(page).not.toBe(views[0]);
+		arrive(page, `${url}login`);
+		await invoke("browser:clear", viewId);
+		expect(await invoke("browser:getTabs", viewId)).toMatchObject({ tabs: own ? [] : [{ id: "t1", url: "about:blank" }] });
+	});
+
+	describe("with the preview still loading in a tab that was already there", () => {
+		const abort = () => Object.assign(new Error(` (-3) loading '${url}'`), { errno: -3, code: "", url });
+		const shownInExistingTab = async () => {
+			const host = setupTabHost();
+			const { viewId } = (await host.invoke("browser:ensure", "sess-1")) as BrowserNavState;
+			await host.invoke("browser:navigate", { viewId, url, preview: true });
+			const { loadURL } = host.views[0].webContents;
+			loadURL.mockClear();
+			return { ...host, viewId, loadURL };
+		};
+
+		it("empties the tab and keeps it usable", async () => {
+			const { invoke, viewId, views, loadURL } = await shownInExistingTab();
+			loadURL.mockImplementationOnce(async () => { throw abort(); });
+			await invoke("browser:clear", viewId);
+			expect(views[0].webContents.getURL()).toBe("about:blank");
+			await invoke("browser:navigate", { viewId, url: "https://example.com/" });
+			expect(views[0].webContents.getURL()).toBe("https://example.com/");
+		});
+
+		it("tries the blank page again only once", async () => {
+			const { invoke, viewId, loadURL } = await shownInExistingTab();
+			loadURL.mockImplementation(async () => { throw abort(); });
+			await expect(invoke("browser:clear", viewId)).rejects.toMatchObject({ errno: -3 });
+			expect(loadURL).toHaveBeenCalledTimes(2);
+		});
+
+		it("does not try again after another error", async () => {
+			const { invoke, viewId, loadURL } = await shownInExistingTab();
+			loadURL.mockImplementationOnce(async () => { throw Object.assign(new Error("failed"), { errno: -2 }); });
+			await expect(invoke("browser:clear", viewId)).rejects.toMatchObject({ errno: -2 });
+			expect(loadURL).toHaveBeenCalledOnce();
+		});
+
+		it("does not try again in a tab that closed meanwhile", async () => {
+			const { invoke, viewId, loadURL } = await shownInExistingTab();
+			let fail!: (error: Error) => void;
+			loadURL.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+			const cleared = invoke("browser:clear", viewId).catch((error: unknown) => error);
+			await vi.waitFor(() => expect(loadURL).toHaveBeenCalledOnce());
+			await invoke("browser:closeTab", { viewId, tabId: "t1" });
+			fail(abort());
+			expect(await cleared).toMatchObject({ errno: -3 });
+			expect(loadURL).toHaveBeenCalledOnce();
+		});
+	});
+
 	it("loads about:blank and reports it as an empty url (cleared state)", async () => {
 		const { invoke, webContents } = setupHost();
 		await invoke("browser:ensure", "sess-1");
-		await invoke("browser:navigate", { viewId: "1:sess-1", url: "http://localhost:3000/" });
+		await invoke("browser:navigate", { viewId: "1:sess-1", url: "http://localhost:3000/", preview: true });
 
 		const state = await invoke("browser:clear", "1:sess-1");
 
@@ -5141,7 +5387,9 @@ describe("agent browser runtime", () => {
 		expect(shown()).toBe(true);
 
 		await invoke("browser:clear", viewId);
-		expect(await navState()).toMatchObject({ url: "" });
+		// The popup is not the preview, so clearing the preview leaves it.
+		expect(await navState()).toMatchObject({ url: "about:blank" });
+		expect(shown()).toBe(true);
 
 		await invoke("browser:openTab", { viewId });
 		expect(await navState()).toMatchObject({ url: "" });
@@ -6764,13 +7012,14 @@ describe("agent browser runtime", () => {
 			await invoke("browser:selectTab", { viewId, tabId: "a1" });
 			// `ao preview clear`, with the agent's page in front.
 			await invoke("browser:clear", viewId);
-			expect(views[2].webContents.getURL()).toBe("about:blank");
+			expect((await tabs()).some((tab) => tab.id === "t2")).toBe(false);
 			expect(views[0].webContents.getURL()).toBe("http://localhost:4001/");
 			expect(agent.getURL()).toBe(viewer);
 			expect((await tabs()).find((tab) => tab.active)?.id).toBe("a1");
-			await invoke("browser:selectTab", { viewId, tabId: "t2" });
+			await invoke("browser:openTab", { viewId, url: "https://ao-preview-0123456789abcdef0123456789abcdef.localhost:47663/", preview: true });
+			expect(await previewOf("t3")).toBe(true);
 			await invoke("browser:navigate", { viewId, url: "http://localhost:4002/" });
-			expect(await previewOf("t2")).toBeUndefined();
+			expect(await previewOf("t3")).toBeUndefined();
 		});
 
 		it("lets a typed address release a preview tab whose first load has not finished", async () => {
@@ -9309,6 +9558,7 @@ describe("sites that refuse the Browser panel", () => {
 		expect(await invoke("browser:openInUserBrowser", viewId)).toEqual({ name: "Chrome", chrome: true });
 		expect(openInUserBrowser).toHaveBeenCalledWith("https://shop.test/cart?id=1");
 
+		await invoke("browser:navigate", { viewId, url: "http://localhost:3000/", preview: true });
 		await invoke("browser:clear", viewId);
 		await expect(invoke("browser:openInUserBrowser", viewId)).rejects.toMatchObject({ code: "BROWSER_URL_FORBIDDEN" });
 		expect(openInUserBrowser).toHaveBeenCalledOnce();

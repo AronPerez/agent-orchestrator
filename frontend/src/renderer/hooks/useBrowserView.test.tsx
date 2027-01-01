@@ -1,3 +1,4 @@
+import { useUiStore } from "../stores/ui-store";
 import type { SessionBrowserRuntimeState } from "../../main/browser-view-host";
 import {
 	resetClosedTabsForTest,
@@ -2645,6 +2646,240 @@ describe("useBrowserView", () => {
 			}),
 		);
 		expect(bridge.navigate).toHaveBeenCalledTimes(2);
+	});
+
+	it.each(["tab", "close", "message", "other", "clicked elsewhere", "hidden"])('preserves focus appropriately when a preview clears (%s)', async (place) => {
+		const bridge = setupBridge();
+		const sessionId = "preview-focus";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		useUiStore.getState().setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: true, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const strip = document.createElement("div");
+		strip.setAttribute("role", "tablist");
+		vi.spyOn(strip, "getClientRects").mockReturnValue({ length: place === "hidden" ? 0 : 1 } as DOMRectList);
+		strip.innerHTML = '<div data-testid="inspector-tab-browser:t1"><button role="tab">Preview</button><button>Close</button></div><button role="tab" aria-selected="true">Summary</button><button role="tab">Other</button>';
+		const message = document.createElement("input");
+		message.value = "hello";
+		document.body.append(strip, message);
+		const frame = strip.querySelector<HTMLElement>('[data-testid="inspector-tab-browser:t1"]')!;
+		const [tab, close] = frame.querySelectorAll("button");
+		const [summary, other] = strip.querySelectorAll<HTMLButtonElement>(":scope > button");
+		const target = place === "close" ? close! : place === "message" ? message : place === "other" ? other! : tab!;
+		target.focus();
+		if (target === message) message.setSelectionRange(2, 2);
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const removed = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab: removed } }));
+		frame.remove();
+		if (place === "clicked elsewhere") message.focus();
+		act(() => callbacks.forEach((callback) => callback(0)));
+		expect(document.activeElement).toBe(place === "tab" || place === "close" ? summary : place === "clicked elsewhere" ? message : place === "hidden" ? document.body : target);
+		if (place === "message") expect(message.selectionStart).toBe(2);
+	});
+
+	it.each(["before", "after", "elsewhere", "ordinary", "unrelated"])("restores focus when a preview popup closes %s the clear", async (order) => {
+		const bridge = setupBridge();
+		const sessionId = "preview-popup-focus";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t2");
+		useUiStore.getState().setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: true, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const strip = document.createElement("div");
+		strip.setAttribute("role", "tablist");
+		strip.setAttribute("data-tab-dock-strip", "sidebar");
+		vi.spyOn(strip, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+		strip.innerHTML = '<div data-testid="inspector-tab-browser:t2"><button role="tab">Popup</button></div><button role="tab" aria-selected="true">Summary</button>';
+		const message = document.createElement("input");
+		document.body.append(strip, message);
+		const frame = strip.firstElementChild!;
+		const summary = strip.querySelector<HTMLButtonElement>('[aria-selected="true"]')!;
+		frame.querySelector("button")!.focus();
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const preview = { id: "t1", active: false, preview: true, title: "Preview", url: "http://localhost:5173/" };
+		const popup = { id: "t2", active: true, title: "Popup", url: "http://localhost:5173/popup" };
+		const close = () => { act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "closed", tabId: "t2", tab: popup, ...(order === "ordinary" || order === "unrelated" ? {} : { withPreview: true }) } })); frame.remove(); };
+		const clear = () => act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: order === "before" ? [] : [popup], change: { kind: "preview-cleared", tabId: "t1", tab: preview } }));
+		if (order === "ordinary") close();
+		else if (order === "before") { close(); clear(); } else { clear(); close(); }
+		if (order === "elsewhere") message.focus();
+		for (let i = 0; i < 5 && callbacks.length; i++) act(() => callbacks.splice(0).forEach((callback) => callback(0)));
+		expect(document.activeElement).toBe(order === "elsewhere" ? message : order === "ordinary" || order === "unrelated" ? document.body : summary);
+	});
+
+	it("hands focus on again when a closing popup first returns it to the preview tab", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-popup-to-preview-focus";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		useUiStore.getState().setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: true, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const strip = document.createElement("div");
+		strip.setAttribute("role", "tablist");
+		vi.spyOn(strip, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+		strip.innerHTML = '<div data-testid="inspector-tab-browser:t1"><button role="tab">Preview</button></div><div data-testid="inspector-tab-browser:t2"><button role="tab">Popup</button></div><button role="tab" aria-selected="true">Summary</button>';
+		document.body.append(strip);
+		const previewFrame = strip.children[0]!;
+		const popupFrame = strip.children[1]!;
+		const summary = strip.children[2]!;
+		popupFrame.querySelector("button")!.focus();
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const popup = { id: "t2", active: true, title: "Popup", url: "https://example.com/popup" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "t1", tabs: [], change: { kind: "closed", tabId: "t2", tab: popup, withPreview: true } }));
+		popupFrame.remove();
+		previewFrame.querySelector("button")!.focus();
+		const preview = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab: preview } }));
+		previewFrame.remove();
+		for (let i = 0; i < 5 && callbacks.length; i++) act(() => callbacks.splice(0).forEach((callback) => callback(0)));
+		expect(summary).toHaveFocus();
+	});
+
+	it("returns focus after the full-window preview is removed", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-maximize-focus";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		useUiStore.getState().setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: true, poppedOut: true }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const strip = document.createElement("div");
+		strip.setAttribute("role", "tablist");
+		strip.setAttribute("data-tab-dock-strip", "sidebar");
+		vi.spyOn(strip, "getClientRects").mockReturnValue({ length: 1 } as DOMRectList);
+		strip.innerHTML = '<button role="tab" aria-selected="true">Summary</button>';
+		const overlay = document.createElement("div");
+		overlay.className = "browser-popout-overlay";
+		overlay.setAttribute("role", "dialog");
+		overlay.innerHTML = '<button>Return to panel</button>';
+		const otherSession = document.createElement("div");
+		otherSession.dataset.testid = "session-detail";
+		otherSession.dataset.sessionId = "other-session";
+		otherSession.innerHTML = '<div role="tablist" data-tab-dock-strip="sidebar"><button role="tab" aria-selected="true">Other Summary</button></div>';
+		const session = document.createElement("div");
+		session.dataset.testid = "session-detail";
+		session.dataset.sessionId = sessionId;
+		session.append(strip);
+		document.body.append(otherSession, session, overlay);
+		overlay.querySelector("button")!.focus();
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		act(() => callbacks.splice(0).forEach((callback) => callback(0)));
+		overlay.remove();
+		for (let i = 0; i < 5 && callbacks.length; i++) act(() => callbacks.splice(0).forEach((callback) => callback(0)));
+		expect(strip.querySelector("button")).toHaveFocus();
+	});
+
+	it("does not move focus when a cached session's preview clears", async () => {
+		const bridge = setupBridge();
+		useUiStore.getState().setInspectorView("background", "browser:t1");
+		const { result, rerender } = renderHook(({ sessionId }) => useBrowserView({ sessionId, active: true, poppedOut: false }), { initialProps: { sessionId: "background" } });
+		await waitFor(() => expect(result.current.viewId).toBe("42:background"));
+		rerender({ sessionId: "visible" });
+		await waitFor(() => expect(result.current.viewId).toBe("42:visible"));
+		const frame = document.createElement("div");
+		frame.innerHTML = '<div role="tablist"><div data-testid="inspector-tab-browser:t1"><button role="tab">Current preview</button></div><button role="tab" aria-selected="true">Summary</button></div>';
+		document.body.append(frame);
+		const current = frame.querySelector("button")!;
+		current.focus();
+		const callbacks: FrameRequestCallback[] = [];
+		vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => { callbacks.push(callback); return callbacks.length; });
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: "42:background", activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		act(() => callbacks.forEach((callback) => callback(0)));
+		expect(current).toHaveFocus();
+		expect(useUiStore.getState().inspectorSessions.background?.view).toBe("summary");
+	});
+
+	it("opens Summary when the cleared preview's tab was selected, and keeps a closed panel closed", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-removal";
+		const store = useUiStore.getState();
+		store.setInspectorView(sessionId, "browser:t1");
+		store.setInspectorOpen(sessionId, false);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		const change = { kind: "preview-cleared" as const, tabId: tab.id, tab };
+		const tabs = [{ ...tab, id: "t2", title: "My page" }];
+		const panel = () => useUiStore.getState().inspectorSessions[sessionId];
+		act(() => bridge.emitTabs({ viewId: "42:elsewhere", activeTabId: "t2", tabs, change }));
+		expect(panel()?.view).toBe("browser:t1");
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "t2", tabs, change }));
+		expect(panel()).toMatchObject({ isOpen: false, view: "summary", openTabs: ["summary", "browser"] });
+		expect(result.current.closedTabs).toHaveLength(0);
+	});
+
+	it.each([
+		{ earlier: false, ownTab: false, remote: false, expected: "files" },
+		{ earlier: false, ownTab: true, remote: false, expected: "files" },
+		{ earlier: true, ownTab: false, remote: false, expected: "artifacts" },
+		{ earlier: false, ownTab: false, remote: true, expected: "files" },
+	])("preserves a held view when its preview clears ($earlier, $ownTab, $remote)", async ({ earlier, ownTab, remote, expected }) => {
+		const bridge = setupBridge();
+		const sessionId = `${remote ? "remote:box-a:" : ""}preview-held-${earlier}-${ownTab}`;
+		const store = useUiStore.getState();
+		if (ownTab) store.setInspectorView(sessionId, "browser");
+		store.setInspectorView(sessionId, "files");
+		store.setInspectorOpen(sessionId, false);
+		const beforeTabs = useUiStore.getState().inspectorSessions[sessionId]?.openTabs;
+		if (earlier) store.holdAgentView(sessionId, "artifacts");
+		store.holdAgentView(sessionId, "browser");
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		const tabs = ownTab ? [{ ...tab, id: "t2", title: "My page" }] : [];
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: ownTab ? "t2" : "", tabs, change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		const panel = useUiStore.getState().inspectorSessions[sessionId];
+		expect(panel).toMatchObject({ isOpen: false, view: expected });
+		if (earlier) expect(panel?.agentViewsWaiting?.views).toEqual(["artifacts"]);
+		else {
+			expect(panel?.agentViewsWaiting).toBeUndefined();
+			expect(panel?.openTabs).toEqual(beforeTabs);
+		}
+	});
+
+	it("opens Summary when the person opened the panel on the held preview before its clear", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-held-opened";
+		const store = useUiStore.getState();
+		store.setInspectorView(sessionId, "files");
+		store.holdAgentView(sessionId, "browser");
+		store.setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]).toMatchObject({ isOpen: true, view: "summary" });
+	});
+
+	it("leaves another selected tab alone when the preview behind it is cleared", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-behind";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t2");
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: false, title: "Preview", url: "http://localhost:5173/" };
+		const tabs = [{ ...tab, id: "t2", active: true, title: "My page" }];
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "t2", tabs, change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]?.view).toBe("browser:t2");
+	});
+
+	it("still drops the cleared tab from a session the person has just left", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-left";
+		useUiStore.getState().setInspectorView(sessionId, "browser:t1");
+		const { result, rerender } = renderHook((id: string) => useBrowserView({ sessionId: id, active: true, poppedOut: false }), { initialProps: sessionId });
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		rerender("preview-next");
+		await waitFor(() => expect(result.current.viewId).toBe("42:preview-next"));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]).toMatchObject({ view: "summary", openTabs: ["summary"] });
 	});
 
 	it("clears the view when the preview is reset (ao preview clear) and does not navigate", async () => {

@@ -132,7 +132,6 @@ import {
   listTabs,
   normalizeAgentBrowserURL,
   normalizeBrowserURL,
-  previewTab,
   pushNavState,
   pushTabsState,
   readNavState,
@@ -595,6 +594,7 @@ export function createBrowserViewHost(
   };
   // A person's press, key or own load on a page: takes over when it lands on a tab the agent used this turn.
   const personActed = (session: BrowserSessionEntry, entry: BrowserEntry): void => {
+    if (entry.preview) entry.preview.personActed = true;
     const sessionId = session.sessionId;
     const used = session.turnTabIds?.has(entry.tabId) === true;
     const ownFront = entry.tabId === session.activeTabId && !entry.openedByAgent && !used;
@@ -910,7 +910,7 @@ export function createBrowserViewHost(
       documentGeneration: 0,
       navigationGeneration: 0,
       blockedNavigationGeneration: 0,
-      ...(nativePopup ? { isPopup: true } : {}),
+      ...(nativePopup ? { isPopup: true, openerTabId: nativePopup.openerTabId } : {}),
     };
     session.tabs.set(tabId, entry);
     tabsByWebContentsId.set(view.webContents.id, entry);
@@ -1002,10 +1002,21 @@ export function createBrowserViewHost(
       shellWebContents.focus();
       options.openSessionLink?.(url);
     };
-    view.webContents.on("did-navigate", () => {
+    // Another page after the person's press or key is theirs, and no longer the
+    // preview. A redirect, a reload or a move of the page's own is still the preview.
+    const previewMoved = (url: string): void => {
+      if (!entry.preview || url === "about:blank") return;
+      const { own, personActed, url: shown } = entry.preview;
+      // A press in its own tab before its first page was there was not on a page of the person's.
+      if (own && !shown) entry.preview = { own, url };
+      else if (personActed && url !== shown) entry.preview = undefined;
+      else entry.preview.url = url;
+    };
+    view.webContents.on("did-navigate", (_event, url) => {
       // Opening it already reports about:blank once.
       if (view.webContents.getURL() !== "about:blank") entry.blankPopup = undefined;
       lastUserInputAt = -Infinity;
+      previewMoved(url);
       if (isCurrentEntry()) {
         reconcileTabZoom(session, entry);
       }
@@ -1016,8 +1027,9 @@ export function createBrowserViewHost(
         navigationCommitted(navigationUsage, { agentActive: agentActiveHere(), frameInitiated: false }),
       );
     });
-    view.webContents.on("did-navigate-in-page", (_event, _url, isMainFrame) => {
+    view.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
       if (!isMainFrame || entry.agentTab !== undefined) return;
+      previewMoved(url);
       sendNavigationUsage(
         navigationCommitted(navigationUsage, { agentActive: agentActiveHere(), frameInitiated: true }),
       );
@@ -1902,7 +1914,10 @@ export function createBrowserViewHost(
       const agentTabBefore = session.agentTargetTabId;
       // A tab the session's terminal opens (`ao preview`, a link clicked in
       // it) is the agent's from the start, before its page can open popups.
-      if (preview) session.previewTabId = entry.tabId;
+      if (preview) {
+        session.previewTabId = entry.tabId;
+        entry.preview = { own: true };
+      }
       if (forAgent) {
         entry.openedByAgent = true;
         initAgentTabZoom(entry);
@@ -2481,6 +2496,7 @@ export function createBrowserViewHost(
       session?: BrowserElectronSession;
       contents: BrowserWebContents;
     },
+    clearedPreview = false,
   ): BrowserTabsState {
     assertTabsNotReplacing(session);
     const tab = session.tabs.get(tabId);
@@ -2489,6 +2505,7 @@ export function createBrowserViewHost(
         "TAB_NOT_FOUND",
         `Browser tab ${tabId} does not exist`,
       );
+    const withPreview = Boolean(closedContents && tab.closingWithPreview);
     // An agent tab is the agent's page, not the person's to reopen: Recently
     // Closed only takes the person's own tabs.
     const closedTab = tab.agentTab !== undefined
@@ -2555,12 +2572,12 @@ export function createBrowserViewHost(
       destroyDevTools(session);
       session.visible = false;
       session.bounds = OFFSCREEN_BOUNDS;
-      shellContents(options).focus();
+      if (!clearedPreview && !withPreview) shellContents(options).focus();
       forgetNativeFocus(session.viewId);
       forgetBrowserShortcutTarget(session.viewId);
       shellContents(options).send("browser:navState", emptyNavState(session.viewId));
     }
-    if (replacement && focus) {
+    if (replacement && focus && !withPreview) {
       lastUsedViewId = session.viewId;
       lastFocusedViewId = session.viewId;
       if (isBlankBrowserEntry(replacement)) {
@@ -2574,7 +2591,9 @@ export function createBrowserViewHost(
       holdClosedPage(session, tab);
       void settlesWithin(shellCovers(session, leftBounds, () => session.heldPage === tab && isPanelEmpty(session)), SHELL_COVER_WAIT_MS).then(() => destroyHeldPage(session, tab));
     }
-    const state = listTabs(session, { kind: "closed", tabId, ...(closedTab ? { tab: closedTab } : {}) });
+    const state = listTabs(session, clearedPreview && closedTab
+      ? { kind: "preview-cleared", tabId, tab: { ...closedTab, active: wasActive } }
+      : { kind: "closed", tabId, ...(closedTab ? { tab: closedTab } : {}), ...(withPreview ? { withPreview: true } : {}) });
     shellContents(options).send("browser:tabsState", state);
     return state;
   }
@@ -3390,7 +3409,11 @@ export function createBrowserViewHost(
       if (preview) {
         session.previewTabId = entry.tabId;
         session.agentTargetTabId = entry.tabId;
-      } else if (session.previewTabId === entry.tabId) session.previewTabId = undefined;
+        entry.preview = { own: entry.preview?.own ?? false };
+      } else {
+        if (session.previewTabId === entry.tabId) session.previewTabId = undefined;
+        entry.preview = undefined;
+      }
       return navigateEntry(entry, url);
     });
   };
@@ -3475,10 +3498,11 @@ export function createBrowserViewHost(
     return announce(readNavState(entry));
   };
 
-  // clear resets the view to a blank page (`ao preview clear`). about:blank is
-  // loaded directly, bypassing the URL allowlist — it carries no content and
-  // readNavState normalizes it back to an empty url so the panel shows its
-  // empty state.
+  // clear takes back the agent's preview (`ao preview clear`). A tab opened for
+  // it closes; a tab it was shown in is blanked. A page the person went on to
+  // from it is theirs and stays, as does any other tab. about:blank is loaded
+  // directly, bypassing the URL allowlist: it carries no content and
+  // readNavState normalizes it back to an empty url, the panel's empty state.
   const clear = async (viewId: string): Promise<BrowserNavState> => {
     const session = entries.get(viewId);
     if (!session)
@@ -3489,30 +3513,49 @@ export function createBrowserViewHost(
     assertProfileStable(session);
     session.livePreviewPending = false;
     return withBrowserOperation(session, async () => {
-      if (!session.tabs.size) return emptyNavState(viewId);
-      const active = activeEntry(session);
-      // A cleared preview never blanks the agent's browser. With an agent tab
-      // in front, the preview is in the person's tab behind it (where the
-      // renderer's showPreview put it), which is blanked there.
-      const entry =
-        active.agentTab === undefined
-          ? active
-          : previewTab(session);
-      if (!entry) return pushNavState(options, active);
+      const entry = session.previewTabId ? session.tabs.get(session.previewTabId) : undefined;
+      const preview = entry?.preview;
       session.previewTabId = undefined;
-      entry.blankPopup = undefined;
-      cancelAnnotation(options, entry, "navigation", entry === active);
-      if (entry === active) {
-        if (session.devtools) destroyDevTools(session);
-        forgetNativeFocus(viewId);
-        forgetBrowserShortcutTarget(viewId);
+      if (entry && preview) {
+        entry.preview = undefined;
+        entry.blankPopup = undefined;
+        cancelAnnotation(options, entry, "navigation", entry.tabId === session.activeTabId);
+        if (entry.tabId === session.activeTabId) {
+          if (session.devtools) destroyDevTools(session);
+          forgetNativeFocus(viewId);
+          forgetBrowserShortcutTarget(viewId);
+        }
+        if (preview.own) {
+          const closing = new Set([entry.tabId]);
+          for (const child of session.tabs.values()) {
+            if (!child.openerTabId || !closing.has(child.openerTabId)) continue;
+            child.closingWithPreview = true;
+            closing.add(child.tabId);
+            if (child.tabId === session.activeTabId) {
+              forgetNativeFocus(viewId);
+              forgetBrowserShortcutTarget(viewId);
+            }
+            if (child.view.webContents.isFocused?.()) shellContents(options).focus();
+          }
+          // The keyboard stays in the chat, and returns to it from a page that goes.
+          if (entry.view.webContents.isFocused?.()) shellContents(options).focus();
+          if (session.nativeActiveTabId === entry.tabId) session.nativeActiveTabId = undefined;
+          session.snapshotDeltaBaseline = undefined;
+          closeTab(session, entry.tabId, undefined, false, undefined, true);
+        } else {
+          const blank = () => loadEntryReady(entry.view, entryReadyTimeoutMs, () => {
+            entry.ready = Promise.resolve();
+          });
+          // Electron fails this load with the abort (-3) of a page that is still loading: once more, then.
+          entry.ready = blank().catch((err: { errno?: number }) => {
+            if (err.errno !== -3 || session.tabs.get(entry.tabId) !== entry) throw err;
+            return blank();
+          });
+          await entry.ready;
+          entry.view.webContents.clearHistory();
+        }
       }
-      entry.ready = loadEntryReady(entry.view, entryReadyTimeoutMs, () => {
-        entry.ready = Promise.resolve();
-      });
-      await entry.ready;
-      entry.view.webContents.clearHistory();
-      return pushNavState(options, active);
+      return session.tabs.size ? pushNavState(options, activeEntry(session)) : emptyNavState(viewId);
     });
   };
 
@@ -3703,7 +3746,7 @@ export function createBrowserViewHost(
   // agentTab and viewer: an agent tab's binding and, until it is first shown,
   // its viewer (BrowserEntry). They are kept as is: its address says nothing
   // while its host is away.
-  type SavedBrowserTab = { tabId: string; url?: string; agentTab?: string; viewer?: string };
+  type SavedBrowserTab = { tabId: string; url?: string; agentTab?: string; viewer?: string; preview?: { own: boolean } };
 
   const disposeSessionTabs = (session: BrowserSessionEntry, keepDrawn?: BrowserEntry): void => {
     options.credentialFiller?.forget(session.sessionId);
@@ -3725,16 +3768,19 @@ export function createBrowserViewHost(
   ): SavedBrowserTab[] =>
     [...session.tabs.values()].map((entry) => {
       const { tabId, agentTab, viewer } = entry;
+      // Not where its page was: the other profile may send it to a sign-in first.
+      const preview = entry.preview && { own: entry.preview.own };
       try {
         const url = entry.view.webContents.getURL();
         return {
           tabId,
           agentTab,
           viewer,
+          preview,
           ...(isAllowedBrowserURL(url, options.rendererOrigin) ? { url } : {}),
         };
       } catch {
-        return { tabId, agentTab, viewer };
+        return { tabId, agentTab, viewer, preview };
       }
     });
 
@@ -3764,6 +3810,7 @@ export function createBrowserViewHost(
       // An agent tab stays one, bound to the same page.
       entry.agentTab = saved.agentTab;
       entry.viewer = saved.viewer;
+      entry.preview = saved.preview && { ...saved.preview };
     }
     session.nextTabNumber = Math.max(nextTabNumber, highestTabNumber + 1);
     // Activate before reloading: pages can take seconds to load in the new
@@ -4717,6 +4764,8 @@ export function createBrowserViewHost(
 			const entry = activeEntry(session);
 			if (!session.live || !session.livePreviewPending || !isBlankBrowserEntry(entry) || entry.pendingNavigation) return;
 			session.livePreviewPending = false;
+			session.previewTabId = entry.tabId;
+			entry.preview = { own: false };
 			await navigateEntry(entry, normalizeAgentBrowserURL(target));
 			emitLiveState(session);
 		});

@@ -81,9 +81,10 @@ export type BrowserTabsState = {
   activeTabId: string;
   tabs: BrowserTabState[];
   change?: {
-    kind: "opened" | "popup" | "selected" | "closed";
+    kind: "opened" | "popup" | "selected" | "closed" | "preview-cleared";
     tabId: string;
     tab?: BrowserTabState;
+    withPreview?: boolean;
   };
 };
 
@@ -521,6 +522,8 @@ export type BrowserEntry = {
   // Opened via window.open / target=_blank popup flow (may legitimately
   // redirect through about:blank or blob: URLs).
   isPopup?: boolean;
+  openerTabId?: string;
+  closingWithPreview?: boolean;
   // True when opened by the agent (openTab with forAgent=true or a popup from
   // an agent-owned opener). User-opened tabs leave this falsy and are treated
   // as "borrowed" by the REPL so closeTab detaches instead of closing them.
@@ -563,6 +566,9 @@ export type BrowserEntry = {
   // a newer one. `adopted` marks an Electron-owned popup guest whose navigation
   // is not driven by loadEntry and is cleared by webContents lifecycle events.
   pendingNavigation?: { url: string; adopted?: boolean };
+  // The agent's preview this tab shows, until the person goes on from it. `own`:
+  // the tab was opened for it. `url`: where its page last arrived.
+  preview?: { own: boolean; url?: string; personActed?: boolean };
   // Main-frame navigation started inside the page (clicking a link, script
   // location change, reload) before the document commits or finishes loading.
   navigatingUrl?: string;

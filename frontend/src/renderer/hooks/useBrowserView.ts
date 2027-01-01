@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useUiStore } from "../stores/ui-store";
+import { isBrowserInspectorView, useUiStore } from "../stores/ui-store";
 import type {
 	SessionBrowserRuntimeState,
 	BrowserAgentActivityState,
@@ -25,6 +25,7 @@ import { hostLoopbackUrl } from "../lib/loopback";
 import { isMacPlatform } from "../lib/platform";
 import { subscribeBrowserOverlaySync } from "../lib/browser-overlay-sync";
 import { INSPECTOR_SWEEP_END, INSPECTOR_SWEEP_START } from "../lib/inspector-width";
+import { releaseHeldView } from "../lib/held-agent-view";
 
 export type { BrowserNavState };
 
@@ -238,6 +239,37 @@ export function resetNativeViewCacheForTest(): void {
 function refreshCachedNativeView(viewId: string, update: Partial<Omit<CachedNativeView, "viewId">>): void {
 	for (const [sessionId, cached] of nativeViewBySession) {
 		if (cached.viewId === viewId) nativeViewBySession.set(sessionId, { ...cached, ...update });
+	}
+}
+
+function focusInspectorAfterRemoval(sessionId: string, removed: Element, strip: Element): void {
+	let frames = 0;
+	const check = () => {
+		const focus = document.activeElement;
+		if (!useUiStore.getState().inspectorSessions[sessionId]?.isOpen) return;
+		if (focus !== document.body && !removed.contains(focus)) return;
+		if (removed.isConnected) {
+			if (++frames < 60) requestAnimationFrame(check);
+			return;
+		}
+		if (focus === document.body && strip.getClientRects().length) strip.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus();
+	};
+	requestAnimationFrame(check);
+}
+
+/** A cleared preview took its tab along: the panel drops it too, and opens Summary if it was selected. */
+function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsState): void {
+	if (change?.kind !== "preview-cleared") return;
+	const store = useUiStore.getState();
+	if (store.inspectorSessions[sessionId]?.agentViewsWaiting?.views.includes("browser")) releaseHeldView(sessionId, "browser");
+	const before = useUiStore.getState().inspectorSessions[sessionId];
+	const cleared = `browser:${change.tabId}` as const;
+	if (before?.view === cleared || (before?.view === "browser" && change.tab?.active)) store.setInspectorView(sessionId, "summary");
+	store.closeInspectorTab(sessionId, cleared);
+	if (!tabs.length) store.closeInspectorTab(sessionId, "browser");
+	// The tabs left are found through any Browser entry, and this was the last one.
+	else if (before?.openTabs?.includes(cleared) && !useUiStore.getState().inspectorSessions[sessionId]?.openTabs?.some(isBrowserInspectorView)) {
+		store.reorderInspectorTabs(sessionId, ["browser"]);
 	}
 }
 
@@ -1029,11 +1061,28 @@ export function useBrowserView({
 		return window.ao?.browser.onTabsState((state) => {
 			if (state.viewId !== viewIdRef.current) {
 				refreshCachedNativeView(state.viewId, { tabsState: state });
+				for (const [cachedId, cached] of nativeViewBySession) {
+					if (cached.viewId === state.viewId) dropClearedPreviewTab(cachedId, state);
+				}
 				return;
+			}
+			const change = state.change;
+			const focused = document.activeElement instanceof Element ? document.activeElement : null;
+			const frame = focused?.closest('[data-testid^="inspector-tab-browser:"]');
+			const strip = frame?.closest('[role="tablist"]');
+			if ((change?.kind === "preview-cleared" || (change?.kind === "closed" && change.withPreview)) && frame?.getAttribute("data-testid") === `inspector-tab-browser:${change.tabId}` && strip) {
+				focusInspectorAfterRemoval(sessionId, frame, strip);
+			}
+			if (change?.kind === "preview-cleared") {
+				const candidateOverlay = poppedOutRef.current ? focused?.closest(".browser-popout-overlay") : null;
+				const overlay = candidateOverlay && focused?.closest('[role="dialog"]') === candidateOverlay ? candidateOverlay : null;
+				const sessionRoot = overlay ? Array.from(document.querySelectorAll<HTMLElement>('[data-testid="session-detail"]')).find((root) => root.dataset.sessionId === sessionId) : null;
+				const inspectorStrip = sessionRoot?.querySelector('[data-tab-dock-strip="sidebar"][role="tablist"]');
+				if (overlay && inspectorStrip) focusInspectorAfterRemoval(sessionId, overlay, inspectorStrip);
 			}
 			tabsStateRef.current = state;
 			setTabsState(state);
-			const change = state.change;
+			dropClearedPreviewTab(sessionId, state);
 			if (change?.kind === "popup") {
 				showTabNotice("Opened new tab");
 				return;
@@ -1045,7 +1094,7 @@ export function useBrowserView({
 				...current.filter((tab) => tab.id !== id),
 			].slice(0, MAX_CLOSED_TABS));
 		});
-	}, [showTabNotice, updateClosedTabs]);
+	}, [sessionId, showTabNotice, updateClosedTabs]);
 
 	// Re-project the persisted display order onto every incoming tabsState push:
 	// browser:tabsState fires on every nav/title-update/loading-state change for
