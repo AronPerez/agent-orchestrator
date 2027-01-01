@@ -19,6 +19,31 @@ from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().with_name("ao-lab.sh")
 
+# end signals real programs on the computer that runs these tests. This starts end and clean with a gate in
+# front of every signal: a program that the test did not start gets none, and the command stops there with its
+# own exit status. os._exit keeps the command's error handling from turning that into an ordinary refusal.
+GATE_CLOSED = 97
+GATE = f"""
+import os, runpy, subprocess, sys
+lab = runpy.run_path(sys.argv[1])["main"].__globals__
+stand_ins = set(map(int, sys.argv[2].split()))
+send = lab["signal_process"]
+
+def gate(identity, signum):
+    if identity["unique"] not in stand_ins:
+        print("GATE: this test did not start PID", identity["pid"], "- no signal sent", file=sys.stderr, flush=True)
+        os._exit({GATE_CLOSED})
+    send(identity, signum)
+
+lab["signal_process"] = gate
+try:
+    lab["main"](sys.argv[3:])
+except (lab["Refused"], OSError, ValueError, TypeError, KeyError, RuntimeError,
+        subprocess.SubprocessError) as error:
+    print("Refusing:", error, file=sys.stderr)
+    sys.exit(1)
+"""
+
 FIXTURE = """
 import json
 import os
@@ -88,12 +113,25 @@ class OwnedLabTest(unittest.TestCase):
         self.send_signal = identity["signal_process"]
         self.lab = self.process.__globals__
         self.lab["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        self.stand_ins = set()
+
+    def stand_in(self, pid):
+        # The only way past the gate: the program runs this test's own fixture.
+        command = subprocess.check_output(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], text=True)
+        self.assertIn(str(self.fixture), command)
+        identity = self.process(pid)
+        self.assertIsNotNone(identity)
+        self.stand_ins.add(identity["unique"])
+        return identity
 
     def call(self, *args, ok=True, registry=None):
         env = self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry))
-        result = subprocess.run(
-            ["/bin/bash", SCRIPT, *args], env=env, text=True, capture_output=True, timeout=30
-        )
+        command = ["/bin/bash", SCRIPT, *args]
+        if args[0] in ("end", "clean"):
+            command = [sys.executable, "-I", "-c", GATE, SCRIPT.with_suffix(".py"),
+                       " ".join(map(str, self.stand_ins)), *args]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, GATE_CLOSED, result.stderr)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -106,8 +144,7 @@ class OwnedLabTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         daemon, host = map(int, pids.read_text().split())
-        identities = [self.process(pid) for pid in (daemon, host)]
-        self.assertTrue(all(identities))
+        identities = [self.stand_in(pid) for pid in (daemon, host)]
         self.assertEqual(identities[1]["parent"], identities[0]["unique"])
         self.addCleanup(self.reap_fixture, identities)
         return root, daemon, host
@@ -153,6 +190,14 @@ for _ in range(600):
         self.reap_fixture([identity])
         self.assertIsNone(self.process(child.pid))
 
+    def test_gate_stops_end_before_it_signals_a_program_of_somebody_else(self):
+        root, daemon, host = self.start_lab()
+        # end may begin with either of the two, so neither is on the list.
+        self.stand_ins.clear()
+        with self.assertRaisesRegex(AssertionError, rf"GATE: this test did not start PID ({daemon}|{host}) "):
+            self.call("end", root, ok=False)
+        self.assert_running(daemon, host)
+
     def test_end_only_verified_lab_with_detached_host(self):
         first, daemon, host = self.start_lab()
         second, other_daemon, other_host = self.start_lab()
@@ -179,7 +224,11 @@ for _ in range(600):
         manifest = first / "lab.json"
         original = manifest.read_text()
         stale = json.loads(original)
-        stale["process"]["unique"] += 1
+        # A finished stand-in. The next number after the service's own could be anybody's program.
+        finished = subprocess.Popen([sys.executable, self.fixture, "host"])
+        stale["process"]["unique"] = self.stand_in(finished.pid)["unique"]
+        finished.kill()
+        finished.wait()
         manifest.write_text(json.dumps(stale))
         try:
             self.assertIn("identity", self.call("end", first, ok=False))
