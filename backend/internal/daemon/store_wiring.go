@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/config"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
@@ -33,4 +34,11 @@ func openStoreReporting(cfg config.Config, log *slog.Logger, lock *datadirlock.L
 		log.Warn("save orchestrator default colors", "error", err)
 	}
 	return store, nil
+}
+
+func updateCopyBuild(identity string, allowNewerSchema bool) string {
+	if allowNewerSchema || strings.HasSuffix(identity, "-dirty") {
+		return ""
+	}
+	return identity
 }

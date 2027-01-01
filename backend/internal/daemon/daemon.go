@@ -360,10 +360,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// Open the durable store and bring up the CDC substrate: DB triggers capture
 	// changes into change_log, the poller tails it, and the broadcaster fans
 	// events out to live transports.
-	build := daemonmeta.BuildIdentity()
-	if cfg.AllowNewerSchema || strings.HasSuffix(build, "-dirty") {
-		build = ""
-	}
+	build := updateCopyBuild(daemonmeta.BuildIdentity(), cfg.AllowNewerSchema)
 	var updateCopy *sqlite.UpdateCopyStartup
 	if dataDirLock != nil {
 		updateCopy, err = sqlite.BeginUpdateCopyStartup(cfg.DataDir, build, dataDirLock.PreviousHandoff())
