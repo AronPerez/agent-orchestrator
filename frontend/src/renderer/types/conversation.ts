@@ -163,6 +163,8 @@ export interface ConversationTurn {
 	retryOfTurnId?: string;
 	/** A retry attempt exists, even if that child is outside the active branch. */
 	hasRetryAttempt?: boolean;
+	/** The agent provably never got this failed message, so a retry cannot run it twice. */
+	neverSent?: boolean;
 	/** Durable human-prompt fact, independent of the loaded history page. */
 	hasHumanPrompt?: boolean;
 	hasEventPrompt?: boolean;

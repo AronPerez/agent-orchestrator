@@ -51,6 +51,8 @@ type turnlessChat struct {
 	prompt json.RawMessage
 	// hostGone is the service's proof that the agent process and its host are gone.
 	hostGone func(domain.SessionID) bool
+	// killedWithAgent is its proof that a killed host's agent is gone too.
+	killedWithAgent func(domain.SessionID) bool
 	// stopHost is how the service stops a host it is not connected to.
 	stopHost func(context.Context, domain.SessionID) error
 	// log takes the service's log, when a test reads it.
@@ -141,6 +143,7 @@ func (c *turnlessChat) tryStart() error {
 	c.svc = chatsvc.New(chatsvc.Options{
 		Store: c.st, Sessions: c.st, Drivers: turnlessDrivers{driver}, Log: log,
 		NewID: uuid.NewString, Activity: lifecycle.New(c.st, nil), ProviderHostGone: c.hostGone, StopProviderHost: c.stopHost,
+		KilledWithAgent: c.killedWithAgent,
 		OnlyHostExited: func(err error) bool {
 			_, only := persistenthost.OnlyHostExited(err)
 			return only

@@ -100,6 +100,9 @@ func (s *Service) SetLostAgentCheck(gone func(domain.SessionID) bool, waits ...t
 	s.lostAgentWaits = waits
 }
 
+// SetKilledWithAgent makes s ask killed whether a host was killed with its agent.
+func (s *Service) SetKilledWithAgent(killed func(domain.SessionID) bool) { s.killedWithAgent = killed }
+
 // WaitForLostAgentChecks waits for the looks a lost connection set off.
 func (s *Service) WaitForLostAgentChecks() { s.lostAgents.Wait() }
 

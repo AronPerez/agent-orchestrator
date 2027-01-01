@@ -111,6 +111,7 @@ const NO_MODELS: AgentModelOption[] = [];
 type CreateTaskInput = {
 	terminalRequest?: DelegateTaskBody;
 	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
+	beforeRequest?: (body: object) => void;
 	clientRequestId?: string;
 	projectId: string;
 	brief: string;
@@ -309,6 +310,8 @@ export type TaskComposerProps = {
 export type TaskLaunchOptions = {
 	terminalRequest?: DelegateTaskBody;
 	beforeTerminalRequest?: (body: DelegateTaskBody) => Promise<void>;
+	/** Told what a local task asks the service for, just before it leaves. */
+	beforeRequest?: (body: object) => void;
 	interfaceMode?: "chat" | "tui";
 	approvalMode?: ApprovalMode;
 	/** Idempotency key; a retry with the same key cannot create a second session. */
@@ -657,6 +660,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 					input.terminalRequest = body;
 					await input.beforeTerminalRequest(body);
 				}
+				input.beforeRequest?.(body);
 				const { data, error, response } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/orchestrators/delegate", {
 					headers: body.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
 					body,
@@ -700,9 +704,10 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 			const displayName = sessionNameFromBrief(input.brief) || input.agent || "Standalone agent";
 			// A file too large to inline is streamed from disk to the daemon first.
 			const wireAttachments = input.attachments?.length ? await toWireAttachments(input.attachments, hostId) : undefined;
+			const leaving = <T extends object>(body: T): T => (input.beforeRequest?.(body), body);
 			const { data, error } = await (hostId ? clientForHost(hostId) : apiClient).POST("/api/v1/sessions", {
 				headers: input.attachments?.length ? { "X-AO-Attachment-Upload": "1" } : undefined,
-				body: {
+				body: leaving({
 					clientRequestId: input.clientRequestId,
 					kind: "worker",
 					harness: input.agent as components["schemas"]["SpawnSessionRequest"]["harness"],
@@ -718,7 +723,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 					...(input.autoCompactWindow ? { autoCompactWindow: input.autoCompactWindow } : {}),
 					...(input.folder ? { folder: input.folder } : {}),
 					...(input.managerSessionId ? { managerSessionId: input.managerSessionId } : {}),
-				},
+				}),
 			});
 			if (error) {
 				throw new TaskCreateError(apiErrorMessage(error, t("newTask.unableToStart")), apiErrorCode(error), error.details);
@@ -1697,7 +1702,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 		mode === "tui" && effortNeedsChatLaunch ? undefined : requestedEffort;
 
 	// Rejects with the create error after recording it (and any fallback) here.
-	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, folder, workerGoal, terminalRequest, beforeTerminalRequest }: TaskLaunchOptions = {}): Promise<string> => {
+	const launch = async (brief: string, { interfaceMode, approvalMode: requestedApproval, clientRequestId, replay, attachments: files, folder, workerGoal, terminalRequest, beforeTerminalRequest, beforeRequest }: TaskLaunchOptions = {}): Promise<string> => {
 		if (!projectId || !canSubmit || isSubmitting) {
 			throw new Error(remoteLoadError ?? cloudAgentWithdrawnText ?? (cloudAgentSignedOut ? t("newTask.cloudAgentSignedOut", { agent: selectedAgentLabel }) : t("newTask.unableToStart")));
 		}
@@ -1776,7 +1781,7 @@ export function useTaskLaunch({ projectId, hostId, managerSessionId, managerTitl
 			if (requestRef.current?.payload !== payload) {
 				requestRef.current = { payload, id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}` };
 			}
-			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id, terminalRequest, beforeTerminalRequest };
+			const createRequest = { ...request, clientRequestId: clientRequestId ?? requestRef.current.id, terminalRequest, beforeTerminalRequest, beforeRequest };
 			let sessionId: string;
 			try {
 				sessionId = await createTask(createRequest);

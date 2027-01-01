@@ -60,9 +60,11 @@ type SessionTransfer struct {
 // SessionTransferMessage is a message a moved agent had not taken yet.
 type SessionTransferMessage struct {
 	SourceDeliveryContentJSON string `json:"-"`
-	Text                      string `json:"text"`
-	AuthoredByUser            bool   `json:"authoredByUser,omitempty"`
-	SenderName                string `json:"senderName,omitempty"`
+	// SourceTurnID is the queued turn the message was, which its reports still name.
+	SourceTurnID   string `json:"-"`
+	Text           string `json:"text"`
+	AuthoredByUser bool   `json:"authoredByUser,omitempty"`
+	SenderName     string `json:"senderName,omitempty"`
 	// ForAgent is the agent the message waited to switch to.
 	ForAgent AgentHarness `json:"forAgent,omitempty"`
 	// Unsure is set while a terminal is typed the message, and stays when nothing confirms it arrived.

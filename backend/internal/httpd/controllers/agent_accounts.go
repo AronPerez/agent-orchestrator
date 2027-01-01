@@ -397,6 +397,8 @@ func writeAgentAccountError(w http.ResponseWriter, r *http.Request, err error) {
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "AGENT_ACCOUNT_UNSHARED", agentAccountDeveloperModeMessage, map[string]any{"windowsDeveloperMode": true})
 	case errors.Is(err, ports.ErrAgentAccountUnshared):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "AGENT_ACCOUNT_UNSHARED", agentAccountUnsharedMessage, nil)
+	case errors.Is(err, ports.ErrAgentAccountInUse) && errors.Is(err, ports.ErrAgentAccountStopUnproven):
+		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "AGENT_ACCOUNT_IN_USE", "Orchestrator could not confirm that an agent using this account has stopped, so it kept the account. Restart this computer, then remove the account again.", nil)
 	case errors.Is(err, ports.ErrAgentAccountInUse):
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "AGENT_ACCOUNT_IN_USE", "Orchestrator could not stop an agent that uses this account, so it kept the account. Stop that agent, then remove the account again.", nil)
 	case errors.Is(err, ports.ErrSessionNotFound):

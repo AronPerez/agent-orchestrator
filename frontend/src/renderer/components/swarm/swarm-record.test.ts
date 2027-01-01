@@ -10,6 +10,7 @@ import {
 	swarmCardState,
 	swarmPanelState,
 	swarmWorkerRows,
+	unreadTurns,
 	type Swarm,
 	type SwarmWorker,
 } from "./swarm-record";
@@ -377,14 +378,68 @@ describe("waiting chat questions", () => {
 		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
 	});
 
-	it("keeps a local question's display hint out of the waiting count", () => {
+	it("counts a question from its turn's first second when the service names that turn", () => {
 		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
 		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
 		const question = activity("ao-ask-goal", undefined as never, { createdAt: goal.startedAt, detail: { askedInTurnId: goal.id } });
 		const waiting = (turns: typeof goal[]) =>
 			pendingSwarmQuestions(swarm(), new Map([["orch", { activities: [question], turns, messages: [] } as never]]));
-		expect(waiting([before, goal])).toHaveLength(0);
+		expect(waiting([before, goal])).toHaveLength(1);
 		expect(waiting([goal])).toHaveLength(1);
+	});
+
+	describe("when a turn starts in the question's own second", () => {
+		const at = "2026-12-24T20:05:00Z";
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const next = { id: "turn-3", startedAt: at };
+		const ask = (detail: Record<string, unknown> = {}) => activity("a", undefined as never, { createdAt: at, detail, sequence: 10 });
+		const wrote = (turnId: string, sequence: number, role = "assistant") => ({ turnId, role, sequence });
+		const step = (turnId: string, sequence: number, detail = {}) => activity(`step-${sequence}`, turnId, { activityKind: "command", status: "completed", sequence, detail });
+		const chat = (question: unknown, rows: { messages?: unknown[]; steps?: unknown[]; turns?: unknown[]; hasMoreBefore?: boolean } = {}) =>
+			({ turns: rows.turns ?? [goal, next], messages: rows.messages ?? [], activities: [question, ...(rows.steps ?? [])], hasMoreBefore: rows.hasMoreBefore }) as never;
+		const goalsAsked = (page: never) => ["turn-1", "turn-3"].filter((turnId) => pendingSwarmQuestions(swarm({ turnId }), new Map([["orch", page]])).length > 0);
+
+		it("takes the turn the service names, not the other one", () => {
+			expect(goalsAsked(chat(ask({ askedInTurnId: "turn-1" })))).toEqual(["turn-1"]);
+			expect(goalsAsked(chat(ask({ askedInTurnId: "turn-3" })))).toEqual(["turn-3"]);
+			expect(goalsAsked(chat(ask({ askedInTurnId: "turn-1" }), { messages: [wrote("turn-3", 9)] }))).toEqual(["turn-1"]);
+		});
+
+		it("does not read that name from a question of the agent's own", () => {
+			expect(goalsAsked(chat(ask({ askedInTurnId: "turn-1", inputAsync: true })))).toEqual([]);
+		});
+
+		it("does not read it when the times tell the turns apart", () => {
+			const later = { ...ask({ askedInTurnId: "turn-1" }), createdAt: "2026-12-24T20:05:01Z" };
+			expect(goalsAsked(chat(later))).toEqual(["turn-3"]);
+		});
+
+		it("takes the later turn once its agent has written before the question", () => {
+			expect(goalsAsked(chat(ask(), { messages: [wrote("turn-3", 9)] }))).toEqual(["turn-3"]);
+			expect(goalsAsked(chat(ask(), { steps: [step("turn-3", 9)] }))).toEqual(["turn-3"]);
+			expect(goalsAsked(chat(ask(), { messages: [wrote("turn-3", 9)], turns: [next], hasMoreBefore: true }))).toEqual(["turn-3"]);
+		});
+
+		it("takes neither when only the person's words, or the agent's later ones, are there", () => {
+			expect(goalsAsked(chat(ask(), { messages: [wrote("turn-1", 2), wrote("turn-3", 8, "user")], steps: [step("turn-3", 9, { event: "steer" })] }))).toEqual([]);
+			expect(goalsAsked(chat(ask(), { messages: [wrote("turn-1", 2), wrote("turn-3", 11)] }))).toEqual([]);
+		});
+
+		it("tells two turns that both started in that second apart by who wrote last", () => {
+			const first = { ...goal, startedAt: at };
+			// An older page's turns are added behind the newer ones.
+			for (const turns of [[first, next], [next, first]]) {
+				expect(goalsAsked(chat(ask(), { turns, messages: [wrote("turn-1", 2), wrote("turn-3", 9)] }))).toEqual(["turn-3"]);
+				expect(goalsAsked(chat(ask(), { turns, messages: [wrote("turn-1", 2)] }))).toEqual([]);
+			}
+		});
+
+		it("looks up a turn the service names that is on an older page", () => {
+			const page = chat(ask({ askedInTurnId: "turn-0" }), { turns: [next], hasMoreBefore: true });
+			expect(unreadTurns(swarm(), page, ["report"])).toEqual(["turn-0"]);
+			expect(unreadTurns(swarm({ turnId: "turn-0" }), page, ["report"])).toEqual([]);
+			expect(unreadTurns(swarm(), chat(ask(), { turns: [next], hasMoreBefore: true }), ["report"])).toEqual([]);
+		});
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {
