@@ -171,9 +171,10 @@ func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(transfer.QueuedMessages) != 1 || transfer.QueuedMessages[0].Text != "second" {
+			if len(transfer.QueuedMessages) != 2 || !strings.Contains(transfer.QueuedMessages[0].Text, "Your last turn was stopped") || transfer.QueuedMessages[1].Text != "message second" {
 				t.Fatalf("moved queue = %+v", transfer.QueuedMessages)
 			}
+			s.requireCarriedReport(waiting, false)
 			s.expectLost("after the move", domain.ActivityStatusFailed, domain.ActivityExited)
 			if turns := s.turns(); len(turns) != 2 || turns[0].State != domain.TurnStateFailed {
 				t.Fatalf("turns = %+v", turns)
