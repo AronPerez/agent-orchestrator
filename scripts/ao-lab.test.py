@@ -1077,6 +1077,61 @@ for _ in range(600):
             self.assertIsNone(recognised(self.home))
         self.assertEqual(recognised(self.home), identity["unique"])
 
+    @hosted_only
+    def test_recognition_refuses_a_claim_that_is_wrong_in_one_thing(self):
+        near, _, _ = self.start_lab()
+        # The home folder leaves room in the socket paths for one more folder, above the root.
+        outer = tempfile.TemporaryDirectory(prefix="", dir=pathlib.Path.home().resolve())
+        self.addCleanup(outer.cleanup)
+        above = pathlib.Path(outer.name)
+        scratch = self.private(above, "s")
+        far, far_daemon, _ = self.start_lab(self.private(scratch, "r"), scratch)
+        owner = json.loads((far / "lab.json").read_text())["owner"]
+        hosts = far / "windows-pty-hosts.json"
+        recorded = json.loads(hosts.read_text())
+        places = {"HOME": str(self.home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+
+        def recognised(root=far, token=owner, host=True):
+            # The recognition only reads, so no lab is ended and every claim meets the same two labs.
+            with subprocess.Popen(
+                [sys.executable, "-c", "import time; print(flush=True); time.sleep(60)"], stdout=subprocess.PIPE,
+                env={"AO_LAB_OWNER": token, "AO_DATA_DIR": str(root / "data"),
+                     "AO_RUN_FILE": str(root / "running.json")},
+            ) as claimant:
+                try:
+                    # Python on macOS starts itself a second time. Its identity is final once it prints.
+                    claimant.stdout.readline()
+                    entry = [{"ptyHostPid": claimant.pid, "sessionId": "claim"}] if host else []
+                    hosts.write_text(json.dumps(recorded + entry))
+                    with mock.patch.dict(os.environ, places), \
+                            mock.patch.dict(self.lab, signal_process=self.fail):
+                        return self.lab["registered_elsewhere"](near, self.process(claimant.pid), {})
+                finally:
+                    claimant.kill()
+
+        # Right in everything, so each refusal below comes from the one thing that is wrong.
+        self.assertEqual(recognised(), self.process(far_daemon)["unique"])
+        link = scratch / "link"
+        link.symlink_to(far.parent, target_is_directory=True)
+        for wrong, claim in (("path", {"root": link / far.name}), ("token", {"token": "0" * 64}),
+                             ("host", {"host": False}),
+                             ("registration", {"root": self.private(far.parent, "lab-unregistered")})):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(recognised(**claim), "the claim was accepted")
+
+        marker = scratch / ".git"
+        for wrong, spoil, restore in (
+            ("other users can write", lambda: scratch.chmod(0o770), lambda: scratch.chmod(0o700)),
+            ("everyone can write above", lambda: above.chmod(0o777), lambda: above.chmod(0o700)),
+            ("repository", marker.mkdir, marker.rmdir),
+        ):
+            with self.subTest(wrong=wrong):
+                spoil()
+                try:
+                    self.assertIsNone(recognised(), "the claim was accepted")
+                finally:
+                    restore()
+
     def test_system_temp_registry_does_not_depend_on_the_scratch_root(self):
         default = pathlib.Path("/tmp").resolve() / f"ao-labs-{os.getuid()}"
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
