@@ -19,7 +19,7 @@ import { askLaunchOutcome } from "../lib/launch-outcome";
 import { PLAN_REFUSAL_CODES } from "../lib/cloud-cp/client";
 import { dropReportPrompt, sessionNameFromBrief } from "../lib/report-problem";
 import { chatDraftScopeKey, getChatComposerMutation, loadChatSessionDraft, newChatDraftScope, readChatSessionDraft, returnUnsentChatComposerDelivery, subscribeChatDraftRuntime, writeChatAttachments, writeChatComposerText, type ChatDraftScope } from "../lib/chat-drafts";
-import { isTerminalLaunch, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
+import { isTerminalLaunch, keepSentRequests, pruneTerminalLaunchRequests, readTerminalLaunchRequest, writeTerminalLaunchRequest, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { pruneHeldFiles, releaseLostStagedFiles } from "../lib/held-files";
 import { rememberAttachmentName } from "../lib/chat-attachment-names";
 import { labelForHost } from "../lib/host-clients";
@@ -762,7 +762,8 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 						}
 						live.admitted = true;
 					},
-				} : {}),
+				// A Terminal start repeats its saved request, so it never differs.
+				} : { beforeRequest: (body: object) => keepSentRequests(hostKey, draftScope, clientMessageId, { ...body, ultracode: settings.ultracode }) }),
 			});
 			live.inFlight = true;
 			if (live.resetRequested) detach(live);

@@ -20,7 +20,7 @@ import {
 import { releaseLostStagedFiles } from "../lib/held-files";
 import { askLaunchOutcome, type LaunchOutcome, type StartedTask } from "../lib/launch-outcome";
 import { sessionNavigateTarget } from "../lib/navigate-to-session";
-import type { PendingLaunch } from "../lib/new-task-launch-requests";
+import { keepSentRequests, readSentRequests, type PendingLaunch } from "../lib/new-task-launch-requests";
 import { useNewTaskGoalStore, type NewTaskGoalDraft } from "../stores/new-task-goal-store";
 import { useUiStore } from "../stores/ui-store";
 import { STANDALONE_WORKSPACE_ID } from "../types/workspace";
@@ -101,12 +101,17 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		return true;
 	};
 
-	/** A task started under this id, but maybe from the text before its edit, so the edited text stays for a send of its own. */
+	/** The text, the files, the goal or a setting changed since this id first went out. */
+	const isEdited = ({ editedFrom, clientMessageId }: ChatComposerDelivery) => editedFrom !== undefined || Boolean(readSentRequests(hostKey, draftScope)[clientMessageId]?.changed);
+
+	/** A task started under this id, but maybe from before its edit, so what is there now stays for a send of its own. */
 	const returnEdited = (delivery: ChatComposerDelivery, launch: SentWith | undefined, task: StartedTask): boolean => {
 		if (!returnToBox(delivery, launch, false)) return false;
 		showStarted(task);
 		return true;
 	};
+
+	useEffect(() => keepSentRequests(hostKey, draftScope), [hostKey, draftScope]);
 
 	const filesReady = useRef<() => void>(undefined);
 	// New task renders again when the composer reports its held files.
@@ -141,7 +146,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (!loaded.ok || isSending() || getChatComposerMutation(draftScope).pending || loaded.draft.composer.delivery?.clientMessageId !== id) return true;
 		const { goal, timeboxSeconds, managerSessionId: managerId, folder } = launch?.replay ?? {};
 		const sentWith: SentWith = { projectId: launch?.projectId, managerId, folder, ...(goal ? { goal: { goal, timeboxSeconds } } : {}) };
-		if (outcome.kind === "started" && delivery.editedFrom !== undefined) {
+		if (outcome.kind === "started" && isEdited(delivery)) {
 			if (!returnEdited(delivery, sentWith, outcome.task)) return true;
 		} else if (outcome.kind === "started") {
 			if (!markChatComposerDeliveryAccepted(draftScope, id, delivery.revision).ok ||
@@ -161,6 +166,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 			return outcome.kind === "undecided";
 		}
 		forgetLaunch(id);
+		keepSentRequests(hostKey, draftScope);
 		setQuiet(true);
 		return true;
 	};
@@ -170,7 +176,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		const id = delivery.clientMessageId;
 		const outcome = await askLaunchOutcome(hostId, id);
 		if (!isCurrent() || outcome.kind === "undecided") return;
-		if (outcome.kind === "started" && delivery.editedFrom === undefined) {
+		if (outcome.kind === "started" && !isEdited(delivery)) {
 			// The box lets go of it by itself, so typing goes on.
 			setStartedId(id);
 			showStarted(outcome.task);
@@ -183,6 +189,7 @@ export function useLaunchCheck({ hostId, hostKey, draftScope, projectId, compose
 		if (!(outcome.kind === "started" ? returnEdited(delivery, launch, outcome.task) : returnToBox(delivery, launch, outcome.kind !== "failed"))) return;
 		if (outcome.kind === "none" || outcome.kind === "failed") onNeverStarted(id);
 		writeParkedLaunch(hostKey, undefined);
+		keepSentRequests(hostKey, draftScope);
 	};
 
 	const settle = useLatestCallback(async (isCurrent: () => boolean): Promise<boolean> => {
