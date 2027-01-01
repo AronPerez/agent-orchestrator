@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
@@ -38,7 +39,10 @@ func (s *Service) stopConnectedReviewer(ctx context.Context, owner domain.Conver
 	drainCtx, stopDraining := context.WithTimeout(ctx, stopDrainPerChat)
 	closeErr := controller.closeDrained(ctx, drainCtx)
 	stopDraining()
-	stopErr := s.stopDetachedReviewer(ctx, owner)
+	// The connection is gone, so the host must hear of the stop even if the request ended.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	stopErr := s.stopDetachedReviewer(stopCtx, owner)
 	select {
 	case <-controller.stopped:
 		return stopErr

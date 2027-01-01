@@ -127,6 +127,31 @@ func TestAConnectedReviewerWhoseStopTimesOut(t *testing.T) {
 	}
 }
 
+// The request can also end while the service still saves what the reviewer sent. The
+// connection is let go of by then, so the host is told to stop all the same.
+func TestStoppingAConnectedReviewerWhoseRequestEnds(t *testing.T) {
+	const running, failed = domain.TurnStateRunning, domain.TurnStateFailed
+	r := newConnectedReviewer(t)
+	ctx, endRequest := context.WithCancel(t.Context())
+	defer endRequest()
+	r.conv.mu.Lock()
+	r.conv.onClose = endRequest
+	r.conv.mu.Unlock()
+
+	if err := r.svc.StopForOwner(ctx, r.owner()); err == nil {
+		t.Fatal("the stop succeeded without proof")
+	}
+
+	if ctx.Err() == nil || r.stops.Load() != 1 {
+		t.Fatalf("the request ended = %v, hosts told to stop = %d; want it ended and one", ctx.Err() != nil, r.stops.Load())
+	}
+	r.awaitLooks(3)
+	r.await(running)
+	r.proven.Store(true)
+	r.await(failed)
+	r.awaitNoLooks()
+}
+
 // A cancel can come right after the connection dropped by itself, while the service
 // still holds it. A host that does not answer then fails the stop, not the cancel: the
 // looks close the turn once the agent is gone.
