@@ -151,7 +151,7 @@ export function SwarmConversation({ conversation, words, visible, readUpTo, agen
 								) : (
 									<div className={row}>{content}</div>
 								)}
-								{update.kind === "question" ? renderQuestion(update) : null}
+								{update.kind === "question" ? <div className="ml-6 px-1.5 pb-2">{renderQuestion(update)}</div> : null}
 							</li>
 						);
 					})}

@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
+import { Check, ChevronRight, CircleAlert, CircleCheck, Clock3, Square } from "@/components/app-icons";
 import { conversationQueryKey } from "../../hooks/useConversation";
 import { agentLabel } from "../../lib/agent-options";
 import { apiErrorCode } from "../../lib/api-client";
@@ -124,7 +124,7 @@ function ConversationQuestion({ update, asker, hostId, onOpen }: { update: Swarm
 		retry: false,
 	});
 	const activity = page.data?.activities.find((item) => `question:${item.id}` === update.id);
-	return activity ? <Question question={{ sessionId, activity }} asker={asker} hostId={hostId} onOpen={onOpen} inline /> : !page.isPending && update.state === "resolved" ? <p role="status" className="px-2 text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null;
+	return activity ? <Question question={{ sessionId, activity }} asker={asker} hostId={hostId} onOpen={onOpen} inline /> : !page.isPending && update.state === "resolved" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null;
 }
 
 function Question({ question, asker, hostId, onOpen, inline = false }: { question: SwarmQuestion; asker?: WorkspaceSession; hostId?: HostId; onOpen: (sessionId: string) => void; inline?: boolean }) {
@@ -186,6 +186,7 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 	});
 	const stored = question.activity.detail as Record<string, unknown> | undefined;
 	const savedChoice = card && (stored?.content as Record<string, unknown> | undefined)?.[card.name];
+	const choice = check.data?.choice ?? (typeof savedChoice === "string" ? card?.options.find((option) => option.value === savedChoice)?.label ?? savedChoice : undefined);
 	const historical = question.activity.status === "resolved" && stored?.action === "accept" ? "answered" : question.activity.status === "resolved" && stored?.action === "decline" ? "skipped" : question.activity.status === "cancelled" || question.activity.status === "failed" || (question.activity.status === "resolved" && (stored?.action === "cancel" || stored?.resolvedBy === "provider")) ? "withdrawn" : undefined;
 	const hardUnconfirmed = answer.data === "delivery";
 	const status = hardUnconfirmed ? "unconfirmed" : check.data?.state ?? (!answer.data ? historical : undefined);
@@ -211,8 +212,8 @@ function Question({ question, asker, hostId, onOpen, inline = false }: { questio
 			</p> : null}
 			{answer.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("chat.login.status.sending")}</p> : null}
 			{check.isPending ? <p role="status" className="text-sm text-muted-foreground">{t("session.statusChecking")}</p> : null}
-			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")} · {card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables}</p> : null}
-			{status === "answered" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}{check.data?.choice ? ` · ${check.data.choice}` : typeof savedChoice === "string" ? ` · ${card?.options.find((option) => option.value === savedChoice)?.label ?? savedChoice}` : null}</p> : null}
+			{answer.isSuccess && answer.data === "answered" ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm" />{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice: card?.options.find((option) => option.value === answer.variables)?.label ?? answer.variables })}</p> : null}
+			{status === "answered" ? choice ? <p role="status" className="flex items-center gap-1 text-sm text-success"><Check aria-hidden="true" className="size-icon-sm" />{t("swarm.question.answered", { ...VALUES_AS_TYPED, choice })}</p> : <p role="status" className="text-sm text-muted-foreground">{t("swarm.feed.answered")}</p> : null}
 			{status === "withdrawn" ? <p role="status" className="text-sm text-muted-foreground">{t("swarm.question.withdrawn")}</p> : null}
 			{status === "skipped" ? <p role="status" className="text-sm text-muted-foreground">{t("bots.question.skipped")}</p> : null}
 			{card && canAnswer ? (

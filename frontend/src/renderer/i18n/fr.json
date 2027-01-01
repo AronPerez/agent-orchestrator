@@ -9556,6 +9556,7 @@
 	"swarm.feed.report": "Rapport",
 	"swarm.feed.question": "Question",
 	"swarm.feed.answered": "Question · Répondue",
+	"swarm.question.answered": "Répondue · {{choice}}",
 	"swarm.question.checkStatus": "Vérifier le statut",
 	"swarm.question.unconfirmed": "Nous n’avons pas pu confirmer « {{choice}} ». Vérifiez avant de renvoyer.",
 	"swarm.question.withdrawn": "Cette question a été retirée. Aucune réponse n’est nécessaire.",

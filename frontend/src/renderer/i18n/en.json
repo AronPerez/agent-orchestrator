@@ -9236,6 +9236,7 @@
 	"swarm.feed.report": "Report",
 	"swarm.feed.question": "Question",
 	"swarm.feed.answered": "Question · Answered",
+	"swarm.question.answered": "Answered · {{choice}}",
 	"swarm.question.checkStatus": "Check status",
 	"swarm.question.unconfirmed": "We couldn’t confirm “{{choice}}”. Check before sending again.",
 	"swarm.question.withdrawn": "This question was withdrawn. No answer is needed.",

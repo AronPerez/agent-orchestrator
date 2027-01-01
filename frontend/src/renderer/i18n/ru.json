@@ -9821,6 +9821,7 @@
 	"swarm.feed.report": "Отчёт",
 	"swarm.feed.question": "Вопрос",
 	"swarm.feed.answered": "Вопрос · Отвечен",
+	"swarm.question.answered": "Отвечен · {{choice}}",
 	"swarm.question.checkStatus": "Проверить статус",
 	"swarm.question.unconfirmed": "Не удалось подтвердить «{{choice}}». Проверьте перед повторной отправкой.",
 	"swarm.question.withdrawn": "Этот вопрос отозван. Отвечать не нужно.",

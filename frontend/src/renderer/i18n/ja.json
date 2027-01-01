@@ -9263,6 +9263,7 @@
 	"swarm.feed.report": "報告",
 	"swarm.feed.question": "質問",
 	"swarm.feed.answered": "質問 · 回答済み",
+	"swarm.question.answered": "回答済み · {{choice}}",
 	"swarm.question.checkStatus": "状態を確認",
 	"swarm.question.unconfirmed": "「{{choice}}」を確認できませんでした。再送信する前に確認してください。",
 	"swarm.question.withdrawn": "この質問は取り下げられました。回答は不要です。",

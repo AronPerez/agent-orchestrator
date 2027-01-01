@@ -9263,6 +9263,7 @@
 	"swarm.feed.report": "Bericht",
 	"swarm.feed.question": "Frage",
 	"swarm.feed.answered": "Frage · Beantwortet",
+	"swarm.question.answered": "Beantwortet · {{choice}}",
 	"swarm.question.checkStatus": "Status prüfen",
 	"swarm.question.unconfirmed": "„{{choice}}“ konnte nicht bestätigt werden. Vor dem erneuten Senden prüfen.",
 	"swarm.question.withdrawn": "Diese Frage wurde zurückgezogen. Eine Antwort ist nicht nötig.",

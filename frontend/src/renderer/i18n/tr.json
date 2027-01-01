@@ -9229,6 +9229,7 @@
 	"swarm.feed.report": "Rapor",
 	"swarm.feed.question": "Soru",
 	"swarm.feed.answered": "Soru · Yanıtlandı",
+	"swarm.question.answered": "Yanıtlandı · {{choice}}",
 	"swarm.question.checkStatus": "Durumu kontrol et",
 	"swarm.question.unconfirmed": "“{{choice}}” doğrulanamadı. Yeniden göndermeden önce kontrol edin.",
 	"swarm.question.withdrawn": "Bu soru geri çekildi. Yanıt vermeniz gerekmiyor.",
