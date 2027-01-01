@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { swarmEntryKey, useSwarmList, useSwarmSessions } from "../../hooks/useSwarms";
 import { SEARCH_GROUP_ROWS, type CommandItem } from "../../lib/command-palette";
+import { useUiStore } from "../../stores/ui-store";
 import { FileText, Users } from "../app-icons";
 import { attachmentName } from "../chat/messageAttachments";
 import { ownWorkers, swarmGoalText, swarmLead, swarmRowTime } from "./swarm-history";
@@ -63,6 +64,7 @@ export function useSwarmPaletteItems({ enabled, query }: { enabled: boolean; que
 				action: {
 					kind: "run",
 					run: () => {
+						useUiStore.getState().leaveSettings();
 						useSwarmListStore.setState({ openedSearch: query.trim() });
 						openSwarmRecord(navigate, entry, "search");
 					},
@@ -81,6 +83,7 @@ export function useSwarmPaletteItems({ enabled, query }: { enabled: boolean; que
 		const row = { id: "global-swarms", title: t("swarms.searchAll"), icon: <Users aria-hidden="true" /> };
 		if (!words) return { ...row, group: "global", action: { kind: "navigate", target: { to: "/swarms" } } };
 		const run = () => {
+			useUiStore.getState().leaveSettings();
 			showSwarmMatches(words);
 			void navigate({ to: "/swarms" });
 		};
