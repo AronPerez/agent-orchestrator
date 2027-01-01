@@ -1426,6 +1426,7 @@ const CommandPaletteBody = memo(function CommandPaletteBody({
 					else useSessionImportStore.getState().openFolderImport();
 					break;
 				case "run-shortcut": {
+					if (action.shortcut === "new-session") useUiStore.getState().leaveSettings();
 					closePalette();
 					// After the palette has closed, so the action sees the screen
 					// it was asked about, not the palette.

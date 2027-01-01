@@ -1195,6 +1195,38 @@ describe("CommandPalette actions", () => {
 		}
 	});
 
+	it("closes Settings for New task off a project, and keeps it for another shortcut's row", async () => {
+		const ran: string[] = [];
+		const disposers = [
+			onDedicatedShortcut("new-session", () => () => {}, () => ran.push("new-session")),
+			onDedicatedShortcut("toggle-sidebar", () => () => {}, () => ran.push("toggle-sidebar")),
+		];
+		try {
+			ctx.params = {};
+			renderPalette();
+			const pick = async (row: string, words: string) => {
+				act(() => {
+					useUiStore.getState().openGlobalSettings("general");
+					useUiStore.getState().setCommandPaletteOpen(true);
+				});
+				fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: words } });
+				await waitFor(() => expect(document.querySelector(`[cmdk-item][data-value="${row}"]`)).not.toBeNull());
+				fireEvent.click(document.querySelector(`[cmdk-item][data-value="${row}"]`)!);
+			};
+
+			await pick("shortcut:toggle-sidebar", "sidebar");
+			await waitFor(() => expect(ran).toEqual(["toggle-sidebar"]));
+			expect(useUiStore.getState().settingsModal).toMatchObject({ scope: "global" });
+
+			await pick("current-new-task", "New task");
+			await waitFor(() => expect(ran).toEqual(["toggle-sidebar", "new-session"]));
+			expect(useUiStore.getState().settingsModal).toBeNull();
+		} finally {
+			disposers.forEach((dispose) => dispose());
+			act(() => useUiStore.getState().leaveSettings());
+		}
+	});
+
 	it("does not spawn Open orchestrator while the project is restarting", async () => {
 		ctx.params = { projectId: "proj-1" };
 		act(() => useUiStore.setState({ restartingProjectIds: new Set(["proj-1"]) }));
