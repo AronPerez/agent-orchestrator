@@ -198,14 +198,15 @@ test("@P1 the panel opens with its selected tab in view when several things wait
 	await openPreview(page);
 	await expect(dot).toBeVisible();
 	await addFile(page);
-	// The closed panel already holds the file; its tab strip is drawn only once it opens.
-	await expect(panel.getByText("Upload times").first()).toBeAttached();
 	await expect(panel).toBeHidden();
+	await expect(dot).toBeVisible();
+	await expect(page.getByText("New artifact: Upload times")).toBeVisible();
 
 	await page.getByRole("button", { name: "Open inspector panel" }).click();
-	const tab = panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Artifacts" });
+	const tab = panel.locator(".session-inspector__tablist").getByRole("tab", { name: "Upload a file" });
 	await expect(tab).toHaveAttribute("aria-selected", "true");
 	await expect(tab).toBeInViewport({ ratio: 1 });
+	await expect(panel.getByTestId("inspector-add-tab").getByTestId("browser-unseen-indicator")).toBeVisible();
 });
 
 test("@P1 the dot stays for a file still waiting when the agent clears its preview", async ({ page }) => {
