@@ -2779,7 +2779,8 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 		delete(s.startConfigs, owner)
 		s.mu.Unlock()
 		if owner.Kind == domain.ConversationOwnerReview {
-			s.stopDetachedReviewer(ctx, owner)
+			// Nothing more can be stopped here, and the look goes on without proof.
+			_ = s.stopDetachedReviewer(ctx, owner)
 		}
 		return nil
 	}
@@ -2789,7 +2790,11 @@ func (s *Service) StopForOwner(ctx context.Context, owner domain.ConversationOwn
 	if controller.idleReviewStop != nil {
 		return s.finishIdleReviewerStop(ctx, owner, controller)
 	}
-	err = controller.Terminate(ctx)
+	if s.canProveReviewerGone(controller) {
+		err = s.stopConnectedReviewer(ctx, owner, controller)
+	} else {
+		err = controller.Terminate(ctx)
+	}
 	select {
 	case <-controller.stopped:
 		s.mu.Lock()
