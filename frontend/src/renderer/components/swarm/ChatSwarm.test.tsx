@@ -1968,6 +1968,8 @@ describe("a chat's recorded swarms", () => {
 		});
 
 		describe("with two goals", () => {
+			beforeEach(() => resetSwarmViews());
+
 			const second = (over: Partial<Swarm> = {}) => record({
 				id: "sw2", clientMessageId: "ao-task-2", turnId: "turn-goal-2", goal: "Count the pages.", requestedAt: "2026-01-01T02:00:00Z", ...over,
 			});
