@@ -996,6 +996,87 @@ for _ in range(600):
         self.assertEqual(beside.read_text(), "not in a lab")
         self.assert_running(near_daemon, near_host)
 
+    def start_lab_outside_system_temp(self):
+        scratch = self.outside_root()
+        return scratch, *self.start_lab(self.private(scratch, "r"), scratch)
+
+    @hosted_only
+    def test_end_and_clean_leave_a_lab_under_an_unnamed_root_alone(self):
+        near, near_daemon, near_host = self.start_lab()
+        _, far, far_daemon, far_host = self.start_lab_outside_system_temp()
+        files = {path: path.read_bytes() for path in far.rglob("*") if path.is_file()}
+        # These commands do not know the other lab's root.
+        self.assertIn("No identified lab process left", self.call("end", near))
+        self.assertIsNone(self.process(near_daemon))
+        self.assertIsNone(self.process(near_host))
+        self.assert_running(far_daemon, far_host)
+        self.call("clean", "--dry-run", near)
+        self.assertIn("Evidence kept", self.call("clean", near))
+        self.assert_running(far_daemon, far_host)
+        self.assertEqual({path: path.read_bytes() for path in far.rglob("*") if path.is_file()}, files)
+
+    @hosted_only
+    def test_end_refuses_a_false_claim_to_a_lab_outside_system_temp(self):
+        near, near_daemon, near_host = self.start_lab()
+        scratch, far, far_daemon, far_host = self.start_lab_outside_system_temp()
+        running = (near_daemon, near_host, far_daemon, far_host)
+        owner = json.loads((far / "lab.json").read_text())["owner"]
+
+        def refused_for(pid):
+            refusal = self.call("end", near, ok=False)
+            self.assertIn("incomplete process census", refusal)
+            unverified = json.loads(refusal.partition("Unverified PIDs: ")[2].partition("]")[0] + "]")
+            self.assertIn(pid, unverified)
+            self.assert_running(*running, pid)
+            return unverified
+
+        # The launcher exits at once, so the claimant has no living ancestor, like a detached lab host.
+        launcher = ("import subprocess, sys; print(subprocess.Popen([sys.executable, sys.argv[1], 'host'], "
+                    "start_new_session=True, stdout=subprocess.DEVNULL).pid)")
+        link = scratch / "link"
+        link.symlink_to(far.parent, target_is_directory=True)
+        for claim, root, token in (("wrong token", far, "0" * 64), ("copied token", far, owner),
+                                   ("no registration", far.with_name("lab-unregistered"), owner),
+                                   ("link", link / far.name, owner)):
+            with self.subTest(claim=claim):
+                claimant = self.process(int(subprocess.check_output(
+                    [sys.executable, "-c", launcher, self.fixture], text=True, timeout=30,
+                    env={"AO_LAB_OWNER": token, "AO_DATA_DIR": str(root / "data"),
+                         "AO_RUN_FILE": str(root / "running.json")})))
+                self.addCleanup(self.reap_fixture, [claimant])
+                # The real neighbour is still recognised, so only the claim is refused.
+                self.assertNotIn(far_daemon, refused_for(claimant["pid"]))
+                self.reap_fixture([claimant])
+
+        marker = scratch / ".git"
+        for name, spoil, restore in (
+            ("other users can write", lambda: scratch.chmod(0o770), lambda: scratch.chmod(0o700)),
+            ("repository", marker.mkdir, marker.rmdir),
+        ):
+            with self.subTest(folder=name):
+                spoil()
+                refused_for(far_daemon)
+                restore()
+
+    @hosted_only
+    def test_lab_outside_system_temp_is_recognised_only_on_an_accepted_folder_and_drive(self):
+        near, _, _ = self.start_lab()
+        scratch, _, far_daemon, _ = self.start_lab_outside_system_temp()
+        identity = self.process(far_daemon)
+
+        def recognised(home):
+            places = {"HOME": str(home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+            with mock.patch.dict(os.environ, places):
+                return self.lab["registered_elsewhere"](near, identity, {})
+
+        self.assertEqual(recognised(self.home), identity["unique"])
+        self.private(scratch, ".ao")
+        self.assertIsNone(recognised(scratch))
+        ignores_ownership = (0x1000 | 0x200000, "/Volumes/Disk")
+        with mock.patch.dict(self.lab, volume=lambda _: ignores_ownership):
+            self.assertIsNone(recognised(self.home))
+        self.assertEqual(recognised(self.home), identity["unique"])
+
     def test_system_temp_registry_does_not_depend_on_the_scratch_root(self):
         default = pathlib.Path("/tmp").resolve() / f"ao-labs-{os.getuid()}"
         with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
