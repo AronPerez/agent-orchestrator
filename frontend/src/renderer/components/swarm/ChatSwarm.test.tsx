@@ -1605,10 +1605,13 @@ describe("a chat's recorded swarms", () => {
 			expect(card()).not.toHaveTextContent("Requested workers");
 			for (const each of workers) expect(card()).toHaveTextContent(each.task);
 
-			// The right panel's goal line says the same, and nothing else.
+			// The panel shows its state without repeating the goal or attachment path.
 			await openMenu(user);
 			await user.click(await screen.findByRole("menuitem", { name: /View swarm/ }));
-			expect(within(await screen.findByTestId("swarm-panel")).getByText(says)).toBeInTheDocument();
+			const panel = await screen.findByTestId("swarm-panel");
+			await within(panel).findByText("In progress");
+			expect(panel).not.toHaveTextContent(says);
+			expect(panel).not.toHaveTextContent(".ao/attachments");
 		});
 	});
 
@@ -1887,7 +1890,7 @@ describe("a chat's recorded swarms", () => {
 		const opened = (swarm: Swarm | undefined, ...items: Item[]) => {
 			h.daemon.swarms = swarm ? [swarm] : [];
 			h.snapshot = chat(...items);
-			h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" })]);
+			h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" }), session("w2", { title: "Page count" })]);
 			return renderChat(orchestrator, { text: "" });
 		};
 		const done = record({
@@ -1991,90 +1994,90 @@ describe("a chat's recorded swarms", () => {
 
 			it("shows the running one while the other waits in the queue", async () => {
 				h.sidePanel = true;
-				h.daemon.swarms = [second(), record({ workers: [started("w1")] })];
+				h.daemon.swarms = [second(), record({ workers: [started("w1", { name: "Keyboard review" })] })];
 				h.snapshot = { turns: [turn("turn-goal", "running"), turn("turn-goal-2", "queued")], items: [goal(), secondGoal()] };
-				h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" })]);
+				h.workspaces = project([orchestrator, worker, session("w1", { title: "Keyboard review" }), session("w2", { title: "Page count" })]);
 				const { user } = renderChat(orchestrator, { text: "" });
 				await rowSays("Swarm started");
 
 				await user.click(boxButton());
 
-				await panelSays("Fix long titles.");
-				expect(panel()).not.toHaveTextContent("Count the pages.");
+				await panelSays("Keyboard review");
+				expect(panel()).not.toHaveTextContent("Page count");
 			});
 
 			it("opens the one asked for under each goal while both run, and the box drops that choice", async () => {
-				const { user } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+				const { user } = both({ workers: [started("w1", { name: "Keyboard review" })] }, { workers: [started("w2", { name: "Page count" })] });
 
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 				await viewOn(user, "goal-2");
-				await panelSays("Count the pages.");
+				await panelSays("Page count");
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 
 				await user.click(boxButton());
 
-				await panelSays("Count the pages.");
+				await panelSays("Page count");
 			});
 
 			it("drops the choice from the + menu as well", async () => {
-				const { user } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+				const { user } = both({ workers: [started("w1", { name: "Keyboard review" })] }, { workers: [started("w2", { name: "Page count" })] });
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 
 				await openMenu(user);
 				await user.click(await screen.findByRole("menuitem", { name: /View swarm/ }));
 
-				await panelSays("Count the pages.");
+				await panelSays("Page count");
 			});
 
 			it("opens an older one that ended, as it ended", async () => {
-				const { user } = both({ state: "done", endedAt: "2026-01-01T01:00:00Z", workers: [started("w1", { state: "finished" })] }, { workers: [started("w2")] });
+				const { user } = both({ state: "done", endedAt: "2026-01-01T01:00:00Z", workers: [started("w1", { name: "Keyboard review", state: "finished" })] }, { workers: [started("w2", { name: "Page count" })] });
 				await rowSays("Finished");
 
 				await viewOn(user, "goal-message");
 
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 				expect(panel()).toHaveTextContent("Finished");
 			});
 
 			it("goes back to its own rule once the chosen record is gone", async () => {
-				const { user, client } = both({ workers: [started("w1")] }, { workers: [started("w2")] });
+				const { user, client } = both({ workers: [started("w1", { name: "Keyboard review" })] }, { workers: [started("w2", { name: "Page count" })] });
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 
-				h.daemon.swarms = [second({ workers: [started("w2")] })];
+				h.daemon.swarms = [second({ workers: [started("w2", { name: "Page count" })] })];
 				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
 
-				await panelSays("Count the pages.");
+				await panelSays("Page count");
 			});
 
 			it("keeps a chosen goal in the panel when the other's first worker shows", async () => {
-				const { user, client } = both({ workers: [started("w1")] }, {});
+				const { user, client } = both({ workers: [started("w1", { name: "Keyboard review" })] }, {});
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 				act(() => useSwarmStore.setState({ awaited: { [orchestrator.id]: "ao-task-2" } }));
 
-				h.daemon.swarms = [second({ workers: [started("w2")] }), record({ workers: [started("w1")] })];
+				h.daemon.swarms = [second({ workers: [started("w2", { name: "Page count" })] }), record({ workers: [started("w1", { name: "Keyboard review" })] })];
 				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
 				await rowSays("Swarm started", "goal-2");
 
-				expect(panel()).toHaveTextContent("Fix long titles.");
-				expect(panel()).not.toHaveTextContent("Count the pages.");
+				expect(panel()).toHaveTextContent("Keyboard review");
+				expect(panel()).not.toHaveTextContent("Page count");
 			});
 
 			it("opens a closed panel on the new one, once", async () => {
-				const { user, client } = both({ workers: [started("w1")] }, {});
+				const { user, client } = both({ workers: [started("w1", { name: "Keyboard review" })] }, {});
 				await viewOn(user, "goal-message");
-				await panelSays("Fix long titles.");
+				await panelSays("Keyboard review");
 				act(() => useUiStore.getState().setInspectorOpen(orchestrator.id, false));
 				act(() => useSwarmStore.setState({ awaited: { [orchestrator.id]: "ao-task-2" } }));
 
-				h.daemon.swarms = [second({ workers: [started("w2")] }), record({ workers: [started("w1")] })];
+				h.daemon.swarms = [second({ workers: [started("w2", { name: "Page count" })] }), record({ workers: [started("w1", { name: "Keyboard review" })] })];
 				await act(() => client.invalidateQueries({ queryKey: ["swarms"] }));
 
-				await panelSays("Count the pages.");
+				await panelSays("Page count");
 				expect(sidebar()).toMatchObject({ view: "swarm", isOpen: true });
 			});
 		});
