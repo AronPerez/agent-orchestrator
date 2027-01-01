@@ -7,13 +7,13 @@ import { isConversationOf, laterMark, patchSwarmView, readSwarmView, swarmConver
 import { SwarmConversation } from "./SwarmConversation";
 import { SwarmConversationList, type SwarmListPlace } from "./SwarmConversationList";
 import { SwarmFeedError, useSwarmEntryWords } from "./SwarmEntryParts";
-import type { Swarm } from "./swarm-record";
+import type { Swarm, SwarmQuestion } from "./swarm-record";
 import { isOlderEntry, type SwarmFeedState } from "./useSwarmFeed";
 
 const NOTHING_SEEN = { at: new Date(0).toISOString(), id: "" };
 
 /** What was said, by who spoke with whom: the conversations, or the one that is open. */
-export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent, takeFocus, onOpenEntry }: {
+export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent, takeFocus, onOpenEntry, renderQuestion, questions }: {
 	swarm: Swarm;
 	feed: SwarmFeedState;
 	viewKey: string;
@@ -24,11 +24,19 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 	takeFocus: RefObject<boolean>;
 	/** Undefined for an entry that opens nothing. */
 	onOpenEntry: (update: SwarmUpdate) => (() => void) | undefined;
+	renderQuestion: (update: SwarmUpdate) => ReactNode;
+	questions: SwarmQuestion[];
 }) {
 	const { t } = useTranslation();
 	const words = useSwarmEntryWords(swarm);
 	const { filter, open, read, seen } = useSwarmView(viewKey);
 	const all = swarmUpdates(swarm, feed.entries);
+	for (const { sessionId, activity } of questions) {
+		const id = `question:${activity.id}`;
+		if (all.some((entry) => entry.id === id)) continue;
+		all.push({ id, at: activity.createdAt || swarm.requestedAt, kind: "question", from: { sessionId }, text: typeof activity.detail?.message === "string" ? activity.detail.message : activity.summary, state: "pending", truncated: false });
+	}
+	all.sort((a, b) => isOlderEntry(a, b) ? -1 : isOlderEntry(b, a) ? 1 : 0);
 	const conversations = swarmConversations(swarm, all).filter((conversation) => !filter || isConversationOf(conversation, filter));
 	const selected = conversations.find(({ key }) => key === open);
 
@@ -88,6 +96,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 						patchSwarmView(viewKey, { open: undefined });
 					}}
 					onOpenEntry={onOpenEntry}
+					renderQuestion={renderQuestion}
 				/>
 			);
 		}

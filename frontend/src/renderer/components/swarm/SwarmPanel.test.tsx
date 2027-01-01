@@ -7,7 +7,8 @@ import type { WorkspaceSession, WorkspaceSummary } from "../../types/workspace";
 import type { Swarm, SwarmWorker } from "./swarm-record";
 import { resetSwarmViews } from "./swarm-feed";
 
-const { board, local, lookBack, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
+const { board, legacyFeed, local, lookBack, navigateMock, pages, posts, reports } = vi.hoisted(() => ({
+	legacyFeed: { current: false },
 	board: { current: {} as { isError: boolean; data?: { calls: unknown[]; servingHostId: string } } },
 	local: { current: [] as unknown[] },
 	/** The goal chat's older pages, by the sequence each is asked before, and what was asked. */
@@ -28,6 +29,7 @@ vi.mock("../../hooks/useWorkspaceQuery", () => ({
 vi.mock("../../lib/host-clients", () => ({
 	clientForSessionHost: () => ({
 		GET: async (path: string, options: { params: { path: { sessionId: string }; query: { sessionId: string[]; beforeSequence?: number } } }) => {
+			if (path === "/api/v1/swarms/{swarmId}/feed" && legacyFeed.current) return { error: { code: "ROUTE_NOT_FOUND" }, response: { status: 501 } };
 			if (path === "/api/v1/reports") {
 				const asked = options.params.query.sessionId;
 				return reports.current ? { data: { ...reports.current, reports: reports.current.reports.filter((report) => asked.includes(report.sessionId)) } } : { error: {} };
@@ -117,6 +119,7 @@ const draw = (value: Swarm, onViewResult = vi.fn()) => {
 };
 
 beforeEach(() => {
+	legacyFeed.current = false;
 	resetSwarmViews();
 	navigateMock.mockReset();
 	posts.length = 0;
@@ -195,7 +198,8 @@ describe("SwarmPanel", () => {
 		expect(screen.getByText("Paused")).toBeInTheDocument();
 	});
 
-	it("asks the person the goal session's question from this swarm's turn and sends the answer", async () => {
+	it("asks the person the goal session's question from this swarm's turn and sends the answer without a feed", async () => {
+		legacyFeed.current = true;
 		load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input", title: "Project orchestrator" }));
 		pages.current = { orch: question("turn-1") };
 		draw(swarm());
@@ -215,6 +219,28 @@ describe("SwarmPanel", () => {
 		expect(navigateMock).toHaveBeenLastCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "orch" } });
 	});
 
+	it("answers the goal session question in its conversation when the feed exists", async () => {
+		load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input", title: "Project orchestrator" }));
+		pages.current = { orch: question("turn-1") };
+		draw(swarm());
+		await userEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+		await userEvent.click(await screen.findByRole("button", { name: /^Orchestrator, You/ }));
+		await userEvent.click(await within(screen.getByRole("list", { name: "Swarm updates" })).findByRole("button", { name: "Yes, start it" }));
+		await waitFor(() => expect(posts).toContainEqual({ path: "/api/v1/sessions/{sessionId}/conversation/inputs/{requestId}/resolve", params: { path: { sessionId: "orch", requestId: "req-1" } }, body: { action: "accept", content: { question_0: "Yes, start it" } } }));
+	});
+
+	it("opens an orchestrator permission in chat from its feed conversation", async () => {
+		load(session("orch", { kind: "orchestrator", status: "needs_input", title: "Project orchestrator" }));
+		pages.current = { orch: { turns: [{ id: "turn-1" }], messages: [], activities: [{ id: "p1", requestId: "req-9", turnId: "turn-1", activityKind: "approval", status: "pending", summary: "npm run seed", detail: { command: "npm run seed", subjectKind: "command" } }] } };
+		draw(swarm({ workers: [] }));
+		await userEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+		await userEvent.click(await screen.findByRole("button", { name: /^Orchestrator, You/ }));
+		const list = screen.getByRole("list", { name: "Swarm updates" });
+		await userEvent.click(within(list).getByRole("button", { name: /npm run seed/ }));
+		expect(navigateMock).toHaveBeenCalledWith({ to: "/projects/$projectId/sessions/$sessionId", params: { projectId: "storefront", sessionId: "orch" } });
+		expect(posts).toHaveLength(0);
+	});
+
 	it("leaves the goal session's question about something else alone", async () => {
 		load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input" }));
 		pages.current = { orch: question("turn-other") };
@@ -227,6 +253,7 @@ describe("SwarmPanel", () => {
 	describe("while the goal's agent handles a worker's report", () => {
 		const report = (sessionId: string, deliveredTurnId: string, deliveryState = "acknowledged") => ({ sessionId, deliveredTurnId, deliveryState, createdAt: "2026-12-24T20:10:00Z" });
 		const open = async (overrides: Partial<Swarm> = {}) => {
+			legacyFeed.current = true;
 			load(session("w1"), session("old"), session("w9"), session("orch", { kind: "orchestrator", status: "needs_input" }));
 			const { client } = draw(swarm({ workers: [worker(), worker({ sessionId: "old", name: "Old", reused: true, state: undefined })], ...overrides }));
 			await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -235,6 +262,18 @@ describe("SwarmPanel", () => {
 				await client.invalidateQueries();
 				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(state));
 				expect(screen.queryAllByText("Filter tests didn't start. Start it again?")).toHaveLength(state === "Needs you" ? 1 : 0);
+				legacyFeed.current = false;
+				await client.invalidateQueries({ queryKey: ["swarm-feed"] });
+				await userEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+				if (state === "Needs you") {
+					await userEvent.click(await screen.findByRole("button", { name: /^Orchestrator, You/ }));
+					expect(await within(screen.getByRole("list", { name: "Swarm updates" })).findByRole("button", { name: "Yes, start it" })).toBeVisible();
+					await userEvent.click(screen.getByRole("button", { name: "Conversations" }));
+				} else {
+					expect(screen.queryByRole("button", { name: /^Orchestrator, You/ })).not.toBeInTheDocument();
+				}
+				legacyFeed.current = true;
+				await client.invalidateQueries({ queryKey: ["swarm-feed"] });
 			};
 		};
 
@@ -321,6 +360,7 @@ describe("SwarmPanel", () => {
 				await waitFor(() => expect(client.isFetching()).toBe(0));
 			};
 			const drawn = async (page: unknown = retry, delivered = [report("w1", "turn-queued"), report("w1", "turn-report")]) => {
+				legacyFeed.current = true;
 				load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input" }));
 				reports.current!.reports = delivered;
 				pages.current = { orch: page };
@@ -329,11 +369,23 @@ describe("SwarmPanel", () => {
 				return client;
 			};
 
+			const checkWithFeed = async (client: QueryClient) => {
+				legacyFeed.current = false;
+				await client.invalidateQueries({ queryKey: ["swarm-feed"] });
+				await userEvent.click(await screen.findByRole("tab", { name: "Updates" }));
+				await userEvent.click(await screen.findByRole("button", { name: /^Orchestrator, You/ }));
+				expect(await within(screen.getByRole("list", { name: "Swarm updates" })).findByRole("button", { name: "Yes, start it" })).toBeVisible();
+				await userEvent.click(screen.getByRole("button", { name: "Conversations" }));
+				legacyFeed.current = true;
+				await client.invalidateQueries({ queryKey: ["swarm-feed"] });
+			};
+
 			it("needs you, and reads back to the first try only once", async () => {
 				lookBack.pages = { 900: between(700), 700: firstTry };
 				const client = await drawn();
 				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
 				expect(screen.getByText("Filter tests didn't start. Start it again?")).toBeInTheDocument();
+				await checkWithFeed(client);
 				await polled(client);
 				// A second view of the swarm, as the message box beside the panel, shares what was found.
 				render(
@@ -374,6 +426,7 @@ describe("SwarmPanel", () => {
 				const client = await drawn(latest, withReport ? [report("w1", "turn-queued")] : []);
 				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
 				expect(screen.getByRole("button", { name: "Yes, start it" })).toBeVisible();
+				await checkWithFeed(client);
 				expect(lookBack.asked).toEqual([900, 700]);
 				await polled(client);
 				expect(lookBack.asked).toEqual([900, 700]);
@@ -528,7 +581,8 @@ describe("SwarmPanel", () => {
 		expect(within(row).getByText("Needs you")).toHaveClass("text-status-in-review-text");
 	});
 
-	it("shows the orchestrator's permission prompt of this goal, to be answered in its chat", async () => {
+	it("shows the orchestrator's permission prompt without a feed, to be answered in its chat", async () => {
+		legacyFeed.current = true;
 		const asks = { kind: "orchestrator" as const, status: "needs_input" as const, activity: { state: "blocked" as const, lastActivityAt: "2026-12-24T20:00:00Z" } };
 		load(session("orch", asks));
 		const approval = (status: string) => ({
