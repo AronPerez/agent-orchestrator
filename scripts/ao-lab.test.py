@@ -19,6 +19,31 @@ from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().with_name("ao-lab.sh")
 
+# end signals real programs on the computer that runs these tests. This starts end and clean with a gate in
+# front of every signal: a program that the test did not start gets none, and the command stops there with its
+# own exit status. os._exit keeps the command's error handling from turning that into an ordinary refusal.
+GATE_CLOSED = 97
+GATE = f"""
+import os, runpy, subprocess, sys
+lab = runpy.run_path(sys.argv[1])["main"].__globals__
+stand_ins = set(map(int, sys.argv[2].split()))
+send = lab["signal_process"]
+
+def gate(identity, signum):
+    if identity["unique"] not in stand_ins:
+        print("GATE: this test did not start PID", identity["pid"], "- no signal sent", file=sys.stderr, flush=True)
+        os._exit({GATE_CLOSED})
+    send(identity, signum)
+
+lab["signal_process"] = gate
+try:
+    lab["main"](sys.argv[3:])
+except (lab["Refused"], OSError, ValueError, TypeError, KeyError, RuntimeError,
+        subprocess.SubprocessError) as error:
+    print("Refusing:", error, file=sys.stderr)
+    sys.exit(1)
+"""
+
 FIXTURE = """
 import json
 import os
@@ -88,12 +113,25 @@ class OwnedLabTest(unittest.TestCase):
         self.send_signal = identity["signal_process"]
         self.lab = self.process.__globals__
         self.lab["LIB"] = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        self.stand_ins = set()
+
+    def stand_in(self, pid):
+        # The only way past the gate: the program runs this test's own fixture.
+        command = subprocess.check_output(["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)], text=True)
+        self.assertIn(str(self.fixture), command)
+        identity = self.process(pid)
+        self.assertIsNotNone(identity)
+        self.stand_ins.add(identity["unique"])
+        return identity
 
     def call(self, *args, ok=True, registry=None):
         env = self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry))
-        result = subprocess.run(
-            ["/bin/bash", SCRIPT, *args], env=env, text=True, capture_output=True, timeout=30
-        )
+        command = ["/bin/bash", SCRIPT, *args]
+        if args[0] in ("end", "clean"):
+            command = [sys.executable, "-I", "-c", GATE, SCRIPT.with_suffix(".py"),
+                       " ".join(map(str, self.stand_ins)), *args]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(result.returncode, GATE_CLOSED, result.stderr)
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
@@ -106,15 +144,17 @@ class OwnedLabTest(unittest.TestCase):
                 break
             time.sleep(0.05)
         daemon, host = map(int, pids.read_text().split())
-        identities = [self.process(pid) for pid in (daemon, host)]
-        self.assertTrue(all(identities))
+        identities = [self.stand_in(pid) for pid in (daemon, host)]
         self.assertEqual(identities[1]["parent"], identities[0]["unique"])
         self.addCleanup(self.reap_fixture, identities)
         return root, daemon, host
 
     def reap_fixture(self, identities):
         for identity in reversed(identities):
-            self.send_signal(identity, signal.SIGKILL)
+            # exec changes the generation but not the unique ID, and Python on macOS starts itself a second time.
+            current = self.process(identity["pid"])
+            if current and current["unique"] == identity["unique"]:
+                self.send_signal(current, signal.SIGKILL)
         deadline = time.monotonic() + 3
         for identity in identities:
             while (current := self.process(identity["pid"])) and current["unique"] == identity["unique"]:
@@ -124,6 +164,129 @@ class OwnedLabTest(unittest.TestCase):
     def assert_running(self, *pids):
         for pid in pids:
             os.kill(pid, 0)
+
+    def test_fixture_cleanup_ends_a_stand_in_that_replaced_itself(self):
+        go, done = self.parent / "go", self.parent / "done"
+        second = f"import pathlib, time; pathlib.Path({str(done)!r}).touch(); time.sleep(60)"
+        first = f"""
+import os, pathlib, sys, time
+for _ in range(600):
+    if pathlib.Path({str(go)!r}).exists():
+        os.execv(sys.executable, [sys.executable, "-c", {second!r}])
+    time.sleep(0.05)
+"""
+        child = subprocess.Popen([sys.executable, "-c", first])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        identity = self.process(child.pid)
+        go.touch()
+        for _ in range(200):
+            if done.exists():
+                break
+            time.sleep(0.05)
+        current = self.process(child.pid)
+        self.assertEqual(current["unique"], identity["unique"])
+        self.assertNotEqual(current["generation"], identity["generation"])
+        self.reap_fixture([identity])
+        self.assertIsNone(self.process(child.pid))
+
+    def test_gate_stops_end_before_it_signals_a_program_of_somebody_else(self):
+        root, daemon, host = self.start_lab()
+        # end may begin with either of the two, so neither is on the list.
+        self.stand_ins.clear()
+        with self.assertRaisesRegex(AssertionError, rf"GATE: this test did not start PID ({daemon}|{host}) "):
+            self.call("end", root, ok=False)
+        self.assert_running(daemon, host)
+
+    def assert_end_refuses_wrong_record(self, record, message, starter_gone=False):
+        """Runs end() on a made-up list of programs. Signals go to a recorder, so no process can get one."""
+        # macOS has no PIDs this high. This test's own process is the only real entry.
+        service, host, app, child, other = 100060, 100061, 100050, 100051, 100052
+        programs = {pid: {"pid": pid, "unique": unique, "parent": parent, "parent_pid": parent_pid,
+                          "generation": unique, "original_parent_generation": 0}
+                    for pid, unique, parent, parent_pid in (
+                        # A program keeps its starter's unique ID when launchd adopts it.
+                        (app, 50, 40 if starter_gone else 1, 1), (child, 900, 50, app), (other, 700, 1, 1),
+                        (service, 600, 1, 1), (host, 601, 600, service))}
+        programs[os.getpid()] = {**self.process(os.getpid()), "parent": 50, "parent_pid": app}
+        root = self.parent / "lab-synthetic"
+        manifest = {"directory": [1, 2], "sandbox": {}, "owner": "fixture", "tracked": [],
+                    "process": programs[service], **record}
+        markers = self.lab["launch_markers"](root, manifest)
+        recorded = []
+
+        class OutsideTheLab(Exception):
+            pass
+
+        def recorder(identity, _):
+            recorded.append(identity["pid"])
+            if identity["pid"] not in (service, host):
+                raise OutsideTheLab
+
+        def made_up_kernel(pid, flavor, _, buf, size):
+            launchd = {"unique": 1, "parent": 0, "parent_pid": 0}
+            entry = programs.get(pid, launchd)
+            if flavor == self.lab["PROC_PIDT_SHORTBSDINFO"]:
+                struct.pack_into("=I", buf, 4, entry["parent_pid"])
+            else:
+                struct.pack_into("=QQ", buf, 16, entry["unique"], entry["parent"])
+            return size
+
+        kernel = mock.Mock(proc_pidinfo=made_up_kernel) if starter_gone else self.lab["LIB"]
+        refusal = None
+        with mock.patch.dict(
+            self.lab, LIB=kernel, signal_process=recorder, processes=lambda: (dict(programs), set()),
+            process=lambda pid, **_: programs.get(pid), host_records=lambda _: (), save=lambda *_: None,
+            launch_environment=lambda pid: markers if pid == service else set(), root_in_use=lambda *_: False,
+            lab_lock=lambda *_: nullcontext((None, manifest, None)), private_dir=lambda _: [1, 2],
+            sandbox_ids=lambda _: {},
+        ), redirect_stdout(io.StringIO()):
+            try:
+                self.lab["end"](root.parent, root)
+            except OutsideTheLab:
+                pass
+            except self.lab["Refused"] as error:
+                refusal = str(error)
+        self.assertEqual(recorded, [], "end would have signalled a program outside the lab")
+        self.assertIn(message, str(refusal))
+        self.assertNotIn("ending", manifest)
+
+    def test_end_refuses_a_record_that_tracks_launchd(self):
+        self.assert_end_refuses_wrong_record(
+            {"tracked": [{"pid": 1, "unique": 1, "parent": 600}]}, "older than the lab's service")
+
+    def test_end_refuses_a_record_whose_service_is_launchd(self):
+        # No program has this PID any more, so the service itself cannot show that the record is wrong.
+        self.assert_end_refuses_wrong_record(
+            {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it")
+
+    def test_end_finds_launchd_above_a_program_whose_starter_is_gone(self):
+        self.assert_end_refuses_wrong_record(
+            {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it",
+            starter_gone=True)
+
+    def test_own_ancestry_reads_launchd_above_a_program_that_it_adopted(self):
+        kernel, dead_starter, launchd = self.lab["LIB"], 2**63, 2**63 + 1
+        adopted = []
+
+        def answer(pid, flavor, arg, buf, size):
+            result = kernel.proc_pidinfo(pid, flavor, arg, buf, size)
+            if flavor == self.lab["PROC_PIDUNIQIDENTIFIERINFO"]:
+                info = ctypes.create_string_buffer(self.lab["SHORT_INFO_SIZE"])
+                kernel.proc_pidinfo(pid, self.lab["PROC_PIDT_SHORTBSDINFO"], arg, info, len(info))
+                if pid == 1:
+                    # Not its real ID, so only reading PID 1 can find it.
+                    struct.pack_into("=Q", buf, 16, launchd)
+                elif struct.unpack_from("=I", info, 4) == (1,):
+                    # A program keeps its starter's unique ID when launchd adopts it.
+                    struct.pack_into("=Q", buf, 24, dead_starter)
+                    adopted.append(pid)
+            return result
+
+        with mock.patch.dict(self.lab, LIB=mock.Mock(proc_pidinfo=answer)):
+            found = self.lab["own_ancestry"]()
+        self.assertEqual(len(adopted), 1)
+        self.assertIn(launchd, found, "launchd is missing above a program that it adopted")
 
     def test_end_only_verified_lab_with_detached_host(self):
         first, daemon, host = self.start_lab()
@@ -151,7 +314,11 @@ class OwnedLabTest(unittest.TestCase):
         manifest = first / "lab.json"
         original = manifest.read_text()
         stale = json.loads(original)
-        stale["process"]["unique"] += 1
+        # A finished stand-in. The next number after the service's own could be anybody's program.
+        finished = subprocess.Popen([sys.executable, self.fixture, "host"])
+        stale["process"]["unique"] = self.stand_in(finished.pid)["unique"]
+        finished.kill()
+        finished.wait()
         manifest.write_text(json.dumps(stale))
         try:
             self.assertIn("identity", self.call("end", first, ok=False))
