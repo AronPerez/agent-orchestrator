@@ -96,7 +96,7 @@ func (s *Service) queueWithoutAgent(ctx context.Context, record domain.SessionRe
 func (s *Service) awaitAgentlessSaves(id domain.SessionID) {
 	queue := s.agentlessQueue(id)
 	queue.mu.Lock()
-	defer queue.mu.Unlock()
+	queue.mu.Unlock() //nolint:gocritic,staticcheck // Waiting for the lock is all it does.
 }
 
 // beginAppendWhileWaking counts a message being saved, as for a sleeping chat,
@@ -114,7 +114,8 @@ func (s *Service) beginAppendWhileWaking(id domain.SessionID) bool {
 func (s *Service) finishAgentlessAppend(id domain.SessionID) {
 	s.wakeMu.Lock()
 	defer s.wakeMu.Unlock()
-	if s.hibernatedAppends[id]--; s.hibernatedAppends[id] <= 0 {
+	s.hibernatedAppends[id]--
+	if s.hibernatedAppends[id] <= 0 {
 		delete(s.hibernatedAppends, id)
 	}
 }
