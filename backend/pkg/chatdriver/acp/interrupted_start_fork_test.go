@@ -125,7 +125,21 @@ func (startRuntime) ProbeFencedRuntime(context.Context, ports.FencedRuntimeRef) 
 
 type startWorkspace struct {
 	ports.Workspace
+	ports.WorkspaceTransfer
 	path string
+}
+
+func (startWorkspace) CheckTransfer(_ context.Context, info ports.WorkspaceInfo) (string, error) {
+	return info.Branch, nil
+}
+func (startWorkspace) StashUncommitted(context.Context, ports.WorkspaceInfo) (string, error) {
+	return "", nil
+}
+func (startWorkspace) BundleTransfer(context.Context, ports.WorkspaceInfo, string, string, string) (string, bool, bool, error) {
+	return "1111111111111111111111111111111111111111", false, false, nil
+}
+func (startWorkspace) RevParse(context.Context, string, string) (string, error) {
+	return "1111111111111111111111111111111111111111", nil
 }
 
 func (w startWorkspace) Create(_ context.Context, cfg ports.WorkspaceConfig) (ports.WorkspaceInfo, error) {

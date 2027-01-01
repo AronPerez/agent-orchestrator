@@ -151,3 +151,33 @@ func TestAStopOfALivingChatIsUnchanged(t *testing.T) {
 	}
 	s.resume()
 }
+
+func TestMovingALostAgentKeepsItsRealQueue(t *testing.T) {
+	for name, untold := range map[string]bool{"refused": true, "stopped": false} {
+		t.Run(name, func(t *testing.T) {
+			s, _, waiting := (lostAgent{whileRunning: true, untold: untold}).loseHost(t)
+			transfer, err := s.manager.PrepareTransfer(t.Context(), s.session, "trfirst00", domain.SessionTransferDestination{HostID: "other", ProjectID: "project"}, true)
+			if untold {
+				if !errors.Is(err, sessionmanager.ErrRestartRequired) {
+					t.Fatalf("move = %v, want restart required", err)
+				}
+				s.waitForTurns(domain.TurnStateRunning, domain.TurnStateQueued)
+				if got := s.statusOf(domain.ActivityKindApproval); got != domain.ActivityStatusPending {
+					t.Errorf("question = %s, want pending", got)
+				}
+				s.requireCarriedReport(waiting, false)
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(transfer.QueuedMessages) != 1 || transfer.QueuedMessages[0].Text != "second" {
+				t.Fatalf("moved queue = %+v", transfer.QueuedMessages)
+			}
+			s.expectLost("after the move", domain.ActivityStatusFailed, domain.ActivityExited)
+			if turns := s.turns(); len(turns) != 2 || turns[0].State != domain.TurnStateFailed {
+				t.Fatalf("turns = %+v", turns)
+			}
+		})
+	}
+}
