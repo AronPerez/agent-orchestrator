@@ -1,18 +1,24 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/storage/sqlite"
 )
 
@@ -23,6 +29,7 @@ func testStartupStatus(t *testing.T) (*startupStatus, string) {
 	s.now = func() time.Time {
 		return time.Date(2026, 12, 31, 12, 40, 37, 5e8, time.FixedZone("PDT", -7*60*60))
 	}
+	t.Cleanup(s.clear)
 	return s, filepath.Join(dir, "starting.json")
 }
 
@@ -78,8 +85,9 @@ func TestStartupStatusClearsWhenTheCopyFinishes(t *testing.T) {
 
 func TestStartupStatusClearRemovesOnlyItsOwnFile(t *testing.T) {
 	s, path := testStartupStatus(t)
-	other := *s
+	other := newStartupStatus(filepath.Join(filepath.Dir(path), "running.json"), nil)
 	other.pid = s.pid + 1
+	t.Cleanup(other.clear)
 	other.reportCopy(sqlite.UpdateCopyProgress{})
 
 	s.clear()
@@ -123,6 +131,7 @@ func TestStartupStatusLogsAFailedWriteOnce(t *testing.T) {
 	var logs bytes.Buffer
 	dir := filepath.Join(t.TempDir(), "missing")
 	s := newStartupStatus(filepath.Join(dir, "running.json"), slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(s.clear)
 
 	for done := range int64(3) {
 		s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: done, Total: 3})
@@ -136,4 +145,118 @@ func TestStartupStatusLogsAFailedWriteOnce(t *testing.T) {
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a failed write created %s: stat error = %v", dir, err)
 	}
+}
+
+func requireNoStartupStatus(t *testing.T, path, when string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("status file %s: stat error = %v, want not exist", when, err)
+	}
+}
+
+// The desktop app ignores a status older than 15 seconds
+// (STARTUP_PROGRESS_FRESH_MS in frontend/src/shared/daemon-startup-status.ts).
+func TestStartupStatusStaysFreshInASilentStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, path := testStartupStatus(t)
+		s.now = time.Now
+		for copyNumber := range 2 {
+			s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 40, Total: 100})
+			for silent := range 120 {
+				time.Sleep(time.Second)
+				got := readStartupStatus(t, path)
+				updatedAt, err := time.Parse(time.RFC3339, got["updatedAt"].(string))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if age := time.Since(updatedAt); age > 15*time.Second || got["percent"] != float64(40) {
+					t.Fatalf("copy %d, silent for %ds: status is %s old with percent %v, want at most 15s and 40", copyNumber+1, silent+1, age, got["percent"])
+				}
+			}
+			s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 100, Total: 100, Finished: true})
+			time.Sleep(time.Minute)
+			requireNoStartupStatus(t, path, "a minute after the copy finished")
+		}
+	})
+}
+
+// On the fake clock the heartbeat and clear wake at the same instant, so every
+// round is a real race between the two.
+func TestStartupStatusHeartbeatNeverWritesAfterClear(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, path := testStartupStatus(t)
+		for range 2000 {
+			s.reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 40, Total: 100})
+			time.Sleep(startupHeartbeat)
+			s.clear()
+			requireNoStartupStatus(t, path, "when clear returned")
+			synctest.Wait()
+			requireNoStartupStatus(t, path, "once the heartbeat had run")
+		}
+	})
+}
+
+func TestStartupStatusRemovesOnlyAnExitedProcessesFile(t *testing.T) {
+	if dataDir := os.Getenv("AO_STARTUP_STATUS_COPIER"); dataDir != "" {
+		lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		newStartupStatus(os.Getenv("AO_STARTUP_STATUS_RUN_FILE"), nil).reportCopy(sqlite.UpdateCopyProgress{Method: "copy", Done: 40, Total: 100})
+		fmt.Println("copying")
+		_, _ = io.Copy(io.Discard, os.Stdin) // until killed, or until the parent test is gone
+		runtime.KeepAlive(lock)
+		os.Exit(0)
+	}
+
+	s, path := testStartupStatus(t)
+	dataDir := t.TempDir()
+	copier := exec.Command(os.Args[0], "-test.run=^TestStartupStatusRemovesOnlyAnExitedProcessesFile$")
+	copier.Env = append(os.Environ(), "AO_STARTUP_STATUS_COPIER="+dataDir, "AO_STARTUP_STATUS_RUN_FILE="+filepath.Join(filepath.Dir(path), "running.json"))
+	stdout, err := copier.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := copier.StdinPipe(); err != nil {
+		t.Fatal(err)
+	}
+	if err := copier.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = copier.Process.Kill(); _ = copier.Wait() })
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); strings.TrimSpace(line) != "copying" {
+		t.Fatalf("copier reported %q (%v), want copying", line, err)
+	}
+	requireCopiersFile := func(when string) {
+		t.Helper()
+		if got := readStartupStatus(t, path); got["pid"] != float64(copier.Process.Pid) {
+			t.Fatalf("status file %s = %v, want the copier's", when, got)
+		}
+	}
+
+	if _, err := lockDataDir(t.Context(), dataDir, 50*time.Millisecond, slog.New(slog.DiscardHandler)); !errors.Is(err, datadirlock.ErrLocked) {
+		t.Fatalf("lock the copier's data dir = %v, want ErrLocked", err)
+	}
+	otherLock, err := datadirlock.Acquire(t.Context(), t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = otherLock.Release() })
+	s.clearLeftover(otherLock)
+	requireCopiersFile("after a daemon with another data dir started beside a running copy")
+
+	if err := copier.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = copier.Wait()
+	s.clearLeftover(nil)
+	requireCopiersFile("after a daemon without a lock started")
+
+	lock, err := lockDataDir(t.Context(), dataDir, 5*time.Second, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
+	s.clearLeftover(lock)
+	requireNoStartupStatus(t, path, "once the next daemon held the killed one's data dir")
 }
