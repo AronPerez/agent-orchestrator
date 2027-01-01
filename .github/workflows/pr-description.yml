@@ -1,0 +1,41 @@
+name: PR description
+
+# Checks that a pull request into develop follows .github/pull_request_template.md.
+# It reads the event file and git only: no secret, no API call and no install, so a
+# GitHub API fault cannot block a merge. The description is untrusted text: the script
+# reads it from the event file, and it never appears in a run line.
+
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, edited, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  description:
+    name: PR description
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The merge commit and its first parent: their difference is the pull request.
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            scripts
+
+      - name: Test the check
+        run: node --test scripts/check-pr-description.test.mjs
+
+      - name: Check the description
+        run: |
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/changed-files.txt"
+          node scripts/check-pr-description.mjs "$GITHUB_EVENT_PATH" "$RUNNER_TEMP/changed-files.txt"

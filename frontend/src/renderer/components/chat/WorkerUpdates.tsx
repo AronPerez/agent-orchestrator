@@ -596,7 +596,7 @@ function WorkerUpdateRow({ update, initiallyOpen = false, threaded = false, time
 								<span className="min-w-0 font-medium text-foreground">{name}</span>
 							)}
 							{state ? (
-								<span className={cn("shrink-0 text-caption", attention ? "font-medium text-status-in-review" : "text-passive")}>{state.label}</span>
+								<span className={cn("shrink-0 text-caption", attention ? "font-medium text-status-in-review-text" : "text-passive")}>{state.label}</span>
 							) : null}
 						</span>
 						<span className="block min-w-0 truncate text-caption transition-colors group-hover:text-foreground">{headline}</span>
@@ -640,7 +640,7 @@ function WorkerUpdateRow({ update, initiallyOpen = false, threaded = false, time
 					className="flex h-full min-w-0 flex-1 items-center gap-2 rounded"
 				>
 					{state ? (
-						<span className={cn("shrink-0", attention && "font-medium text-status-in-review")}>{state.label}</span>
+						<span className={cn("shrink-0", attention && "font-medium text-status-in-review-text")}>{state.label}</span>
 					) : null}
 					<span className="min-w-0 flex-1 truncate transition-colors group-hover:text-foreground">{headline}</span>
 					<span className="shrink-0 tabular-nums">{(timeOnly ? formatTime : formatMessageTimestamp)(update.createdAt)}</span>
@@ -710,7 +710,7 @@ export function ReportsLine({ updates, open, onOpenChange }: {
 				<span className="flex min-w-0 items-baseline gap-2 text-xs">
 					<span className="truncate font-medium text-foreground">{t("chat.reports.count", { count: updates.length })}</span>
 					{needsYou > 0 ? (
-						<span className="shrink-0 font-medium text-status-in-review">{t("chat.reports.needsYou", { count: needsYou })}</span>
+						<span className="shrink-0 font-medium text-status-in-review-text">{t("chat.reports.needsYou", { count: needsYou })}</span>
 					) : null}
 				</span>
 				<ChevronRight aria-hidden="true" className={cn("size-icon-xs shrink-0 text-passive transition-transform group-hover/run:text-muted-foreground motion-reduce:transition-none", open && "rotate-90")} />

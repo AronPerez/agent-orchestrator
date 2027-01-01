@@ -1,12 +1,14 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { compile } from "tailwindcss";
 import { describe, expect, it } from "vitest";
 import { contrastRatio, overlay, withAlpha } from "./theme-color";
 import { THEMES } from "./theme-palettes";
 import { buildThemeStylesheet, deriveThemeTokens } from "./theme-tokens";
 
 const tokensCss = readFileSync(resolve(__dirname, "../../styles/tokens.css"), "utf8");
+const stylesCss = readFileSync(resolve(__dirname, "../styles.css"), "utf8");
 
 describe("theme tokens", () => {
 	it.each([
@@ -112,6 +114,39 @@ describe("theme tokens", () => {
 		expect([...tokensCss.matchAll(/--color-status-merged: (#\w+);/g)].map((match) => match[1])).toEqual(
 			(["dark", "light"] as const).map((mode) => deriveThemeTokens(THEMES[0][mode], mode)["--color-status-merged"]),
 		);
+	});
+
+	it("gives amber words their own readable shade in Orchestrate's light mode, and today's amber everywhere else", async () => {
+		// The variable the class reads, compiled from the app's own @theme block.
+		const theme = stylesCss.match(/@theme inline \{[\s\S]*?\n\}/)![0];
+		const utility = (await compile(`${theme}\n@tailwind utilities;`)).build(["text-status-in-review-text"]);
+		const variable = utility.match(/color: var\((--[\w-]+)\)/)?.[1] ?? "no such class";
+		const values = [...tokensCss.matchAll(new RegExp(`${variable}: ([^;]+);`, "g"))].map((match) => match[1]);
+		const [dark, light] = values;
+		expect(values).toHaveLength(2);
+		expect(dark).toBe("var(--color-status-in-review)");
+
+		const p = THEMES[0].light;
+		const amber = tokensCss.match(/data-theme="light"\] \{[\s\S]*?--color-status-in-review: (#\w+);/)![1];
+		const pressed = (surface: string) => overlay(withAlpha(p.text, 0.07), surface);
+		const surfaces = {
+			page: p.bg, card: p.panel, raised: p.element, sidebar: p.sidebar,
+			hovered: overlay(withAlpha(p.text, 0.04), p.sidebar), pressed: pressed(p.sidebar),
+			pickedAndHovered: overlay(withAlpha(p.text, 0.04), pressed(p.bg)),
+			tintOnPage: overlay(withAlpha(amber, 0.1), p.bg), tintOnCard: overlay(withAlpha(amber, 0.1), p.panel),
+		};
+		for (const [name, surface] of Object.entries(surfaces)) {
+			expect(contrastRatio(light, surface), name).toBeGreaterThanOrEqual(4.5);
+		}
+
+		for (const named of THEMES.slice(1)) {
+			for (const mode of ["dark", "light"] as const) {
+				const tokens = deriveThemeTokens(named[mode], mode);
+				expect(tokens[variable], `${named.id}/${mode}`).toBe(tokens["--color-status-in-review"]);
+			}
+		}
+		// The setup preview is drawn in one colour, so its words must not turn amber.
+		expect(stylesCss.match(/\.onboarding-preview-stage \{\n\t--schematic-[\s\S]*?\n\}/)![0]).toContain(`${variable}: var(--schematic-text);`);
 	});
 
 	it("resolves every derived value to a concrete hex color for xterm", () => {

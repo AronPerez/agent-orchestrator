@@ -71,7 +71,7 @@ function QueueRow({ task, position, backlog, held }: { task: BacklogTask; positi
 					<span className="truncate">{task.status === "starting" ? t("backlog.starting") : (backlogTaskTicket(task) ?? addedBy)}</span>
 					<span aria-hidden="true">·</span>
 					{hoursLeft !== undefined ? (
-						<span className="shrink-0 text-status-in-review">{t("backlog.expiresIn", { count: hoursLeft })}</span>
+						<span className="shrink-0 text-status-in-review-text">{t("backlog.expiresIn", { count: hoursLeft })}</span>
 					) : (
 						<span className="shrink-0 tabular-nums">{formatTimeCompact(task.createdAt)}</span>
 					)}

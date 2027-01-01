@@ -3957,7 +3957,7 @@ func (q *Queries) ProviderEventRetentionHead(ctx context.Context) (int64, error)
 
 const pruneProviderEventPayloadWindow = `-- name: PruneProviderEventPayloadWindow :execrows
 UPDATE conversation_provider_events
-SET payload_json = 'null'
+SET payload_json = 'null', id = id
 WHERE id IN (
     SELECT event.id
     FROM conversation_provider_events AS event
@@ -4033,6 +4033,7 @@ type PruneProviderEventPayloadWindowParams struct {
 	EndedBefore string
 }
 
+// Setting id makes SQLite insert the row again, which merges the pages this empties.
 func (q *Queries) PruneProviderEventPayloadWindow(ctx context.Context, arg PruneProviderEventPayloadWindowParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, pruneProviderEventPayloadWindow,
 		arg.AfterID,

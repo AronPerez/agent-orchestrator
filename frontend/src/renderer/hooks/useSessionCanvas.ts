@@ -186,9 +186,42 @@ export function useSessionCanvas(sessionId: string | undefined, enabled: boolean
 	const active = enabled && Boolean(sessionId);
 	useEffect(() => {
 		if (!active || !live || !sessionId) return;
-		return openCanvasStream(sessionId, () => {
-			void queryClient.invalidateQueries({ queryKey: sessionCanvasQueryKey(sessionId) });
+		const key = sessionCanvasQueryKey(sessionId);
+		let pendingReread = false;
+		let scheduled = false;
+		let disposed = false;
+		const invalidate = () => {
+			void queryClient.invalidateQueries({ queryKey: key, exact: true });
+		};
+		const requestRead = () => {
+			const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+			// TanStack Query joins invalidateQueries onto an in-flight first read (no data yet), so queue one read after it settles.
+			if (query?.state.fetchStatus === "fetching" && query.state.data === undefined) {
+				pendingReread = true;
+				return;
+			}
+			pendingReread = false;
+			invalidate();
+		};
+		const stopCache = queryClient.getQueryCache().subscribe((event) => {
+			if (disposed || !pendingReread || scheduled || event.type !== "updated") return;
+			if (event.query.queryKey[0] !== key[0] || event.query.queryKey[1] !== key[1]) return;
+			if (event.query.state.fetchStatus !== "idle") return;
+			scheduled = true;
+			queueMicrotask(() => {
+				scheduled = false;
+				if (disposed || !pendingReread) return;
+				pendingReread = false;
+				invalidate();
+			});
 		});
+		const stopStream = openCanvasStream(sessionId, requestRead);
+		return () => {
+			disposed = true;
+			pendingReread = false;
+			stopCache();
+			stopStream();
+		};
 	}, [active, live, queryClient, sessionId]);
 	return useQuery({
 		...sessionCanvasQueryOptions(sessionId ?? ""),

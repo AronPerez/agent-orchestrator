@@ -673,7 +673,7 @@ export type InspectorPullRequest = PRSummaryMetadata & {
 
 const prStateTone: Record<InspectorPullRequestState, string> = {
 	open: "border-border-strong bg-overlay text-muted-foreground",
-	draft: "border-status-in-review/35 bg-status-in-review/10 text-status-in-review",
+	draft: "border-status-in-review/35 bg-status-in-review/10 text-status-in-review-text",
 	merged: "border-border-strong bg-overlay text-status-merged",
 	closed: "border-error/40 bg-error/10 text-error",
 };

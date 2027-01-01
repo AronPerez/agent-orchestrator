@@ -611,9 +611,9 @@ describe("orchestrator worker updates", () => {
 		renderOrchestrator([report("t1", 1, `[${state}] [iOS pages](ao://sessions/proj/proj-286)\nTunnel or loopback?`), reply("t1", 2, "Looking.")]);
 
 		const line = screen.getByTestId("worker-reports");
-		expect(within(line).getByText("1 needs you")).toHaveClass("text-status-in-review");
+		expect(within(line).getByText("1 needs you")).toHaveClass("text-status-in-review-text");
 		await userEvent.click(within(line).getByRole("button"));
-		expect(within(screen.getByTestId("worker-update")).getByText(label)).toHaveClass("text-status-in-review");
+		expect(within(screen.getByTestId("worker-update")).getByText(label)).toHaveClass("text-status-in-review-text");
 	});
 
 	it("says it in amber on a row of its own, too", () => {
@@ -624,7 +624,7 @@ describe("orchestrator worker updates", () => {
 				</TooltipProvider>
 			</QueryClientProvider>,
 		);
-		expect(within(screen.getByTestId("worker-update")).getByText("needs you")).toHaveClass("text-status-in-review");
+		expect(within(screen.getByTestId("worker-update")).getByText("needs you")).toHaveClass("text-status-in-review-text");
 	});
 
 	it("draws only the reports sent with a human message that still need the user", async () => {

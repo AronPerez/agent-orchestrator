@@ -53,10 +53,11 @@ When showing or demoing frontend changes, run `ao preview [url]` from inside the
 To run, show, or check the desktop app, follow `.agents/skills/ao-desktop-dev/SKILL.md` by default: `npm run dev:warm`, then a launch with per-checkout isolated data and port, ready in about 30 s from a fresh worktree. For visual verification that needs the real app rather than `ao preview` or `dev:web`, run the checkout in an isolated worktree against scratch data. Never use the invoking working tree (it may hold unrelated uncommitted work) and never touch the user's real `~/.ao` data.
 
 ```bash
-git worktree add /tmp/ao-lab <branch>   # the PR branch under review
-cd /tmp/ao-lab/frontend
+SCRATCH=${AO_SCRATCH_ROOT:-/tmp}         # the machine's one place for scratch work
+git worktree add "$SCRATCH/ao-lab" <branch>   # the PR branch under review
+cd "$SCRATCH/ao-lab/frontend"
 npm run dev:warm                        # real install + predev outputs, cloned from caches when possible (see below)
-AO_DATA_DIR=/tmp/ao-lab-data ./node_modules/.bin/electron-forge start
+AO_DATA_DIR="$SCRATCH/ao-lab-data" ./node_modules/.bin/electron-forge start
 ```
 
 - **Run a real `npm ci`.** Symlinking another checkout's `node_modules` makes React resolve from two physical paths and shares the Vite optimizer cache across checkouts: the symptom is a black window with `Invalid hook call` / `useSyncExternalStore` errors in the renderer console. It also writes `.vite/deps` output into the other checkout's tree.
@@ -223,6 +224,7 @@ Commit `openapi.yaml` and `frontend/src/api/schema.ts` together with the Go chan
 ## PR hygiene
 
 - For every PR, including API submissions, read the [PR description guide](.agents/skills/pr-description/SKILL.md). Give reviewers the decision, trade-off and proof in the first 30 seconds.
+- Keep the four headings of `.github/pull_request_template.md` in the PR body and fill in each one. The **PR description** check fails a PR into `develop` without them, or a ready screen change without a picture. [CONTRIBUTING.md](CONTRIBUTING.md#the-pr-description-check) has the rules.
 - Open PRs as drafts while you are still working on them. CI and AI review feedback on unfinished work mostly tells you things you already know, which clutters your context and spends shared runner time and review budget. Moving a PR to ready is your own call, with no need to ask: do it once you are satisfied the work is complete and outside feedback would tell you something new. If that feedback leads to major rework, the PR can go back to draft.
 - Before handing over a PR, run the CI jobs for the areas you touched locally, with the workflow's commands, pinned runtimes and complete suites, not only focused tests. Fix failures and rerun the affected suites, then address remote failures when reported. If a job cannot run locally (another OS, Docker, credentials), say exactly which one and leave verification to CI. Never label it locally passed. Never run publishing or a production deployment as a validation step.
 - Branch from `main` unless explicitly continuing an existing PR.

@@ -396,13 +396,13 @@ export function DecisionCallActions({
 				/>
 			) : null}
 			{hold === "unconfirmed" && decisionAcceptsAnswer(call) ? (
-				<p ref={checkNotice} role="status" data-decision-recheck="" data-call-id={call.id} data-check-kind="answer" data-seen={seen} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+				<p ref={checkNotice} role="status" data-decision-recheck="" data-call-id={call.id} data-check-kind="answer" data-seen={seen} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review-text">
 					<span>{t("decisions.answerUnconfirmed")}</span>
 					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void onRecheck()}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
 			) : null}
 			{lost.kinds.size > 0 ? (
-				<p ref={checkNotice} role="status" data-call-id={call.id} data-check-kind={[...lost.kinds].at(-1)} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review">
+				<p ref={checkNotice} role="status" data-call-id={call.id} data-check-kind={[...lost.kinds].at(-1)} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-status-in-review-text">
 					<span>{t("decisions.changeUnconfirmed")}</span>
 					{onRecheck ? <Button type="button" size="sm" variant="secondary" onClick={() => void checkLost()}>{t("decisions.checkAgain")}</Button> : null}
 				</p>
@@ -956,7 +956,7 @@ function OutcomeForm({ forEntry, busy, unchecked, onRecord }: { forEntry?: strin
 					{errors.link ? <p id={`${id}-link-error`} className="text-caption text-destructive">{errors.link}</p> : null}
 				</div>
 			</fieldset>
-			{answerChanged ? <p role="status" className="text-caption text-status-in-review">{t("decisions.outcomeAnswerChanged")}</p> : null}
+			{answerChanged ? <p role="status" className="text-caption text-status-in-review-text">{t("decisions.outcomeAnswerChanged")}</p> : null}
 			<div>
 				<Button type="submit" variant="secondary" size="sm" disabled={busy || unchecked} aria-busy={busy || undefined} onClick={onFirstClick()}>
 					{t("decisions.recordOutcome")}

@@ -136,7 +136,7 @@ function ProjectQueue({ entry }: { entry: QueueProject }) {
 									<span className="block truncate text-xs text-foreground">{backlogTaskTitle(task)}</span>
 									{task.errorMessage ? <span className="block break-words text-caption text-destructive">{task.errorMessage}</span> : null}
 								</span>
-								<span className={hoursLeft !== undefined ? "shrink-0 text-caption tabular-nums text-status-in-review" : "shrink-0 text-caption tabular-nums text-passive"}>
+								<span className={hoursLeft !== undefined ? "shrink-0 text-caption tabular-nums text-status-in-review-text" : "shrink-0 text-caption tabular-nums text-passive"}>
 									{hoursLeft !== undefined ? t("backlog.expiresIn", { count: hoursLeft }) : formatTimeCompact(task.createdAt)}
 								</span>
 								<span className="shrink-0 opacity-0 focus-within:opacity-100 group-hover:opacity-100 has-[[data-state=open]]:opacity-100">

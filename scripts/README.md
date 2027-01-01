@@ -13,9 +13,43 @@ scripts/ao-lab.sh clean "$lab_root"
 ```
 
 Use the exact canonical root printed by `start`. The lab gets its own home, data
-directory, run file and loopback port under the system temp directory. The
-registration and log stay in that root after `end`. Set `AO_LAB_PARENT` to an
-existing mode-0700 canonical directory inside `/tmp` to use a separate registry.
+directory, run file and loopback port under the system temp directory, or under
+the scratch root if you name one. The registration and log stay in that root
+after `end`. Set `AO_LAB_PARENT` to an existing mode-0700 canonical directory
+inside `/tmp` or the scratch root to use a separate registry.
+
+### Keep labs on another drive
+
+Set `AO_SCRATCH_ROOT` to one existing folder, for example on a data drive. Labs
+then go to `$AO_SCRATCH_ROOT/ao-labs-<uid>`, and `AO_LAB_PARENT` may name a
+registry anywhere under that root. Registries under `/tmp` keep working, and
+without the setting nothing changes.
+
+- The root and every folder between it and the registry must be yours and not
+  writable by other users. The path must not go through a link.
+- The root must not overlap `~/.ao`, or a folder that `~/.ao` or `~/.ao/data`
+  links to.
+- The drive must be local and must not ignore file ownership. External drives
+  often do. Turn it off in Finder > Get Info > "Ignore ownership on this volume".
+- `start` refuses a registry inside a repository or worktree.
+- `start` refuses a registry path longer than 67 bytes. macOS limits a socket
+  path to 103 bytes, and the service keeps two sockets in the lab. Two agents
+  keep longer ones, which nothing checks: for Prime Agent use at most 47 bytes,
+  for Pi at most 53 minus the length of the session ID.
+
+Only the current root counts. To reach labs made before the setting changed,
+name the old place for that one command:
+
+```sh
+AO_LAB_PARENT="/private/tmp/ao-labs-$(id -u)" scripts/ao-lab.sh list
+AO_SCRATCH_ROOT="$old_root" AO_LAB_PARENT="$old_root/ao-labs-$(id -u)" scripts/ao-lab.sh end "$lab_root"
+```
+
+If a drive was disconnected while it held labs, `end` and `clean` can refuse
+them afterwards, because macOS may give the drive a new device number. Nothing
+is deleted. Check that no process uses the lab, then remove its folder yourself.
+
+### What teardown and cleanup check
 
 Teardown checks the registered launch and the identity of owned descendants,
 including chat and PTY hosts that start separate process sessions. An

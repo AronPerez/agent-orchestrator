@@ -2858,7 +2858,8 @@ FROM (
 
 -- name: PruneProviderEventPayloadWindow :execrows
 UPDATE conversation_provider_events
-SET payload_json = 'null'
+-- Setting id makes SQLite insert the row again, which merges the pages this empties.
+SET payload_json = 'null', id = id
 WHERE id IN (
     SELECT event.id
     FROM conversation_provider_events AS event
