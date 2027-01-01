@@ -58,7 +58,7 @@ func (s *Store) EditOrchestratorFollowUp(ctx context.Context, before, after doma
 }
 
 func refuseSamePRWatch(ctx context.Context, q *gen.Queries, f domain.OrchestratorFollowUp) error {
-	open, err := q.ListAllOpenOrchestratorPRWatches(ctx)
+	open, err := q.ListOpenOrchestratorPRWatchesByProject(ctx, string(f.ProjectID))
 	if err != nil {
 		return err
 	}

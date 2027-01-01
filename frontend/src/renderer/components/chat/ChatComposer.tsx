@@ -1409,7 +1409,7 @@ export const ChatComposer = memo(function ChatComposer({
 		const onFlush = () => flushPendingDraftPersist();
 		const onBeforeUnload = (event: BeforeUnloadEvent) => {
 			flushPendingDraftPersist();
-			const windowRisks = flushAndGetWindowChatDraftRisks();
+			const windowRisks = flushAndGetWindowChatDraftRisks({ unload: true });
 			if (windowRisks.length === 0) return;
 			aoBridge.app?.setChatDraftRisk?.(windowRisks, chatDraftDialogCopy(windowRisks));
 			event.preventDefault();
@@ -1771,6 +1771,7 @@ export const ChatComposer = memo(function ChatComposer({
 					pullRequests: t("mention.section.pullRequests"),
 					artifacts: t("artifacts.title"),
 					people: t("composerMenu.people"),
+					orchestrators: t("mention.section.orchestrators"),
 					sessionCount: (count) => t("composerMenu.sessionCount", { count }),
 					artifactCount: (count) => t("composerMenu.artifactCount", { count }),
 				},
@@ -5214,7 +5215,7 @@ export const ChatComposer = memo(function ChatComposer({
 					</div>
 					</SwarmModeContext.Provider>
 
-					<div role="group" aria-label="Send message controls" className={cn("ml-auto flex h-7 shrink-0 items-center", dictating ? "gap-1" : "gap-2")}>
+					<div role="group" aria-label="Send message controls" className="ml-auto flex h-7 shrink-0 items-center gap-2">
 						{/* Where the approval picker stands when Swarm is off. */}
 						{swarmOn ? (
 							<ModePill

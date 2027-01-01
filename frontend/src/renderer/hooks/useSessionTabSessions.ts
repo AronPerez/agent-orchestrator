@@ -3,6 +3,7 @@ import { useMemo } from "react";
 import { sessionUiKey } from "../lib/hosts";
 import { opensInPanel } from "../lib/session-panel";
 import type { WorkspaceSession, WorkspaceSummary } from "../types/workspace";
+import { useCloudCp } from "./useCloudCp";
 import { useCloudOrg } from "./useCloudOrg";
 import { toCloudWorkspaceSession, useCloudProjectsQuery, useCloudSessionsQuery, useSharedCloudWorkspacesQuery, useRemoteWorkspaces, workspaceQueryOptions } from "./useWorkspaceQuery";
 
@@ -29,6 +30,7 @@ export function useSessionTabSessions(ids: readonly string[]): { sessions: reado
 	const cloudSessions = useCloudSessionsQuery({ enabled: needsCloud, subscribed: needsCloud });
 	const shared = useSharedCloudWorkspacesQuery({ enabled: needsCloud, subscribed: needsCloud });
 	const { org, ready } = useCloudOrg();
+	const { loading: cloudLoading } = useCloudCp();
 	const sessions = useMemo(() => {
 		if (!needsCloud || !ready) return localSessions;
 		const wanted = new Set(key.split("\n"));
@@ -52,5 +54,5 @@ export function useSessionTabSessions(ids: readonly string[]): { sessions: reado
 		}
 		return extra.length > 0 ? [...localSessions, ...extra] : localSessions;
 	}, [cloudProjects.data, cloudSessions.data, key, localSessions, needsCloud, org?.id, ready, shared.data]);
-	return { sessions, pending: ids.length > 0 && (local.isPending || (ids.some((id) => id.startsWith("remote:")) && remote.pendingHostIds.length > 0) || (needsCloud && (cloudProjects.isLoading || cloudSessions.isLoading || shared.isLoading))) };
+	return { sessions, pending: ids.length > 0 && (local.data === undefined || (ids.some((id) => id.startsWith("remote:")) && remote.pendingHostIds.length > 0) || (needsCloud && (cloudLoading || (ready && [cloudProjects, cloudSessions, shared].some((list) => list.data === undefined))))) };
 }
