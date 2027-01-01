@@ -53,10 +53,11 @@ When showing or demoing frontend changes, run `ao preview [url]` from inside the
 To run, show, or check the desktop app, follow `.agents/skills/ao-desktop-dev/SKILL.md` by default: `npm run dev:warm`, then a launch with per-checkout isolated data and port, ready in about 30 s from a fresh worktree. For visual verification that needs the real app rather than `ao preview` or `dev:web`, run the checkout in an isolated worktree against scratch data. Never use the invoking working tree (it may hold unrelated uncommitted work) and never touch the user's real `~/.ao` data.
 
 ```bash
-git worktree add /tmp/ao-lab <branch>   # the PR branch under review
-cd /tmp/ao-lab/frontend
+SCRATCH=${AO_SCRATCH_ROOT:-/tmp}         # the machine's one place for scratch work
+git worktree add "$SCRATCH/ao-lab" <branch>   # the PR branch under review
+cd "$SCRATCH/ao-lab/frontend"
 npm run dev:warm                        # real install + predev outputs, cloned from caches when possible (see below)
-AO_DATA_DIR=/tmp/ao-lab-data ./node_modules/.bin/electron-forge start
+AO_DATA_DIR="$SCRATCH/ao-lab-data" ./node_modules/.bin/electron-forge start
 ```
 
 - **Run a real `npm ci`.** Symlinking another checkout's `node_modules` makes React resolve from two physical paths and shares the Vite optimizer cache across checkouts: the symptom is a black window with `Invalid hook call` / `useSyncExternalStore` errors in the renderer console. It also writes `.vite/deps` output into the other checkout's tree.

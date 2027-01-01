@@ -7,8 +7,10 @@ import io
 import json
 import os
 import pathlib
+import pwd
 import runpy
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -18,6 +20,9 @@ import unittest
 from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().with_name("ao-lab.sh")
+# For tests that start programs and really end them: only on GitHub's throwaway machine.
+hosted_only = unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") == "true",
+                                  "starts and really ends programs, so it runs on GitHub only")
 
 # end signals real programs on the computer that runs these tests. This starts end and clean with a gate in
 # front of every signal: a program that the test did not start gets none, and the command stops there with its
@@ -105,6 +110,7 @@ class OwnedLabTest(unittest.TestCase):
         (self.parent / "registry").mkdir(mode=0o700)
         self.env = dict(os.environ, AO_LAB_PARENT=str(self.parent / "registry"), HOME=str(self.home),
                         AO_DATA_DIR=str(self.parent / "data"), AO_RUN_FILE=str(self.parent / "running.json"))
+        self.env.pop("AO_SCRATCH_ROOT", None)
         self.fixture = self.parent / "fixture"
         self.fixture.write_text(f"#!{sys.executable}\n{FIXTURE}")
         self.fixture.chmod(0o700)
@@ -124,8 +130,10 @@ class OwnedLabTest(unittest.TestCase):
         self.stand_ins.add(identity["unique"])
         return identity
 
-    def call(self, *args, ok=True, registry=None):
+    def call(self, *args, ok=True, registry=None, scratch=None):
         env = self.env if registry is None else dict(self.env, AO_LAB_PARENT=str(registry))
+        if scratch is not None:
+            env = dict(env, AO_SCRATCH_ROOT=str(scratch))
         command = ["/bin/bash", SCRIPT, *args]
         if args[0] in ("end", "clean"):
             command = [sys.executable, "-I", "-c", GATE, SCRIPT.with_suffix(".py"),
@@ -135,8 +143,8 @@ class OwnedLabTest(unittest.TestCase):
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout + result.stderr
 
-    def start_lab(self, registry=None):
-        output = self.call("start", "--", self.fixture, "daemon", registry=registry)
+    def start_lab(self, registry=None, scratch=None):
+        output = self.call("start", "--", self.fixture, "daemon", registry=registry, scratch=scratch)
         root = pathlib.Path(output.strip().removeprefix("Registered isolated lab at "))
         pids = root / "data" / "fixture-pids"
         for _ in range(100):
@@ -160,6 +168,19 @@ class OwnedLabTest(unittest.TestCase):
             while (current := self.process(identity["pid"])) and current["unique"] == identity["unique"]:
                 self.assertLess(time.monotonic(), deadline, "synthetic process survived fixture teardown")
                 time.sleep(0.02)
+
+    def outside_root(self):
+        # The per-user temp folder is outside /tmp on every Mac. The name is short
+        # because the lab's sockets must fit in 103 bytes below it.
+        user_temp = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], text=True).strip()
+        folder = tempfile.TemporaryDirectory(prefix="", dir=pathlib.Path(user_temp).resolve())
+        self.addCleanup(folder.cleanup)
+        return pathlib.Path(folder.name)
+
+    def private(self, *parts):
+        folder = pathlib.Path(*parts)
+        folder.mkdir(mode=0o700)
+        return folder
 
     def assert_running(self, *pids):
         for pid in pids:
@@ -927,6 +948,397 @@ for _ in range(600):
         self.assertIsNone(self.process(daemon))
         self.assertIsNone(self.process(host))
         self.assert_running(other_daemon, other_host)
+
+    @hosted_only
+    def test_named_scratch_root_runs_a_lab(self):
+        scratch = self.outside_root()
+        # The longest registry path that start accepts, so the socket below is exactly at the limit.
+        registry = self.private(scratch, "r" * (67 - len(os.fsencode(scratch)) - 1))
+        far, far_daemon, far_host = self.start_lab(registry, scratch)
+        near, near_daemon, near_host = self.start_lab()
+        self.assertEqual(far.parent, registry)
+
+        endpoint = far / "data" / "run" / "fx-herdr.sock"
+        endpoint.parent.mkdir()
+        self.assertEqual(len(os.fsencode(endpoint)), 103)
+        with socket.socket(socket.AF_UNIX) as listener:
+            listener.bind(str(endpoint))
+        endpoint.unlink()
+
+        # Without the root that placed it, no command reaches the lab.
+        other_root = self.private(scratch, "other")
+        for command in (["list"], ["end", far], ["clean", "--dry-run", far]):
+            self.assertEqual(self.call(*command, ok=False, registry=registry),
+                             "Refusing: lab registry must be a canonical directory inside system temp\n")
+            self.assertIn("AO_SCRATCH_ROOT", self.call(*command, ok=False, registry=registry, scratch=other_root))
+        # The registration holds the path as text, so another spelling of the same folder is refused.
+        respelled, respelled_root = (pathlib.Path("/System/Volumes/Data") / path.relative_to("/")
+                                     for path in (registry, scratch))
+        self.assertTrue(os.path.samefile(respelled, registry))
+        registration = (far / "lab.json").read_bytes()
+        for command in (["end"], ["clean", "--dry-run"], ["clean"]):
+            self.assertIn(f"Use the path the lab was started with: {far}", self.call(
+                *command, respelled / far.name, ok=False, registry=respelled, scratch=respelled_root))
+        self.assertEqual((far / "lab.json").read_bytes(), registration)
+        self.assertTrue((far / "data" / "evidence").is_file())
+        self.assert_running(far_daemon, far_host)
+
+        self.assertIn(str(far / "data"), self.call("list", registry=registry, scratch=scratch))
+        self.assertIn("No identified lab process left", self.call("end", far, registry=registry, scratch=scratch))
+        self.assertIsNone(self.process(far_daemon))
+        self.assertIsNone(self.process(far_host))
+        beside = scratch / "beside"
+        beside.write_text("not in a lab")
+        self.assertIn("data/evidence", self.call("clean", "--dry-run", far, registry=registry, scratch=scratch))
+        self.assertIn("Evidence kept", self.call("clean", far, registry=registry, scratch=scratch))
+        self.assertEqual(list((far / "data").iterdir()), [])
+        self.assertTrue((far / "daemon.log").is_file())
+        self.assertEqual(beside.read_text(), "not in a lab")
+        self.assert_running(near_daemon, near_host)
+
+    def start_lab_outside_system_temp(self):
+        scratch = self.outside_root()
+        return scratch, *self.start_lab(self.private(scratch, "r"), scratch)
+
+    @hosted_only
+    def test_end_and_clean_leave_a_lab_under_an_unnamed_root_alone(self):
+        near, near_daemon, near_host = self.start_lab()
+        _, far, far_daemon, far_host = self.start_lab_outside_system_temp()
+        files = {path: path.read_bytes() for path in far.rglob("*") if path.is_file()}
+        # These commands do not know the other lab's root.
+        self.assertIn("No identified lab process left", self.call("end", near))
+        self.assertIsNone(self.process(near_daemon))
+        self.assertIsNone(self.process(near_host))
+        self.assert_running(far_daemon, far_host)
+        self.call("clean", "--dry-run", near)
+        self.assertIn("Evidence kept", self.call("clean", near))
+        self.assert_running(far_daemon, far_host)
+        self.assertEqual({path: path.read_bytes() for path in far.rglob("*") if path.is_file()}, files)
+
+    @hosted_only
+    def test_end_refuses_a_false_claim_to_a_lab_outside_system_temp(self):
+        near, near_daemon, near_host = self.start_lab()
+        scratch, far, far_daemon, far_host = self.start_lab_outside_system_temp()
+        running = (near_daemon, near_host, far_daemon, far_host)
+        owner = json.loads((far / "lab.json").read_text())["owner"]
+
+        def refused_for(pid):
+            refusal = self.call("end", near, ok=False)
+            self.assertIn("incomplete process census", refusal)
+            unverified = json.loads(refusal.partition("Unverified PIDs: ")[2].partition("]")[0] + "]")
+            self.assertIn(pid, unverified)
+            self.assert_running(*running, pid)
+            return unverified
+
+        # The launcher exits at once, so the claimant has no living ancestor, like a detached lab host.
+        launcher = ("import subprocess, sys; print(subprocess.Popen([sys.executable, sys.argv[1], 'host'], "
+                    "start_new_session=True, stdout=subprocess.DEVNULL).pid)")
+        link = scratch / "link"
+        link.symlink_to(far.parent, target_is_directory=True)
+        for claim, root, token in (("wrong token", far, "0" * 64), ("copied token", far, owner),
+                                   ("no registration", far.with_name("lab-unregistered"), owner),
+                                   ("link", link / far.name, owner)):
+            with self.subTest(claim=claim):
+                claimant = self.process(int(subprocess.check_output(
+                    [sys.executable, "-c", launcher, self.fixture], text=True, timeout=30,
+                    env={"AO_LAB_OWNER": token, "AO_DATA_DIR": str(root / "data"),
+                         "AO_RUN_FILE": str(root / "running.json")})))
+                self.addCleanup(self.reap_fixture, [claimant])
+                # The real neighbour is still recognised, so only the claim is refused.
+                self.assertNotIn(far_daemon, refused_for(claimant["pid"]))
+                self.reap_fixture([claimant])
+
+        marker = scratch / ".git"
+        for name, spoil, restore in (
+            ("other users can write", lambda: scratch.chmod(0o770), lambda: scratch.chmod(0o700)),
+            ("repository", marker.mkdir, marker.rmdir),
+        ):
+            with self.subTest(folder=name):
+                spoil()
+                refused_for(far_daemon)
+                restore()
+
+    @hosted_only
+    def test_lab_outside_system_temp_is_recognised_only_on_an_accepted_folder_and_drive(self):
+        near, _, _ = self.start_lab()
+        scratch, _, far_daemon, _ = self.start_lab_outside_system_temp()
+        identity = self.process(far_daemon)
+
+        def recognised(home):
+            places = {"HOME": str(home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+            with mock.patch.dict(os.environ, places):
+                return self.lab["registered_elsewhere"](near, identity, {})
+
+        self.assertEqual(recognised(self.home), identity["unique"])
+        self.private(scratch, ".ao")
+        self.assertIsNone(recognised(scratch))
+        ignores_ownership = (0x1000 | 0x200000, "/Volumes/Disk")
+        with mock.patch.dict(self.lab, volume=lambda _: ignores_ownership):
+            self.assertIsNone(recognised(self.home))
+        self.assertEqual(recognised(self.home), identity["unique"])
+
+    @hosted_only
+    def test_recognition_refuses_a_claim_that_is_wrong_in_one_thing(self):
+        near, _, _ = self.start_lab()
+        # The home folder leaves room in the socket paths for one more folder, above the root.
+        outer = tempfile.TemporaryDirectory(prefix="", dir=pathlib.Path.home().resolve())
+        self.addCleanup(outer.cleanup)
+        above = pathlib.Path(outer.name)
+        scratch = self.private(above, "s")
+        far, far_daemon, _ = self.start_lab(self.private(scratch, "r"), scratch)
+        owner = json.loads((far / "lab.json").read_text())["owner"]
+        hosts = far / "windows-pty-hosts.json"
+        recorded = json.loads(hosts.read_text())
+        places = {"HOME": str(self.home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+
+        def recognised(root=far, token=owner, host=True):
+            # The recognition only reads, so no lab is ended and every claim meets the same two labs.
+            with subprocess.Popen(
+                [sys.executable, "-c", "import time; print(flush=True); time.sleep(60)"], stdout=subprocess.PIPE,
+                env={"AO_LAB_OWNER": token, "AO_DATA_DIR": str(root / "data"),
+                     "AO_RUN_FILE": str(root / "running.json")},
+            ) as claimant:
+                try:
+                    # Python on macOS starts itself a second time. Its identity is final once it prints.
+                    claimant.stdout.readline()
+                    entry = [{"ptyHostPid": claimant.pid, "sessionId": "claim"}] if host else []
+                    hosts.write_text(json.dumps(recorded + entry))
+                    with mock.patch.dict(os.environ, places), \
+                            mock.patch.dict(self.lab, signal_process=self.fail):
+                        return self.lab["registered_elsewhere"](near, self.process(claimant.pid), {})
+                finally:
+                    claimant.kill()
+
+        # Right in everything, so each refusal below comes from the one thing that is wrong.
+        self.assertEqual(recognised(), self.process(far_daemon)["unique"])
+        link = scratch / "link"
+        link.symlink_to(far.parent, target_is_directory=True)
+        for wrong, claim in (("path", {"root": link / far.name}), ("token", {"token": "0" * 64}),
+                             ("host", {"host": False}),
+                             ("registration", {"root": self.private(far.parent, "lab-unregistered")})):
+            with self.subTest(wrong=wrong):
+                self.assertIsNone(recognised(**claim), "the claim was accepted")
+
+        marker = scratch / ".git"
+        for wrong, spoil, restore in (
+            ("other users can write", lambda: scratch.chmod(0o770), lambda: scratch.chmod(0o700)),
+            ("everyone can write above", lambda: above.chmod(0o777), lambda: above.chmod(0o700)),
+            ("repository", marker.mkdir, marker.rmdir),
+        ):
+            with self.subTest(wrong=wrong):
+                spoil()
+                try:
+                    self.assertIsNone(recognised(), "the claim was accepted")
+                finally:
+                    restore()
+
+    def recognition_of(self, service):
+        # The recognition only compares the path of the lab to end, so that lab need not exist.
+        places = {"HOME": str(self.home), **{name: self.env[name] for name in ("AO_DATA_DIR", "AO_RUN_FILE")}}
+        with mock.patch.dict(os.environ, places), mock.patch.dict(self.lab, signal_process=self.fail):
+            return self.lab["registered_elsewhere"](self.parent / "registry" / "lab-near", service, {})
+
+    @hosted_only
+    def test_recognition_refuses_a_process_number_that_was_used_again(self):
+        _, _, far_daemon, _ = self.start_lab_outside_system_temp()
+        service = self.process(far_daemon)
+        self.assertEqual(self.recognition_of(service), service["unique"])
+        # service is the first reading, and it was just accepted. The replaced reader answers only the second
+        # reading, the one in launch_matches: by then another program has the number.
+        another = {**service, "unique": service["unique"] + 1, "generation": service["generation"] + 1}
+        with mock.patch.dict(self.lab, process=lambda pid: another):
+            self.assertIsNone(self.recognition_of(service), "the process was accepted")
+
+    @hosted_only
+    def test_scratch_root_of_another_user_is_refused(self):
+        scratch, far, far_daemon, _ = self.start_lab_outside_system_temp()
+        service = self.process(far_daemon)
+        named = {"HOME": str(self.home), "AO_SCRATCH_ROOT": str(scratch), "AO_LAB_PARENT": str(far.parent)}
+        read = pathlib.Path.lstat
+
+        def another_owner(path):
+            info = read(path)
+            if path != scratch:
+                return info
+            # Mode, device, inode and every other field stay real, so only the owner can be the reason.
+            fields = {name: getattr(info, name) for name in dir(info) if name.startswith("st_")}
+            return mock.Mock(**{**fields, "st_uid": info.st_uid + 1})
+
+        def named_root():
+            with mock.patch.dict(os.environ, named):
+                return self.lab["registry"](create=False)
+
+        self.assertEqual(named_root(), far.parent)
+        self.assertEqual(self.recognition_of(service), service["unique"])
+        with mock.patch.object(pathlib.Path, "lstat", another_owner):
+            with self.subTest(reached_from="named root"), \
+                    self.assertRaisesRegex(self.lab["Refused"], "must be a private folder"):
+                named_root()
+            with self.subTest(reached_from="recognition"):
+                self.assertIsNone(self.recognition_of(service), "the lab was accepted")
+
+    def test_system_temp_registry_does_not_depend_on_the_scratch_root(self):
+        default = pathlib.Path("/tmp").resolve() / f"ao-labs-{os.getuid()}"
+        with mock.patch.dict(os.environ, {"HOME": str(self.home)}):
+            for name in ("AO_LAB_PARENT", "AO_SCRATCH_ROOT"):
+                os.environ.pop(name, None)
+            self.assertEqual(self.lab["registry"](create=False), default)
+            os.environ["AO_SCRATCH_ROOT"] = ""
+            self.assertEqual(self.lab["registry"](create=False), default)
+        for root in ("/", "relative", self.home, self.parent / "not-connected"):
+            self.assertIn("PROCESSES", self.call("list", scratch=root))
+
+    def test_scratch_root_names_the_default_registry(self):
+        scratch = self.outside_root()
+        # The per-user temp folder alone is too long for this registry, so the limit is raised here.
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "AO_SCRATCH_ROOT": str(scratch)}), \
+                mock.patch.dict(self.lab, SOCKET_PATH_MAX=200):
+            os.environ.pop("AO_LAB_PARENT", None)
+            expected = scratch / f"ao-labs-{os.getuid()}"
+            self.assertEqual(self.lab["registry"](create=False), expected)
+            self.assertFalse(expected.exists())
+            self.assertEqual(self.lab["registry"](create=True), expected)
+            self.assertEqual(expected.stat().st_mode & 0o777, 0o700)
+
+    def test_refused_scratch_roots(self):
+        outside = self.outside_root()
+        self.home = self.private(outside, "home")
+        self.env["HOME"] = str(self.home)
+        state = self.private(self.home, ".ao")
+        scratch = self.private(outside, "s")
+        registry = self.private(scratch, "r")
+        self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
+
+        def refused(message, root, parent):
+            with self.subTest(message=message, root=str(root), registry=str(parent)):
+                for command in (["list"], ["start", "--", self.fixture, "daemon"],
+                                ["end", parent / "lab-x"], ["clean", "--dry-run", parent / "lab-x"]):
+                    self.assertIn(message, self.call(*command, ok=False, registry=parent, scratch=root))
+
+        overlap = "overlaps real service state"
+        refused(overlap, self.home, self.private(self.home, "r"))
+        refused(overlap, outside, self.private(outside, "r"))
+        refused(overlap, state, self.private(state, "r"))
+        refused(overlap, state / "r", self.private(state / "r", "r"))
+        refused(overlap, "/", registry)
+        refused("canonical", "relative", registry)
+        refused("canonical", scratch, scratch)
+        refused("canonical", scratch, self.private(outside, "beside"))
+        refused("canonical", scratch, scratch / ".." / "s" / "r")
+
+        alias = outside / "alias"
+        alias.symlink_to(scratch, target_is_directory=True)
+        refused("canonical", alias, alias / "r")
+        refused("canonical", alias, registry)
+        inner = scratch / "inner"
+        inner.symlink_to(registry, target_is_directory=True)
+        refused("canonical", scratch, inner)
+        # Path.resolve() leaves these two spellings of the state folder as they are.
+        firmlink = pathlib.Path("/System/Volumes/Data") / state.relative_to("/")
+        refused(overlap, firmlink, firmlink / "r")
+        other_case = self.home / ".AO"
+        if other_case.exists():
+            refused(overlap, other_case, other_case / "r")
+
+        refused("not available", outside / "not-connected", outside / "not-connected" / "r")
+        self.assertFalse((outside / "not-connected").exists())
+        shared = self.private(scratch, "shared")
+        below = self.private(shared, "r")
+        for folder, parent in ((scratch, registry), (shared, below)):
+            for mode in (0o770, 0o707, 0o777):
+                folder.chmod(mode)
+                refused("private folder", scratch, parent)
+            folder.chmod(0o700)
+        for mode, accepted in ((0o770, True), (0o1777, True), (0o777, False)):
+            outside.chmod(mode)
+            if accepted:
+                self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
+            else:
+                refused("everyone can write", scratch, registry)
+        outside.chmod(0o700)
+        # start checks the path length first, so this registry sits directly below a short root.
+        short = self.outside_root()
+        unsafe = self.private(short, "r")
+        unsafe.chmod(0o755)
+        refused("unsafe", short, unsafe)
+
+        self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
+        self.assertEqual(list(registry.iterdir()), [])
+
+    def test_scratch_root_avoids_service_data_kept_on_the_same_drive(self):
+        drive = self.outside_root()
+        state = self.private(self.home, ".ao")
+        data = self.private(drive, "data")
+        worktrees = self.private(drive, "worktrees")
+        (state / "data").symlink_to(data, target_is_directory=True)
+        (data / "worktrees").symlink_to(worktrees, target_is_directory=True)
+        (state / "gone").symlink_to(drive / "gone" / "deep", target_is_directory=True)
+        (state / "note").symlink_to(drive / "missing-file")
+        scratch = self.private(drive, "s")
+        registry = self.private(scratch, "r")
+        self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
+        overlap = "overlaps real service state"
+        for root in (data, worktrees, drive, self.private(drive, "gone")):
+            with self.subTest(root=root.name):
+                inside = self.private(root, "r")
+                self.assertIn(overlap, self.call("list", ok=False, registry=inside, scratch=root))
+
+        # The caller's own service paths: a scratch home beside the registry is the normal layout.
+        mine = self.private(scratch, "mine")
+        labs = self.private(mine, "labs")
+        nested = self.private(labs, "data")
+        for data_dir, run_file, parent, accepted in (
+            (mine / "data", mine / "running.json", labs, True),
+            (mine, mine / "running.json", labs, False),
+            (nested, mine / "running.json", labs, False),
+            (mine / "data", labs / "running.json", labs, False),
+            (mine / "data", nested / "running.json", labs, False),
+        ):
+            with self.subTest(data=str(data_dir), run=str(run_file)):
+                self.env.update(AO_DATA_DIR=str(data_dir), AO_RUN_FILE=str(run_file))
+                output = self.call("list", ok=accepted, registry=parent, scratch=scratch)
+                self.assertIn("PROCESSES" if accepted else overlap, output)
+
+    def test_scratch_root_also_avoids_the_real_home_and_shared_volumes(self):
+        outside = self.outside_root()
+        account = self.private(outside, "account")
+        self.private(account, ".ao")
+        registry = self.private(account, "r")
+        refusal = self.lab["Refused"]
+        with mock.patch.dict(os.environ, {"HOME": str(self.home), "AO_SCRATCH_ROOT": str(account),
+                                          "AO_LAB_PARENT": str(registry)}):
+            self.assertEqual(self.lab["registry"](create=False), registry)
+            drive = subprocess.check_output(["/bin/df", "-P", registry], text=True).splitlines()[1]
+            self.assertEqual(self.lab["volume"](registry)[1], drive.split(maxsplit=5)[5])
+            # A lab or a test often runs with its own HOME. The account's home still counts.
+            entry = mock.Mock(pw_dir=str(account))
+            with mock.patch.object(pwd, "getpwuid", return_value=entry), \
+                    self.assertRaisesRegex(refusal, "overlaps real service state"):
+                self.lab["registry"](create=False)
+            for flags, message in ((0x1000 | 0x200000, "/Volumes/Disk ignores file ownership.*Get Info"),
+                                   (0, "/Volumes/Disk is not a local drive")):
+                with self.subTest(flags=hex(flags)), \
+                        mock.patch.dict(self.lab, volume=lambda _: (flags, "/Volumes/Disk")), \
+                        self.assertRaisesRegex(refusal, message):
+                    self.lab["registry"](create=False)
+
+    def test_start_refuses_a_repository_and_a_path_too_long_for_sockets(self):
+        scratch = self.outside_root()
+        start = ("start", "--", self.fixture, "daemon")
+        registry = self.private(scratch, "r")
+        marker = scratch / ".git"
+        for make, remove in ((lambda: marker.write_text("gitdir: elsewhere"), marker.unlink),
+                             (marker.mkdir, marker.rmdir)):
+            make()
+            self.assertIn("repository", self.call(*start, ok=False, registry=registry, scratch=scratch))
+            self.assertIn("PROCESSES", self.call("list", registry=registry, scratch=scratch))
+            remove()
+        long = self.private(scratch, "r" * (68 - len(os.fsencode(scratch)) - 1))
+        refusal = self.call(*start, ok=False, registry=long, scratch=scratch)
+        self.assertIn("103 bytes", refusal)
+        self.assertIn("at most 67 bytes", refusal)
+        self.assertIn("PROCESSES", self.call("list", registry=long, scratch=scratch))
+        self.assertEqual([*registry.iterdir(), *long.iterdir()], [])
 
     def test_end_excludes_verified_peer_hosts_after_their_daemons_exit(self):
         first, daemon, host = self.start_lab()
