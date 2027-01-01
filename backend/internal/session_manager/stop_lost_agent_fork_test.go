@@ -49,6 +49,33 @@ func TestARefusedMoveKeepsTheLostAgentsQueue(t *testing.T) {
 	}
 }
 
+func TestAMoveOfAStoppedChatKeepsItsQueueAfterTheStop(t *testing.T) {
+	for _, failHold := range []bool{false, true} {
+		t.Run(map[bool]string{false: "hold succeeds", true: "hold fails then succeeds"}[failHold], func(t *testing.T) {
+			m, _, launcher := newMoveOfALostAgent(t, true)
+			chat := &movingLostChat{movedChat: &movedChat{recordingLauncher: &recordingLauncher{}, queue: []domain.SessionTransferMessage{{Text: "waiting", SourceTurnID: "turn"}}}, lost: launcher}
+			m.chat = chat
+			if failHold {
+				chat.cancelErr = errors.New("hold failed")
+				if _, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true); !errors.Is(err, chat.cancelErr) {
+					t.Fatalf("move = %v, want hold failure", err)
+				}
+				if len(chat.queue) != 1 || len(launcher.settled) != 0 {
+					t.Fatalf("queue = %+v, settled = %+v", chat.queue, launcher.settled)
+				}
+				chat.cancelErr = nil
+			}
+			transfer, err := m.PrepareTransfer(ctx, "mer-1", "trfirst00", toB, true)
+			if err != nil || len(transfer.QueuedMessages) != 1 || transfer.QueuedMessages[0].Text != "waiting" {
+				t.Fatalf("transfer = %+v, %v", transfer.QueuedMessages, err)
+			}
+			if launcher.stops != 1 || len(launcher.settled) != 1 {
+				t.Fatalf("stops = %d, settled = %+v", launcher.stops, launcher.settled)
+			}
+		})
+	}
+}
+
 func (l *countingLauncher) StopChat(context.Context, domain.SessionID) error {
 	l.stops++
 	return l.end()

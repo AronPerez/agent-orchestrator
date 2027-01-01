@@ -5872,7 +5872,10 @@ func (m *Manager) exitAgent(ctx context.Context, id domain.SessionID, stopTurn, 
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, err)
 	}
 	defer m.endAgentOperation(id, agentOperationExit)
+	return m.exitAgentUnderOperation(ctx, id, stopTurn, cancelRestart)
+}
 
+func (m *Manager) exitAgentUnderOperation(ctx context.Context, id domain.SessionID, stopTurn, cancelRestart bool) (domain.SessionRecord, error) {
 	if active, err := m.hasActiveInterfaceTransition(ctx, id); err != nil {
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: interface transition: %w", id, err)
 	} else if active {

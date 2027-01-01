@@ -233,12 +233,50 @@ func (m *Manager) PrepareTransfer(ctx context.Context, id domain.SessionID, tran
 			err = errors.Errorf("%w: %v", ErrTransferPending, err)
 		}
 	}()
+	exitedChat := stopTurn && rec.Activity.State == domain.ActivityExited && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat
+	endedAgent := false
+	if exitedChat {
+		if err := m.beginAgentOperation(ctx, id, agentOperationExit); err != nil {
+			return domain.SessionTransfer{}, errors.Errorf("transfer %s: stop agent: %w", id, err)
+		}
+		defer m.endAgentOperation(id, agentOperationExit)
+		if active, err := m.hasActiveInterfaceTransition(ctx, id); err != nil {
+			return domain.SessionTransfer{}, err
+		} else if active {
+			return domain.SessionTransfer{}, ErrInterfaceTransitionInProgress
+		}
+		if rec, err = m.getRecord(ctx, id); err != nil {
+			return domain.SessionTransfer{}, err
+		}
+		if m.StoppedAgentMayRun(rec) {
+			stopErr := m.stopAgentController(ctx, rec)
+			if m.agentMayStillRun(rec) {
+				return domain.SessionTransfer{}, errors.Errorf("transfer %s: stop agent: %w: %w", id, ErrRestartRequired, errors.Join(errStoppedAgentMayRun, stopErr))
+			}
+			endedAgent = true
+		}
+	}
 	hold, err := m.holdChatForMove(ctx, rec, transferID, stopTurn)
 	if err != nil {
+		if endedAgent {
+			m.logger.Warn("transfer: hold failed after agent stopped", "sessionID", id, "error", err)
+		}
 		return domain.SessionTransfer{}, err
 	}
 	reopen = hold
-	if _, err := m.exitAgent(ctx, id, stopTurn, true); err != nil && !errors.Is(err, ErrAgentExited) {
+	if exitedChat && rec.Activity.State == domain.ActivityExited && !m.StoppedAgentMayRun(rec) {
+		m.settleLostAgent(ctx, id)
+	}
+	if endedAgent {
+		if err := errors.Join(m.dropAccountMoveResume(ctx, id), m.cancelRestart(id)); err != nil {
+			return domain.SessionTransfer{}, errors.Errorf("transfer %s: cancel restart: %w", id, err)
+		}
+	}
+	stop := m.exitAgent
+	if exitedChat {
+		stop = m.exitAgentUnderOperation
+	}
+	if _, err := stop(ctx, id, stopTurn, true); err != nil && !errors.Is(err, ErrAgentExited) {
 		return domain.SessionTransfer{}, errors.Errorf("transfer %s: stop agent: %w", id, err)
 	}
 	stopped = true
