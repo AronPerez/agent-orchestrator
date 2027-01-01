@@ -157,6 +157,9 @@ describe("theme tokens", () => {
 		const [dark, words] = valuesOf("--caution-text");
 		const [, amber] = valuesOf("--caution");
 		expect(dark).toBe("var(--caution)");
+		const selected = stylesCss.match(/\[data-slot="command"\] \[role="option"\]\[aria-selected="true"\] \{\s*background-color: color-mix\(in oklab, var\(--foreground\) (\d+)%/);
+		expect(selected).not.toBeNull();
+		const searchSelectedStrength = Number(selected![1]) / 100;
 
 		for (const { id, light: p } of THEMES) {
 			expect(deriveThemeTokens(p, "light"), id).not.toHaveProperty("--caution-text");
@@ -164,6 +167,7 @@ describe("theme tokens", () => {
 			const surfaces = {
 				page: p.bg, card: p.panel, raised: p.element, sidebar: p.sidebar,
 				hovered: over(0.04, p.bg), hoveredInSidebar: over(0.04, p.sidebar),
+				searchSelected: over(searchSelectedStrength, p.element),
 				pressed: over(0.07, p.sidebar), picked: over(0.07, p.bg), pickedAndHovered: over(0.04, over(0.07, p.bg)),
 				tint: overlay(withAlpha(amber!, 0.1), p.bg),
 			};

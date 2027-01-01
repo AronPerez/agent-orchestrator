@@ -878,7 +878,7 @@
 	--color-working: var(--color-status-working);
 	--color-warning: var(--color-status-needs-you);
 	--caution: #b45309;
-	--caution-text: #9c4a11; /* words only: 4.5:1 or more on every light surface */
+	--caution-text: #94460f; /* words only: 4.5:1 or more on every light surface */
 	--caution-foreground: #fffbeb;
 	--color-success: var(--color-status-ready);
 	--color-success-bright: var(--chart-1);
