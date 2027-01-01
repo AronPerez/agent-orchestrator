@@ -4808,11 +4808,7 @@ func (c *Controller) resumeAfterFailedClose() {
 		return
 	}
 	c.closing = false
-	resume := c.handoff == controllerHandoffNone
 	c.mu.Unlock()
-	if resume {
-		go func() { _ = c.drain(context.Background()) }()
-	}
 }
 
 // closeForBranchHandoff retires and terminates a source controller without
