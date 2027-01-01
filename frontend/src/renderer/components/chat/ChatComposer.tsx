@@ -12,7 +12,7 @@ import { refreshDictationStatus, useDictationInstall } from "../../lib/dictation
 import { useDictationHold } from "./useDictationHold";
 import { clipCodeUnits } from "../../lib/clip-code-units";
 import { hasCodeSelection } from "../diffs/SelectionStableContent";
-import { asideReplyBoxHasFocus, isDialogOrMenuOpen } from "../../lib/dom-selectors";
+import { asideReplyBoxHasFocus, COMPOSER_SELECTOR, isDialogOrMenuOpen } from "../../lib/dom-selectors";
 import { artifactFindEngaged } from "../../lib/artifact-find-focus";
 import { useChatDraftTranslation } from "../../lib/chat-draft-messages";
 import { useLatestCallback } from "../../hooks/useStable";
@@ -2195,7 +2195,7 @@ export const ChatComposer = memo(function ChatComposer({
 		hasQueuedDock &&
 		!hadQueuedDockRef.current &&
 		typeof document !== "undefined" &&
-		document.activeElement?.getAttribute("aria-label") === "Message the agent" &&
+		Boolean(document.activeElement?.matches(COMPOSER_SELECTOR)) &&
 		Boolean(formRef.current?.contains(document.activeElement));
 	useLayoutEffect(() => {
 		hadQueuedDockRef.current = hasQueuedDock;
@@ -3415,7 +3415,7 @@ export const ChatComposer = memo(function ChatComposer({
 		historyBrowse.current = null;
 		restoreFocusAfterSubmission.current =
 			typeof document !== "undefined" &&
-			document.activeElement?.getAttribute("aria-label") === "Message the agent";
+			Boolean(document.activeElement?.matches(COMPOSER_SELECTOR));
 		setSubmitting(true);
 		sendAwaitsDictation.current = Boolean(dictationCompletion);
 		const deliver = () => {
@@ -5007,6 +5007,7 @@ export const ChatComposer = memo(function ChatComposer({
 					readOnly={typingLocked}
 					enterSends={enterSends}
 					concealed={preparingSend || (sendConcealed && !optimisticSend)}
+					messageBox
 					label="Message the agent"
 					savedMentions={readSavedMentions}
 					oneLine={swarmOn}

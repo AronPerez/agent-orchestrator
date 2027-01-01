@@ -2264,6 +2264,20 @@ describe("SessionView", () => {
 		expect(useUiStore.getState().visibleTerminalKindBySession["sess-1"]).toBe("worker");
 	});
 
+	it("gives the message box the caret when the terminal shortcut goes back to the chat", async () => {
+		shellTerminalsState.data = [
+			{ handleId: "sh-a", sessionId: "sess-1", title: "sess-1-shell", workingDir: "/p", createdAt: "2026-07-24T00:00:00Z" },
+		];
+		const box = document.body.appendChild(document.createElement("div"));
+		box.dataset.messageBox = "true";
+		box.tabIndex = 0;
+		render(<SessionView sessionId="sess-1" />);
+		act(() => appShortcutBus.emit({ id: "toggle-terminal" }));
+		act(() => appShortcutBus.emit({ id: "toggle-terminal" }));
+		await waitFor(() => expect(box).toHaveFocus());
+		box.remove();
+	});
+
 	it("reopens the most recently closed file tab, newest first, and does nothing once the stack is empty", () => {
 		workerSession("sess-1").mode = "chat";
 		act(() => useUiStore.getState().setInspectorOpen("sess-1", true));

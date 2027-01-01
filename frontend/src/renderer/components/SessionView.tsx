@@ -269,7 +269,7 @@ import { SharedProjectPanel } from "./SharedProjectPanel";
 import { useSessionMenuAvailable } from "../hooks/useAppMenuCommand";
 import { focusAfterPaint, useSessionShortcut } from "../hooks/useAppShortcut";
 import { tabShortcutsTargetInspector } from "../lib/inspector-shortcut-scope";
-import { queryShown } from "../lib/dom-selectors";
+import { COMPOSER_SELECTOR, queryShown } from "../lib/dom-selectors";
 import { KeepRecentAlive } from "./KeepRecentAlive";
 import { openComposerModelPicker, toggleComposerDictation } from "../lib/composer-shortcuts";
 import { inspectorIsOpen, isBrowserInspectorView, useResolvedTheme, useUiStore, type InspectorView } from "../stores/ui-store";
@@ -4517,7 +4517,7 @@ export function SessionView({ sessionId, cloudOrgId, projectId, hostId, linkScop
 		() => {
 			if (terminalTarget.kind === "shell") {
 				selectSessionTerminal();
-				focusAfterPaint("[aria-label='Message the agent']");
+				focusAfterPaint(COMPOSER_SELECTOR);
 				return;
 			}
 			const shell = shellTerminals[shellTerminals.length - 1];

@@ -136,7 +136,7 @@ import { SEND_REJECTION_CODES } from "../../lib/composer-send-failure";
 import { artifactCommentsHost, useArtifactCommentsStore } from "../../stores/artifact-comments-store";
 import type { components } from "../../../api/schema";
 import { aoBridge } from "../../lib/bridge";
-import { isDialogOrMenuOpen } from "../../lib/dom-selectors";
+import { COMPOSER_SELECTOR, isDialogOrMenuOpen } from "../../lib/dom-selectors";
 import { clampTerminalFontSize, initialTerminalFontSize, terminalFontSizeStorageKey } from "../../lib/terminal-font-size";
 import { createTerminalMux, muxUrlFromApiBase } from "../../lib/terminal-mux";
 import { isLinuxPlatform, isMacPlatform } from "../../lib/platform";
@@ -1577,9 +1577,7 @@ function ChatWorkspaceContent({
 		)
 			return;
 
-		const composer = surfaceRef.current?.querySelector<HTMLElement>(
-			'[aria-label="Message the agent"]',
-		);
+		const composer = surfaceRef.current?.querySelector<HTMLElement>(COMPOSER_SELECTOR);
 		if (composer?.getAttribute("aria-disabled") !== "true") composerFocusRef.current?.focus();
 	}, []);
 	// Selection is durable UI state; availability only controls whether the tab is
@@ -2416,7 +2414,7 @@ function ChatWorkspaceContent({
 		const unclaimed = !active || active === document.body ||
 			(active.closest("[role='tab'], [role='tablist']") !== null && !active.closest("[role='dialog']"));
 		if (!unclaimed) return;
-		const composer = surfaceRef.current?.querySelector<HTMLElement>('[aria-label="Message the agent"]');
+		const composer = surfaceRef.current?.querySelector<HTMLElement>(COMPOSER_SELECTOR);
 		if (composer?.getAttribute("aria-disabled") !== "true") composerFocusRef.current?.focus();
 	}, [chatTabInFront, composerFocusRef]);
 	const artifactSession = session?.requestedOutput === "artifact";
