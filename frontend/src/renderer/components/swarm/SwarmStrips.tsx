@@ -7,9 +7,6 @@ import { ChatLoginBand } from "../chat/ChatLoginBand";
 import { formatResetTime, UsageLimitMarker } from "../chat/UsageLimitNotice";
 import type { SuggestionFailure } from "./worker-suggestions";
 
-// Suggestions are made only by this agent, so a signed-out answer is always its.
-const SUGGESTING_AGENT = "claude-code";
-
 /**
  * The usage limit's strip over the box, with the time it lifts where that is
  * known. It offers nothing to press: the goal can still be sent, and waits.
@@ -30,16 +27,17 @@ export function SwarmSuggestionNotice({ failure, hostId, onDismiss }: { failure:
 	const { t } = useTranslation();
 	if (failure.code === "CHAT_USAGE_LIMITED") return <SwarmUsageLimit />;
 	if (failure.code === "CHAT_AUTH_REQUIRED") {
+		const harness = failure.harness ?? "claude-code";
 		return (
 			<div data-composer-notice className="rounded-t-(--radius-chat-composer) border-b border-border bg-surface">
 				<ChatLoginBand
-					harness={SUGGESTING_AGENT}
-					agent={agentLabel(SUGGESTING_AGENT)}
+					harness={harness}
+					agent={agentLabel(harness)}
 					host={hostId ? (labelForHost(hostId) ?? hostId) : undefined}
 					state="signedOut"
 					queued={false}
 					nothingToResend
-					onLogin={() => useUiStore.getState().openGlobalSettings("harness", { focusAgentId: SUGGESTING_AGENT, hostId, harnessView: "local", startLogin: true, preserveProject: true })}
+					onLogin={() => useUiStore.getState().openGlobalSettings("harness", { focusAgentId: harness, hostId, harnessView: "local", startLogin: true, preserveProject: true })}
 				/>
 			</div>
 		);

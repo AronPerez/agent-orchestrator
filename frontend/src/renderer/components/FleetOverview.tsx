@@ -539,9 +539,18 @@ function hasStatus(session: WorkspaceSession, { status, displayStatus }: Pick<Wo
 	return session.displayStatus ? session.displayStatus === displayStatus : session.status === status;
 }
 
+/** The map itself, which a press on its empty part leaves the keyboard on, and none of its cards. */
+const isBareMap = (element: Element) => element.matches('[role="tree"]');
+
 /** Its status already says that checks fail. */
 function namesFailingChecks(session: WorkspaceSession): boolean {
 	return hasStatus(session, { status: "ci_failed", displayStatus: "CI failing" }) || session.displayStatus === "Fixing CI failures";
+}
+
+/** Its own pull requests, without failing checks that its status already names. */
+function unsaidScmRollup(session: WorkspaceSession): ScmRollup {
+	const own = ownScmRollup(session);
+	return { ...own, checksFailing: own.checksFailing && !namesFailingChecks(session) };
 }
 
 const GROUP_ICON: Record<FleetState, { icon: typeof Circle; className: string }> = {
@@ -893,6 +902,13 @@ export function FleetOverview({
 		if (remoteLoadedProjectHostIds === undefined && remoteLoadedSessionHostIds === undefined) return "ready";
 		return remoteLoadedProjectHostIds?.includes(hostId) && remoteLoadedSessionHostIds?.includes(hostId) ? "ready" : "pending";
 	};
+	// Refusing access erases what was saved from a machine, so it stays unread until its lists load again.
+	const [unreadSinceRefusal, setUnreadSinceRefusal] = useState(NO_KEYS);
+	const stillUnread = [...hostsById].filter(([hostId, { status }]) => refusedHostIds.has(hostId)
+		|| (unreadSinceRefusal.has(hostId) && (status !== "connected" || remoteReadState(hostId) !== "ready"))).map(([hostId]) => hostId);
+	if (stillUnread.length !== unreadSinceRefusal.size || stillUnread.some((hostId) => !unreadSinceRefusal.has(hostId))) {
+		setUnreadSinceRefusal(new Set(stillUnread));
+	}
 	const machinePending = (machineId: string) => {
 		if (machineId === LOCAL_HOST) return !localWorkspacesLoaded;
 		const host = hostsById.get(machineId);
@@ -1154,10 +1170,13 @@ export function FleetOverview({
 		const visitSession = (node: FleetSessionNode<WorkspaceSession>): ScmRollup => {
 			const under = emptyScmRollup();
 			for (const child of node.children) addScmRollup(under, visitSession(child));
+			const drawn = unsaidScmRollup(node.session);
+			addScmRollup(drawn, under);
+			values.set(node.key, drawn);
+			if (leadIns.has(node.key)) return under;
 			const rollup = ownScmRollup(node.session);
 			addScmRollup(rollup, under);
-			values.set(node.key, rollup);
-			return leadIns.has(node.key) ? under : rollup;
+			return rollup;
 		};
 		for (const project of visibleProjects) {
 			for (const machine of project.machines) {
@@ -1299,7 +1318,7 @@ export function FleetOverview({
 	/** An open session row keeps its own pull requests; folded, it speaks for its workers too. */
 	const scmRollupFor = (row: FleetOverviewRow): ScmRollup => {
 		if (showsCounts(row)) return scmRollups.get(row.key) ?? emptyScmRollup();
-		return row.kind === "session" ? ownScmRollup(row.node.session) : emptyScmRollup();
+		return row.kind === "session" ? unsaidScmRollup(row.node.session) : emptyScmRollup();
 	};
 	const scmRollupText = (row: FleetOverviewRow) => {
 		const rollup = scmRollupFor(row);
@@ -1508,7 +1527,7 @@ export function FleetOverview({
 				otherMachineWarning(row),
 				parentUnavailableText(row),
 			].filter(Boolean).join(" · "),
-			alert: ownScmRollup(node.session).checksFailing && !namesFailingChecks(node.session) ? t("pr.card.checksFailing") : undefined,
+			alert: unsaidScmRollup(node.session).checksFailing ? t("pr.card.checksFailing") : undefined,
 		};
 	};
 	const teamSections = teams.map(({ key, placeKey, lead, members }, index): FleetTeamSection => {
@@ -1792,7 +1811,7 @@ export function FleetOverview({
 		setFollowedChange(managerChange);
 		const key = fleetSessionKey(scopeOfChange.project.id, hostId, sessionId);
 		const active = document.activeElement;
-		const nowhere = !active || active === document.body;
+		const nowhere = !active || active === document.body || isBareMap(active);
 		const onSession = active?.closest("[data-fleet-session]")?.getAttribute("data-fleet-session") === key
 			|| (selectedKey === key && detailsTitleRef.current?.closest("aside")?.contains(active));
 		// Somebody who went on is left where they are.
@@ -1923,9 +1942,9 @@ export function FleetOverview({
 	const unreadMachines = (): MachineLine[] => {
 		const withWork = scoped || teamKey ? machinesWithWork({ localWorkspaces, remoteWorkspaces, localHostId, scope, teamKey }) : undefined;
 		// A machine with nothing saved could hold part of any team. A project's own tab does not take on such a machine,
-		// unless it refused access: what was saved from it is erased then, its work for this project included.
+		// unless it refused access and has not been read since: its work for this project was erased with the rest.
 		const matters = (machineId: string) => !withWork || machineId === scopeMachineId || withWork.has(machineId)
-			|| refusedHostIds.has(machineId) || (!scoped && !machinesWithSessions.has(machineId));
+			|| (!machinesWithSessions.has(machineId) && (!scoped || unreadSinceRefusal.has(machineId)));
 		const machines = [...new Set([LOCAL_HOST, ...hostOrder, ...machinesWithSessions])]
 			.filter((machineId) => matters(machineId) && machineWarning(machineId))
 			.map((machineId) => ({ machineId, text: `${machineLabel(machineId)} · ${machineWarning(machineId)}` }));
@@ -2076,9 +2095,9 @@ export function FleetOverview({
 								openSearch();
 								return;
 							}
-							// Where the menu opened may be gone, or in a map that a list hides or details cover.
+							// Where the menu opened may be gone, the empty map, or in a map that a list hides or details cover.
 							const opener = menuFocusReturnTarget();
-							const target = opener && !opener.closest("[hidden], [inert]") ? opener : undefined;
+							const target = opener && !isBareMap(opener) && !opener.closest("[hidden], [inert]") ? opener : undefined;
 							if (canvasRef.current?.focusFramedIfHidden(target)) event.preventDefault();
 							else if (!target) {
 								event.preventDefault();

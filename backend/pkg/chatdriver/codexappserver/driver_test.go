@@ -1375,11 +1375,23 @@ func TestReadOnlyTurnCannotOverrideSandbox(t *testing.T) {
 	}
 }
 
+func TestDisableToolsRequiresServerConfirmation(t *testing.T) {
+	d, _ := newTestDriver(t)
+	conv, err := d.Start(t.Context(), ports.ChatStartConfig{
+		WorkspacePath: t.TempDir(), ReadOnly: true, DisableNetwork: true, DisableTools: true, Ephemeral: true,
+	})
+	if conv != nil || !errors.Is(err, ports.ErrChatUnsupported) {
+		t.Fatalf("server ignored tool isolation, got conversation %v, error %v", conv != nil, err)
+	}
+}
+
 func TestBackgroundReadOnlySandboxPersistsAcrossTurnOverrides(t *testing.T) {
 	d, srv := newTestDriver(t)
+	srv.respondTo("thread/start", `{"thread":{"id":"thread-1"},"model":"gpt-test","isolatedDynamicTools":true}`)
 	conv, err := d.Start(context.Background(), ports.ChatStartConfig{
 		WorkspacePath: t.TempDir(), Permissions: ports.PermissionModeAuto,
-		ReadOnly: true, DisableNetwork: true, Ephemeral: true,
+		ReadOnly: true, DisableNetwork: true, Ephemeral: true, DisableTools: true,
+		MCPServers: []ports.ChatMCPServerConfig{{Name: "extra", Command: "extra"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1392,6 +1404,11 @@ func TestBackgroundReadOnlySandboxPersistsAcrossTurnOverrides(t *testing.T) {
 	}
 	if startParams["sandbox"] != "read-only" || startParams["approvalPolicy"] != "never" || startParams["approvalsReviewer"] != "user" || startParams["ephemeral"] != true {
 		t.Fatalf("background thread settings = %#v", startParams)
+	}
+	config, _ := startParams["config"].(map[string]any)
+	if startParams["isolatedDynamicTools"] != true || !reflect.DeepEqual(startParams["environments"], []any{}) ||
+		startParams["baseInstructions"] != "" || startParams["developerInstructions"] != "" || config["mcp_servers"] != nil {
+		t.Fatalf("background tool isolation = %#v", startParams)
 	}
 	if _, err := conv.SendTurn(context.Background(), ports.ChatUserMessage{Text: "Write a title", Settings: ports.ChatTurnSettings{Approval: ports.PermissionModeBypassPermissions}}); err != nil {
 		t.Fatal(err)

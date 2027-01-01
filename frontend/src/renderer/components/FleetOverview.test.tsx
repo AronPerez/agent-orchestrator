@@ -961,6 +961,39 @@ describe("FleetOverview", () => {
 		expect(managerRow).toHaveTextContent("Checks failing");
 	});
 
+	it("says a failed check once on a map card whose status already names it", async () => {
+		const failing = (id: string, title: string, overrides: Partial<WorkspaceSession>) => session(id, title, "working", { prs: [pr(1, { ci: "failing" })], ...overrides });
+		render(<FleetOverview localWorkspaces={[workspace("project", "Project", [
+			failing("failed", "Fix checkout timeout", { status: "ci_failed" }),
+			failing("fixing", "Check payment retries", { displayStatus: "Fixing CI failures" }),
+			failing("working", "Add refund metrics", {}),
+			session("lead", "Release manager", "working"),
+			failing("led", "Fix the build", { status: "ci_failed", parentSessionId: "lead" }),
+			failing("red-lead", "Payments lead", { status: "ci_failed" }),
+			failing("red-led", "Round the totals", { parentSessionId: "red-lead" }),
+			failing("sole-lead", "Search lead", { status: "ci_failed" }),
+			session("sole-led", "Sort the results", "working", { parentSessionId: "sole-lead" }),
+		])]} onOpen={vi.fn()} />);
+
+		const card = (name: RegExp) => screen.getByRole("treeitem", { name });
+		expect(card(/^Fix checkout timeout/)).toHaveAccessibleName("Fix checkout timeout, Worker, CI failed, PRs: 1");
+		expect(card(/^Fix checkout timeout/)).toHaveTextContent("Worker · CI failed · PRs: 1");
+		expect(card(/^Check payment retries/)).toHaveAccessibleName("Check payment retries, Worker, Fixing CI failures, PRs: 1");
+		for (const name of [/^Fix checkout timeout/, /^Check payment retries/]) expect(card(name)).not.toHaveTextContent("Checks failing");
+		expect(card(/^Add refund metrics/)).toHaveAccessibleName("Add refund metrics, Worker, Working, PRs: 1, Checks failing");
+		expect(within(card(/^Add refund metrics/)).getByText("Checks failing")).toHaveClass("text-destructive");
+		// Folded, a manager whose own status says nothing of it speaks for its worker.
+		expect(within(fold(card(/^Release manager/))).getByText("Checks failing")).toBeInTheDocument();
+		// One whose status says it of itself still speaks for a worker with failing checks, and only then.
+		expect(card(/^Payments lead/)).not.toHaveTextContent("Checks failing");
+		const folded = fold(card(/^Payments lead/));
+		expect(within(folded).getByText("Checks failing")).toBeInTheDocument();
+		expect(folded).toHaveAccessibleName(/CI failed.*, PRs: 2, Checks failing$/);
+		const alone = fold(card(/^Search lead/));
+		expect(alone).not.toHaveTextContent("Checks failing");
+		expect(alone).not.toHaveAccessibleName(/Checks failing/);
+	});
+
 	it("keeps a saved host with nothing cached in its saved place among the machines", () => {
 		const cached = workspace("deploy", "Deploy", [session("deploy-worker", "Deploy worker", "idle", { hostId: "build-box" })], { hostId: "build-box" });
 
@@ -3637,6 +3670,30 @@ describe("Fleet map menu", () => {
 			expectWarning("Old Mac · Access rejected");
 			await chooseTeam("Receipts");
 			expectWarning("Old Mac · Access rejected");
+		});
+
+		it("on a project's own tab keeps naming a machine that refused access until it has been read again", async () => {
+			const connecting = [host("old-mac", "Old Mac", "connecting")];
+			const unread = { remoteLoadedProjectHostIds: [], remoteLoadedSessionHostIds: [] };
+			const { rerender } = render(view({ remoteHosts: refused, ...unread, scope: store }));
+			await chooseStatus("Needs you");
+			expectWarning("Old Mac · Access rejected");
+
+			rerender(view({ remoteHosts: connecting, ...unread, scope: store }));
+			expectWarning("Old Mac · Checking…");
+			rerender(view({ remoteHosts: offline, ...unread, scope: store }));
+			expectWarning("Old Mac · Offline");
+			rerender(view({ ...unread, scope: store }));
+			expectWarning("Old Mac · Checking…");
+			rerender(view({ ...unread, remoteFailedHostIds: ["old-mac"], scope: store }));
+			expectWarning(notLoaded);
+			rerender(view({ ...unread, remoteLoadedProjectHostIds: ["old-mac"], scope: store }));
+			expectWarning("Old Mac · Checking…");
+
+			rerender(view({ scope: store }));
+			expect(clear()).toBeInTheDocument();
+			rerender(view({ remoteHosts: connecting, ...unread, scope: store }));
+			expect(clear()).toBeInTheDocument();
 		});
 
 		it.each<[string, string, Partial<Parameters<typeof FleetOverview>[0]>]>([

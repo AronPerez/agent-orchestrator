@@ -232,7 +232,6 @@ if (typeof window !== "undefined") {
 	document.elementFromPoint = (() => null) as typeof document.elementFromPoint;
 
 	window.ao = {
-		wrapped: { stats: async () => null, prefetch: () => undefined },
 		triage: { launch: async () => ({ ok: true }) },
 		awake: {
 			pushes: false,
