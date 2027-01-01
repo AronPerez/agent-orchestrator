@@ -1,9 +1,9 @@
 name: PR description
 
 # Checks that a pull request into develop follows .github/pull_request_template.md.
-# It reads the event and git only: no token, no API call and no install, so a GitHub
-# API fault cannot block a merge. There is no concurrency group on purpose: a
-# cancelled run would leave a red check on a good description.
+# It reads the event file and git only: no secret, no API call and no install, so a
+# GitHub API fault cannot block a merge. The description is untrusted text: the script
+# reads it from the event file, and it never appears in a run line.
 
 on:
   pull_request:
@@ -12,6 +12,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   description:

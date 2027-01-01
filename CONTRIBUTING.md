@@ -84,9 +84,10 @@ job: it still has the old text. PRs opened before the start time in
 `scripts/check-pr-description.mjs` get warnings only. Bots are exempt, and a
 `chore: sync ...` PR needs the headings but no picture.
 
-In Claude Code, a hook in `.claude/settings.json` also stops a `gh pr create`
-whose description lacks a heading, before the PR is public. Other agents and
-the GitHub website rely on the check.
+In Claude Code, a hook in `.claude/settings.json` gives the same answer for the
+headings when an agent runs `gh pr create` or `gh pr edit`: a warning before the
+start time, a refusal after it. If the hook fails or cannot read the command,
+the command runs. Other agents and the GitHub website rely on the check.
 
 ### Native CI coverage
 

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { checkPullRequest, ENFORCED_FROM, findProblems } from "./check-pr-description.mjs";
-import { createdBodies } from "./pr-description-hook.mjs";
+import { findDescriptions } from "./pr-description-hook.mjs";
 
 const template = readFileSync(new URL("../.github/pull_request_template.md", import.meta.url), "utf8");
 const good = [
@@ -99,32 +99,39 @@ test("the command exits 1 only for a blocking problem and keeps file names out o
 	}
 });
 
-test("the session hook finds the body of gh pr create and stays out of everything else", () => {
+test("the session hook finds the description in gh pr create and edit, and nothing else", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pr-description-"));
 	try {
 		writeFileSync(join(dir, "body.md"), "from file");
-		const bodies = (command) => createdBodies(command, dir);
-		assert.deepEqual(bodies(`gh pr create --draft --title "a b" --body "it's here"`), ["it's here"]);
-		assert.deepEqual(bodies("cd x && GH_TOKEN=y gh pr create -F body.md"), ["from file"]);
-		assert.deepEqual(bodies("gh pr create --body-file=body.md --base develop"), ["from file"]);
-		assert.deepEqual(bodies(`gh pr create --body "$(cat <<'EOF'\n## Ticket\nsays "hi" && more\nEOF\n)" --draft`), [
-			'## Ticket\nsays "hi" && more',
-		]);
+		const find = (command) => findDescriptions(command, dir);
+		const create = (body, cwd = dir) => [{ action: "create", body, cwd, selector: undefined }];
+		assert.deepEqual(find(`gh pr create --draft --title "a b" --body "it's here"`), create("it's here"));
+		assert.deepEqual(find("cd sub && GH_TOKEN=y gh pr create -F ../body.md"), create("from file", join(dir, "sub")));
+		assert.deepEqual(find("gh pr create --body-file=body.md --base develop"), create("from file"));
+		assert.deepEqual(
+			find(`gh pr create --body "$(cat <<'EOF'\n## Ticket\nsays "hi" && more\nEOF\n)" --draft`),
+			create('## Ticket\nsays "hi" && more'),
+		);
+		assert.deepEqual(find("gh pr edit 12 --body x"), [{ action: "edit", body: "x", cwd: dir, selector: "12" }]);
 		for (const command of [
 			'gh pr create --body "$BODY"',
 			`gh pr create --body "it's $BODY's"`,
 			"gh pr create -F -",
 			"gh pr create -F missing.md",
 			"echo new > body.md && gh pr create -F body.md",
+			'cd "$OTHER" && gh pr create --body x',
 			"gh pr create --base main --body x",
 			"gh pr create -R someone/else --body x",
 			"gh pr create --help",
 			"gh pr create --fill",
-			"gh pr edit 1 --body x",
+			"gh pr edit 12 --add-label x",
+			"gh pr edit --body x 12",
+			"gh pr edit --body=x 12",
+			"gh pr comment 12 --body x",
 			'git commit -m "gh pr create --body x"',
 			'echo "unclosed',
 		]) {
-			assert.deepEqual(bodies(command), [], command);
+			assert.deepEqual(find(command), [], command);
 		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });

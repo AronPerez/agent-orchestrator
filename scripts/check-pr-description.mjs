@@ -10,7 +10,9 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Pull requests opened before this only get warnings: they were written before the headings existed.
+// Jan 3, 2027, 12:00 AM in Chicago. This is the only place to move it; the hook follows it too.
 export const ENFORCED_FROM = "2027-01-03T06:00:00Z";
+export const isEnforced = (createdAt) => Date.parse(createdAt) >= Date.parse(ENFORCED_FROM);
 
 const SCREEN_FILE = /^(?:frontend\/src\/renderer|packages\/(?:mobile|product-ui))\/.+\.(?:tsx|css)$/;
 const TEST_FILE = /\.(?:test|spec)\.|\/(?:test|tests|__tests__)\//;
@@ -79,8 +81,7 @@ export function findProblems({ template, body, title, files }) {
 export function checkPullRequest({ template, pr, files }) {
 	if (pr.user?.type === "Bot") return { blocking: [], warnings: [] };
 	const problems = findProblems({ template, body: pr.body, title: pr.title, files });
-	const enforced = Date.parse(pr.created_at) >= Date.parse(ENFORCED_FROM);
-	const blocks = (problem) => enforced && !(pr.draft && problem.kind === "picture");
+	const blocks = (problem) => isEnforced(pr.created_at) && !(pr.draft && problem.kind === "picture");
 	return { blocking: problems.filter(blocks), warnings: problems.filter((problem) => !blocks(problem)) };
 }
 
