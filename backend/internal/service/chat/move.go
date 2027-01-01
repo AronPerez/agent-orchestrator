@@ -211,6 +211,31 @@ func (s *Service) HasChatMessage(ctx context.Context, id domain.SessionID, clien
 	return found, err
 }
 
+// SettleMovedReports ends a move's hold on the worker reports in the queued
+// message that was turnID. They stay given when it was sent, and are owed again
+// when it was not. A message the chat took back under clientMessageID got them as
+// it was saved, so normally there is nothing left to do for that one.
+func (s *Service) SettleMovedReports(ctx context.Context, id domain.SessionID, turnID, clientMessageID string, sent bool) error {
+	to := ""
+	if sent {
+		to = turnID
+	}
+	if sent && clientMessageID != "" {
+		conversation, err := s.store.ConversationForSession(ctx, id)
+		if err != nil {
+			return err
+		}
+		back, found, err := s.store.ConversationMessageByClientID(ctx, conversation.ID, clientMessageID)
+		if err != nil {
+			return err
+		}
+		if found && back.TurnID != "" {
+			to = back.TurnID
+		}
+	}
+	return s.store.SettleMovedReports(ctx, turnID, to, s.now())
+}
+
 // NoteUnsentForMove records in the chat a queued message a move did not send.
 // Repeating it with the same key changes nothing.
 func (s *Service) NoteUnsentForMove(ctx context.Context, id domain.SessionID, key string, message domain.SessionTransferMessage) error {
@@ -234,6 +259,7 @@ func keepQueueForMove(ctx context.Context, store Store, conversationID string, m
 	}
 	for _, turn := range queued {
 		message := domain.SessionTransferMessage{
+			SourceTurnID:   turn.TurnID,
 			Text:           turn.Text,
 			AuthoredByUser: turn.Origin == domain.MessageOriginHuman || turn.AuthoredByUser,
 			SenderName:     turn.SenderDisplayName,

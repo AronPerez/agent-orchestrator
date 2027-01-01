@@ -12,8 +12,9 @@ type releasedReviewStore interface {
 }
 
 // LookForReleasedReviewers finds the reviewers that were given up before a service
-// start and still have a turn open. The looks for them ended with the service, and
-// the recovery brings back only those that still work in their chat.
+// start, or whose worker has ended, and still have a turn open. The looks for them
+// ended with the service, and the recovery brings back only those that still work in
+// their chat.
 func (s *Service) LookForReleasedReviewers(ctx context.Context) error {
 	store, ok := s.store.(releasedReviewStore)
 	if !ok || s.providerHostGone == nil {

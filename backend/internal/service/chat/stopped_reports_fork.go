@@ -91,11 +91,18 @@ func (c *Controller) releaseToStopFollowers(ctx context.Context) {
 // message id was just sent.
 func (s *Service) sendStoppedReports(ctx context.Context, id domain.SessionID, turn domain.ConversationTurn) {
 	release := func() error { return s.reports.SendStopped(context.WithoutCancel(ctx), id, turn.ID) }
+	queue := s.agentlessQueue(id)
+	queue.mu.Lock()
+	stopped := !queue.personStopped.Before(turn.RequestedAt)
+	controller, _ := s.Controller(id)
+	running := s.agentRuns(id)
 	var err error
-	if controller, missing := s.Controller(id); missing == nil {
+	if !stopped && !running {
+		err = release() // A Stop with no agent running takes the same lock.
+	}
+	queue.mu.Unlock()
+	if !stopped && running {
 		err = controller.unlessPersonStopped(turn, release)
-	} else {
-		err = release() // Nothing runs that could be stopped.
 	}
 	if err != nil {
 		s.log.Error("chat send: send the reports of a stopped message", "session", id, "error", err)

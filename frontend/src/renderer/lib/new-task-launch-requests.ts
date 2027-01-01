@@ -2,6 +2,7 @@ import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import type { ConversationLocalEcho } from "../hooks/useConversation";
 import type { DelegateTaskBody, LaunchReplay } from "../components/TaskComposer";
 import type { LaunchSettings } from "../components/chat/LaunchSettingsBar";
+import { loadChatSessionDraft } from "./chat-drafts";
 import { done } from "./remote-chat-cache";
 
 export type PendingLaunch = {
@@ -16,6 +17,39 @@ export type PendingLaunch = {
 };
 
 type DraftOwner = { sessionId: string; incarnation: string };
+/** What a task first asked the service for, by request id, and whether a later try under that id asked for something else. */
+type SentRequests = Record<string, { request: string; changed?: true }>;
+const sentRequestsKey = (hostKey: string) => `ao.newTask.sentRequests.v1:${hostKey}`;
+
+/** Only those the draft can still send again: a used up id takes its request along. */
+export function readSentRequests(hostKey: string, owner: DraftOwner): SentRequests {
+	try {
+		const { ok, draft: { composer, unsent } } = loadChatSessionDraft(owner);
+		const ids = [composer.delivery?.clientMessageId, composer.requestId, unsent?.clientMessageId];
+		const all = Object.entries(JSON.parse(window.localStorage.getItem(sentRequestsKey(hostKey)) ?? "{}") as SentRequests);
+		return Object.fromEntries(all.filter(([id]) => !ok || ids.includes(id)));
+	} catch {
+		return {};
+	}
+}
+
+/** Lets go of used up ones, and notes a send as it leaves. The draft itself compares text and files, so they are left out. */
+export function keepSentRequests(hostKey: string, owner: DraftOwner, id?: string, body?: object): void {
+	const sent = readSentRequests(hostKey, owner);
+	if (id) {
+		const apart = ["clientRequestId", "taskPreparation", "attachments", "brief", "prompt", "displayName"];
+		// The service reads an empty value as none, except for effort.
+		const request = JSON.stringify(body, (key, value: unknown) => apart.includes(key) || value === false || value === "" && key !== "effort" ? undefined : value);
+		const first = sent[id] ?? { request };
+		sent[id] = first.request === request ? first : { ...first, changed: true };
+	}
+	try {
+		window.localStorage.setItem(sentRequestsKey(hostKey), JSON.stringify(sent));
+	} catch {
+		// Without it, a try with another goal or setting counts as a repeat.
+	}
+}
+
 export type TerminalLaunchRequest = {
 	version: 1;
 	hostKey: string;

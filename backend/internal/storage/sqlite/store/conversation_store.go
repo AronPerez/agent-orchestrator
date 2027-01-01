@@ -1687,6 +1687,11 @@ func (s *Store) appendUserMessage(
 				return errors.Errorf("note reports carried by turn %s: %w", turnID, err)
 			}
 		}
+		if msg.MovedFromTurnID != "" {
+			if _, err := bindMovedReports(ctx, q, msg.MovedFromTurnID, turnID, now); err != nil {
+				return err
+			}
+		}
 		if err := recordSwarm(ctx, q, session, reviewID, retryOfTurnID, msg, turnID, now); err != nil {
 			return err
 		}
@@ -2379,7 +2384,8 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 	return nil
 }
 
-// SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
+// SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect,
+// with the messages taken along with it: one left for later could go out by itself.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
@@ -2404,7 +2410,7 @@ func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationI
 	}); err != nil {
 		return errors.Errorf("settle unbound running turn %s: %w", turnID, err)
 	}
-	return nil
+	return failReservedQueuedBatch(ctx, q, conversationID, now)
 }
 
 // CleanupOwnedControllerWork settles work only when the closing controller still
@@ -3700,6 +3706,10 @@ func failQueuedBatch(ctx context.Context, q *gen.Queries, turnIDs []string, reas
 func (s *Store) FailReservedQueuedBatch(ctx context.Context, conversationID string, now time.Time) error {
 	q, unlock := s.conversationWriter(ctx)
 	defer unlock()
+	return failReservedQueuedBatch(ctx, q, conversationID, now)
+}
+
+func failReservedQueuedBatch(ctx context.Context, q *gen.Queries, conversationID string, now time.Time) error {
 	return q.FailReservedQueuedConversationTurns(ctx, gen.FailReservedQueuedConversationTurnsParams{
 		CompletedAt: sql.NullTime{Time: now, Valid: true}, ConversationID: conversationID,
 	})
@@ -4105,7 +4115,8 @@ func (s *Store) CancelAllQueuedTurns(
 }
 
 // CancelMovedQueuedTurns closes the queue of a chat that a move takes elsewhere.
-// The text goes along with its notes in it, so those stay given.
+// The text goes along with its notes in it, so those stay given. Its reports are
+// held until SettleMovedReports.
 func (s *Store) CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error {
 	_, err := s.cancelAllQueuedTurns(ctx, conversationID, now, true)
 	return err
@@ -4115,7 +4126,7 @@ func (s *Store) cancelAllQueuedTurns(
 	ctx context.Context,
 	conversationID string,
 	now time.Time,
-	keepNotesGiven bool,
+	moved bool,
 ) (int, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -4134,11 +4145,14 @@ func (s *Store) cancelAllQueuedTurns(
 			return errors.Errorf("cancel all queued turns for %s: %w", conversationID, err)
 		}
 		for _, turn := range waiting {
+			if moved {
+				if err := q.HoldReportsOfMovedTurn(ctx, gen.HoldReportsOfMovedTurnParams{TurnID: turn.ID, ClaimedAt: nullTime(now)}); err != nil {
+					return errors.Errorf("hold reports of turn %s: %w", turn.ID, err)
+				}
+				continue
+			}
 			if err := q.RequeueReportsOfUndeliveredTurn(ctx, turn.ID); err != nil {
 				return errors.Errorf("requeue reports of turn %s: %w", turn.ID, err)
-			}
-			if keepNotesGiven {
-				continue
 			}
 			if err := s.returnNotes(ctx, q, turn.ID); err != nil {
 				return err

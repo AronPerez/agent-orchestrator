@@ -154,8 +154,11 @@ type Store interface {
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
+	SettleMovedReports(ctx context.Context, from, to string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
+	TurnsThatGaveReportsBack(ctx context.Context, turnIDs []string) ([]string, error)
+	NeverSentMessages(ctx context.Context, turnIDs []string) ([]domain.ConversationMessage, error)
 	ReportsLeftWithTurn(ctx context.Context, turnID string) ([]domain.ReportRecord, error)
 	CancelQueuedTurnByID(ctx context.Context, conversationID, turnID string, now time.Time) error
 	QueuedTurnMessage(ctx context.Context, conversationID, turnID string) (domain.ConversationMessage, error)
@@ -680,7 +683,8 @@ var ErrRetryStaleBranch = errors.New("turn is not on the active conversation bra
 // acknowledged by the provider. Settling it failed was AO's safe guess rather
 // than a fact about delivery: the provider may have accepted the work. Because
 // a retry re-sends the prompt as a new turn, an uncertain source could execute
-// it twice, so these turns are refused until delivery is confirmed.
+// it twice, so these turns are refused unless provablyUnsent shows that nothing
+// was sent.
 var ErrRetryDeliveryUncertain = errors.New("turn was never confirmed as delivered to the provider")
 
 // ErrRetryContentInvalid reports durable structured prompt content that can no
@@ -2223,6 +2227,7 @@ func (c *Controller) sendLocked(
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
 		ReportClaimToken:    msg.ReportClaimToken,
+		MovedFromTurnID:     msg.MovedFromTurnID,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -2285,7 +2290,7 @@ func (c *Controller) sendLocked(
 		providerMessage = c.fitAgentMessage(ctx, msg)
 	}
 	giveBack := followers
-	if msg.ReportClaimToken != "" {
+	if msg.ReportClaimToken != "" || msg.MovedFromTurnID != "" {
 		giveBack = append([]string{turnID}, followers...)
 		if ports.ReportClaimFromContext(ctx) != "" {
 			ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)
@@ -2415,9 +2420,13 @@ func (c *Controller) retryTurnLocked(ctx context.Context, turnID string, armVers
 	// A dispatch the provider never acknowledged may still have been accepted:
 	// settling it failed was AO's safe guess, not a fact about delivery.
 	// Re-dispatching such a prompt could run the work twice, which is the one
-	// outcome a retry must never have. Refuse until the caller confirms.
+	// outcome a retry must never have. Refuse unless it provably never left.
 	if source.ProviderTurnID == "" {
-		return domain.ConversationTurn{}, errors.Errorf("%w: %s", ErrRetryDeliveryUncertain, turnID)
+		if unsent, err := provablyUnsent(ctx, c.store, turnID); err != nil {
+			return domain.ConversationTurn{}, err
+		} else if len(unsent) == 0 {
+			return domain.ConversationTurn{}, errors.Errorf("%w: %s", ErrRetryDeliveryUncertain, turnID)
+		}
 	}
 
 	// The replay check comes before the busy check on purpose: returning an
@@ -4469,11 +4478,15 @@ func (c *Controller) notifyInterrupt() {
 // the provider. A turn that ended any other way is ErrNoActiveTurn: there is
 // nothing left to stop, and the client should show the turn's real outcome.
 func (c *Controller) stopTarget(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
-	target, err := c.store.TurnByID(ctx, turnID)
+	return stopTargetIn(ctx, c.store, c.conversation.ID, turnID)
+}
+
+func stopTargetIn(ctx context.Context, store Store, conversationID, turnID string) (domain.ConversationTurn, error) {
+	target, err := store.TurnByID(ctx, turnID)
 	if err != nil {
 		return domain.ConversationTurn{}, err
 	}
-	if target.ConversationID != c.conversation.ID {
+	if target.ConversationID != conversationID {
 		return domain.ConversationTurn{}, domain.ErrNoConversationTurn
 	}
 	switch target.State {
