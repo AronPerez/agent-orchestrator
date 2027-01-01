@@ -31,7 +31,7 @@ vi.mock("../../lib/host-clients", () => ({
 }));
 
 import { useConversationCommands } from "../../hooks/useConversation";
-import { patchSwarmView, resetSwarmViews, swarmViewKey } from "./swarm-feed";
+import { patchSwarmView, readSwarmView, resetSwarmViews, swarmViewKey } from "./swarm-feed";
 import { SwarmPanel } from "./SwarmPanel";
 import { REPLAY_STEP_MS } from "./SwarmReplay";
 import { FEED_ANSWER_MS } from "./useSwarmFeed";
@@ -276,6 +276,71 @@ describe("Swarm conversations", () => {
 		await openConversation(/^Docs pass, You, Needs you/);
 		await userEvent.click(within(list()).getByRole("button", { name: /Run the tests/ }));
 		expect(peekSessionSearchReveal("w3")).toEqual({ messageId: "", text: "" });
+	});
+
+	it("keeps the result visible with one retry alert when the first feed read fails", async () => {
+		service.failure = { status: 500, code: "INTERNAL" };
+		service.write(feedEntry(1));
+		panel(feedSwarm({ state: "done", result: "Both are in.", endedAt: "2026-06-10T09:30:00Z" }));
+		await openTab("Updates");
+		expect(await screen.findByRole("alert")).toBeVisible();
+		expect(screen.getAllByRole("alert")).toHaveLength(1);
+		expect(rows()).toHaveLength(1);
+		await openConversation(/^Orchestrator · Reports/);
+		expect(screen.getAllByRole("alert")).toHaveLength(1);
+		await userEvent.click(back());
+		service.failure = undefined;
+		await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(rows()).toHaveLength(2));
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("keeps the result visible while the first feed read is loading", async () => {
+		service.silent = () => true;
+		panel(feedSwarm({ state: "done", result: "Both are in.", endedAt: "2026-06-10T09:30:00Z" }));
+		await openTab("Updates");
+		expect(screen.getByText("Loading updates")).toBeVisible();
+		expect(rows()).toHaveLength(1);
+		await openConversation(/^Orchestrator · Reports/);
+		expect(screen.getByText("Loading updates")).toBeVisible();
+		expect(readSwarmView(swarmViewKey(undefined, "sw1")).read).toBeUndefined();
+		service.silent = undefined;
+		act(() => service.waiting.forEach(({ answer }) => answer()));
+		await waitFor(() => expect(Object.keys(readSwarmView(swarmViewKey(undefined, "sw1")).read ?? {})).toHaveLength(1));
+	});
+
+	it("shows loading and retry for a worker filter with no matching rows", async () => {
+		const value = feedSwarm({ state: "done", result: "Both are in.", endedAt: "2026-06-10T09:30:00Z" });
+		patchSwarmView(swarmViewKey(undefined, value.id), { filter: "w1" });
+		service.silent = () => true;
+		panel(value);
+		await openTab("Updates");
+		expect(screen.getByText("Loading updates")).toBeVisible();
+		service.failure = { status: 500, code: "INTERNAL" };
+		service.silent = undefined;
+		act(() => service.waiting.forEach(({ answer }) => answer()));
+		expect(await screen.findByRole("alert")).toBeVisible();
+		expect(screen.getAllByRole("alert")).toHaveLength(1);
+		service.failure = undefined;
+		service.write(feedEntry(1));
+		await userEvent.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+		await waitFor(() => expect(rows()).toHaveLength(1));
+	});
+
+	it("does not mark unseen history as seen when the first read fails", async () => {
+		const value = feedSwarm({ state: "done", result: "Both are in.", endedAt: "2026-06-10T09:30:00Z" });
+		patchSwarmView(swarmViewKey(undefined, value.id), { seen: { at: feedEntry(0).at, id: feedEntry(0).id } });
+		service.failure = { status: 500, code: "INTERNAL" };
+		service.write(feedEntry(1));
+		const first = panel(value);
+		await openTab("Updates");
+		await screen.findByRole("alert");
+		first.unmount();
+		service.failure = undefined;
+		panel(value);
+		await openTab("Updates");
+		await waitFor(() => expect(rows()).toHaveLength(2));
+		expect(rows().find((row) => row.textContent?.includes("Line 1"))).toHaveTextContent("New");
 	});
 
 	it("ends a finished swarm with its result, which opens it", async () => {

@@ -46,7 +46,7 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 	};
 	const newest = all.at(-1);
 	// A list looked at while empty has seen nothing, so all that follows is new.
-	const newestAt = newest?.at ?? (feed.loaded ? NOTHING_SEEN.at : undefined);
+	const newestAt = feed.loaded ? (newest?.at ?? NOTHING_SEEN.at) : undefined;
 	const newestId = newest?.id ?? NOTHING_SEEN.id;
 	const listed = visible && !selected && !filter;
 	useEffect(() => {
@@ -76,11 +76,13 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 					key={selected.key}
 					conversation={selected}
 					words={words}
-					visible={visible}
+					visible={visible && feed.loaded}
 					readUpTo={readUpTo(selected.key)}
 					agentOf={agentOf}
 					takeFocus={takeFocus}
-					onRead={(mark) => patchSwarmView(viewKey, { read: { ...readSwarmView(viewKey).read, [selected.key]: mark } })}
+					onRead={(mark) => {
+						if (feed.loaded) patchSwarmView(viewKey, { read: { ...readSwarmView(viewKey).read, [selected.key]: mark } });
+					}}
 					onBack={() => {
 						returnTo.current = selected.key;
 						patchSwarmView(viewKey, { open: undefined });
@@ -137,7 +139,13 @@ export function SwarmUpdates({ swarm, feed, viewKey, visible, orchestratorAgent,
 					<span className="min-w-0 text-right text-xs text-muted-foreground wrap-anywhere">{words.name({ sessionId: filter })}</span>
 				</div>
 			) : null}
-			{feed.loaded && !feed.earlierStopped ? <SwarmFeedError feed={feed} /> : null}
+			{!feed.earlierStopped && (feed.loaded || selected || conversations.length > 0) ? <SwarmFeedError feed={feed} /> : null}
+			{!feed.loaded && !feed.failed && (selected || conversations.length > 0) ? (
+				<p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
+					<Spinner />
+					{t("swarm.feed.loading")}
+				</p>
+			) : null}
 			{feed.earlierStopped ? (
 				<div role="alert" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
 					{t("swarm.replay.stopped")}
