@@ -52,26 +52,36 @@ func (m *Manager) liveHarnessSessions(ctx context.Context, harness domain.AgentH
 	}
 	var live []domain.SessionRecord
 	for _, rec := range recs {
-		if rec.Harness == harness && !rec.IsTerminated && !rec.IsTaskPreparation &&
-			rec.HibernatedAt == nil && rec.Activity.State != domain.ActivityExited {
+		if runsHarness(rec, harness) {
 			live = append(live, rec)
 		}
 	}
 	return live, nil
 }
 
+func runsHarness(rec domain.SessionRecord, harness domain.AgentHarness) bool {
+	return rec.Harness == harness && !rec.IsTerminated && !rec.IsTaskPreparation &&
+		rec.HibernatedAt == nil && rec.Activity.State != domain.ActivityExited
+}
+
 // BusyHarnessSessions lists live sessions of harness that an update may not
 // stop yet: starting, taking a turn, waiting for the user, or (for terminals)
-// running a command such as a dev server.
+// running a command such as a dev server. A session that reads stopped counts as
+// working while its agent may still run.
 func (m *Manager) BusyHarnessSessions(ctx context.Context, harness domain.AgentHarness) ([]domain.SessionWait, error) {
-	live, err := m.liveHarnessSessions(ctx, harness)
+	recs, err := m.store.ListAllSessions(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var busy []domain.SessionWait
-	for _, rec := range live {
-		if reason, ok := m.updateBlocker(ctx, rec); ok {
-			busy = append(busy, domain.SessionWait{SessionID: rec.ID, Reason: reason})
+	for _, rec := range recs {
+		switch {
+		case rec.Harness == harness && m.StoppedAgentMayRun(rec):
+			busy = append(busy, domain.SessionWait{SessionID: rec.ID, Reason: domain.SessionWaitWorking})
+		case runsHarness(rec, harness):
+			if reason, ok := m.updateBlocker(ctx, rec); ok {
+				busy = append(busy, domain.SessionWait{SessionID: rec.ID, Reason: reason})
+			}
 		}
 	}
 	return busy, nil

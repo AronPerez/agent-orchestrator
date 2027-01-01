@@ -458,9 +458,6 @@ type HeldSubmit = {
 	unsentId?: string;
 };
 
-/** The idle composer teaches its two shortcuts: `/` opens skills, `@` adds context. */
-export const DEFAULT_CHAT_PLACEHOLDER = "Ask anything, / for skills, @ for context";
-
 /** How long a discarded unsent message can be brought back. */
 const UNSENT_UNDO_MS = 5000;
 
@@ -2115,9 +2112,9 @@ export const ChatComposer = memo(function ChatComposer({
 	const runningPlaceholder = queuePlaceholder ?? (
 		canSteerDraft
 			? defaultSteers
-				? (enterSends ? `Steer the agent, or ${modEnterHint} to queue` : "Next message you send will steer the agent")
-				: (enterSends ? `Queue a follow-up, or ${modEnterHint} to steer` : "Next message you send will be queued")
-			: "Next message you send will be queued"
+				? t(enterSends ? "chat.placeholder.steerOrQueue" : "chat.placeholder.nextSteers", { keys: modEnterHint })
+				: t(enterSends ? "chat.placeholder.queueOrSteer" : "sideChat.nextMessageQueued", { keys: modEnterHint })
+			: t("sideChat.nextMessageQueued")
 	);
 	const persistedText = persistedDraft?.composer.text;
 	const draftSeedId = draftSeed?.id ?? (draftScopeKey ? `session:${draftScopeKey}` : undefined);
@@ -5012,11 +5009,11 @@ export const ChatComposer = memo(function ChatComposer({
 					oneLine={swarmOn}
 					placeholder={
 						disabledPlaceholder ?? (disabled
-							? "The controller is not connected"
+							? t("sideChat.theControllerIsNotConnected")
 							: swarmOn ? t("swarm.placeholder")
 							: nextMessageQueues && !(quietWork && !queuePlaceholder) && !(sendsDirectly && canSteerDraft)
 								? runningPlaceholder
-								: emptyPlaceholder ?? DEFAULT_CHAT_PLACEHOLDER)
+								: emptyPlaceholder ?? t("chat.placeholder.idle"))
 					}
 					menuOpen={menuOpen}
 					menuId={menuId}
