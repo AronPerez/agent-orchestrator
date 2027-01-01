@@ -108,7 +108,11 @@ func killedHostBlock(dataDir, sessionID string, pid int) error {
 		}
 		for _, ready := range records {
 			if ready.HostPID == pid && (bootErr != nil || !priorBootIdentity(ready.BootID, current)) {
-				return errors.Errorf("%w: shared chat host %d was killed on this boot and its agent may still run", ErrOwnershipInconclusive, pid)
+				killed := errors.Errorf("%w: shared chat host %d was killed on this boot and its agent may still run", ErrOwnershipInconclusive, pid)
+				if bootErr != nil || ready.BootID == "" {
+					return killed // A restart is not sure to end this block.
+				}
+				return &RestartRequiredError{killed}
 			}
 		}
 	}
