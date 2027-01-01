@@ -28,7 +28,7 @@ func TestAOMCPServerOffersA2UIForSupportedHarnesses(t *testing.T) {
 	m, _, dataDir := newA2UITestManager(t)
 	env := map[string]string{EnvSessionID: "mer-1"}
 	for _, harness := range []domain.AgentHarness{domain.HarnessClaudeCode, domain.HarnessCodex, domain.HarnessGemini} {
-		servers := m.aoMCPServers(context.Background(), harness, domain.KindWorker, env)
+		servers := m.aoMCPServers(context.Background(), harness, env)
 		if len(servers) != 1 {
 			t.Fatalf("ao tool servers = %v", servers)
 		}
