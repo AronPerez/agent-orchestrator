@@ -47,7 +47,9 @@ func outlive(sig os.Signal, child *os.Process, terminal io.Reader) {
 // endBy ends this process by sig, as if it were not caught.
 func endBy(sig os.Signal) {
 	signal.Reset(sig)
-	_ = syscall.Kill(os.Getpid(), sig.(syscall.Signal))
+	if number, ok := sig.(syscall.Signal); ok { // Every signal here is one.
+		_ = syscall.Kill(os.Getpid(), number)
+	}
 }
 
 // terminalGone reports whether in is a terminal whose other end has closed.
