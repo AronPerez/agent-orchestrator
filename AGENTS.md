@@ -224,6 +224,7 @@ Commit `openapi.yaml` and `frontend/src/api/schema.ts` together with the Go chan
 ## PR hygiene
 
 - For every PR, including API submissions, read the [PR description guide](.agents/skills/pr-description/SKILL.md). Give reviewers the decision, trade-off and proof in the first 30 seconds.
+- Keep the four headings of `.github/pull_request_template.md` in the PR body and fill in each one. The **PR description** check fails a PR into `develop` without them, or a ready screen change without a picture. [CONTRIBUTING.md](CONTRIBUTING.md#the-pr-description-check) has the rules.
 - Open PRs as drafts while you are still working on them. CI and AI review feedback on unfinished work mostly tells you things you already know, which clutters your context and spends shared runner time and review budget. Moving a PR to ready is your own call, with no need to ask: do it once you are satisfied the work is complete and outside feedback would tell you something new. If that feedback leads to major rework, the PR can go back to draft.
 - Before handing over a PR, run the CI jobs for the areas you touched locally, with the workflow's commands, pinned runtimes and complete suites, not only focused tests. Fix failures and rerun the affected suites, then address remote failures when reported. If a job cannot run locally (another OS, Docker, credentials), say exactly which one and leave verification to CI. Never label it locally passed. Never run publishing or a production deployment as a validation step.
 - Branch from `main` unless explicitly continuing an existing PR.
