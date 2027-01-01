@@ -2,6 +2,7 @@ package chat_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -168,21 +169,24 @@ func (w *wakingChat) getsInOrder(want ...string) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	time.Sleep(50 * time.Millisecond)
-	turns := w.agent.sentTexts()
-	for i, turn := range turns {
+	var got []string
+	for _, turn := range w.agent.sentTexts() {
 		// Several messages in one turn come as a list after a line of guidance.
-		if _, list, found := strings.Cut(turn, "\n[{"); found {
-			turns[i] = list
+		_, list, found := strings.Cut(turn, "\n[{")
+		if !found {
+			got = append(got, turn)
+			continue
+		}
+		var messages []struct{ Text string }
+		if err := json.Unmarshal([]byte("[{"+list), &messages); err != nil {
+			w.t.Fatalf("read the messages in %q: %v", turn, err)
+		}
+		for _, message := range messages {
+			got = append(got, message.Text)
 		}
 	}
-	sent, after := strings.Join(turns, "\n"), -1
-	for _, text := range want {
-		at := strings.Index(sent, text)
-		if strings.Count(sent, text) != 1 || at < after {
-			w.t.Errorf("the agent was sent %q, want each of %q once and in this order", sent, want)
-			return
-		}
-		after = at
+	if !slices.Equal(got, want) {
+		w.t.Errorf("the agent was sent %q, want %q", got, want)
 	}
 }
 
