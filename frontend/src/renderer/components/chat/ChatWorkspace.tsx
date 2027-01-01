@@ -137,7 +137,7 @@ import { SEND_REJECTION_CODES } from "../../lib/composer-send-failure";
 import { artifactCommentsHost, useArtifactCommentsStore } from "../../stores/artifact-comments-store";
 import type { components } from "../../../api/schema";
 import { aoBridge } from "../../lib/bridge";
-import { isDialogOrMenuOpen } from "../../lib/dom-selectors";
+import { COMPOSER_SELECTOR, isDialogOrMenuOpen } from "../../lib/dom-selectors";
 import { clampTerminalFontSize, initialTerminalFontSize, terminalFontSizeStorageKey } from "../../lib/terminal-font-size";
 import { createTerminalMux, muxUrlFromApiBase } from "../../lib/terminal-mux";
 import { isLinuxPlatform, isMacPlatform } from "../../lib/platform";
@@ -365,6 +365,7 @@ import {
 	pendingV2MarkerId,
 	isSteer,
 	fullQueuedTurnOrder,
+	sendNowTurnId,
 	hiddenTimelineTurnIds,
 	isUserQueuePrompt,
 	needsReauth,
@@ -1589,9 +1590,7 @@ function ChatWorkspaceContent({
 		)
 			return;
 
-		const composer = surfaceRef.current?.querySelector<HTMLElement>(
-			'[aria-label="Message the agent"]',
-		);
+		const composer = surfaceRef.current?.querySelector<HTMLElement>(COMPOSER_SELECTOR);
 		if (composer?.getAttribute("aria-disabled") !== "true") composerFocusRef.current?.focus();
 	}, []);
 	// Selection is durable UI state; availability only controls whether the tab is
@@ -2435,7 +2434,7 @@ function ChatWorkspaceContent({
 		const unclaimed = !active || active === document.body ||
 			(active.closest("[role='tab'], [role='tablist']") !== null && !active.closest("[role='dialog']"));
 		if (!unclaimed) return;
-		const composer = surfaceRef.current?.querySelector<HTMLElement>('[aria-label="Message the agent"]');
+		const composer = surfaceRef.current?.querySelector<HTMLElement>(COMPOSER_SELECTOR);
 		if (composer?.getAttribute("aria-disabled") !== "true") composerFocusRef.current?.focus();
 	}, [chatTabInFront, composerFocusRef]);
 	const artifactSession = session?.requestedOutput === "artifact";
@@ -2949,9 +2948,9 @@ function ChatWorkspaceContent({
 	);
 	const canSteerQueuedMessage =
 		Boolean(onPromoteQueuedTurn) && can(snapshot, "steer") && !steerUnsupported && turn?.state === "running" && !stoppingTurn;
-	// Starting the queue sends its earliest turn, which may be one the dock does not
-	// show. Offer Send now only on that turn, and not while a promotion or reorder is on its way.
-	const queueHeadTurnId = fullQueuedTurnOrder(snapshot, [])[0];
+	// The turn that can start the queue may be one the dock does not show. Offer Send now
+	// only on that turn, and not while a promotion or reorder is on its way.
+	const queueHeadTurnId = useMemo(() => session?.cloud ? fullQueuedTurnOrder(snapshot, [])[0] : sendNowTurnId(snapshot), [session?.cloud, snapshot]);
 	const canSendQueuedMessageNow =
 		Boolean(onPromoteQueuedTurn) &&
 		queueWaiting &&

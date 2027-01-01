@@ -42,7 +42,7 @@ import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import { agentLabel } from "../../lib/agent-options";
 import { AgentModelPicker, autoCompactKind, ToggleRow, type AgentSwitchProps, type PickerSource } from "./AgentSwitchPicker";
 import { ModelMenuChoices } from "./ModelMenuChoices";
-import { queryShown } from "../../lib/dom-selectors";
+import { COMPOSER_SELECTOR, queryShown } from "../../lib/dom-selectors";
 import { SwarmModeContext } from "../swarm/SwarmBoxContext";
 import {
 	AGY_MODEL_EFFORT,
@@ -1177,7 +1177,7 @@ function restoreComposerFocus(event: Event) {
 	const trigger = document.querySelector<HTMLElement>("[data-shortcut-target='model-picker'][data-shortcut-opened]");
 	if (!trigger) return;
 	delete trigger.dataset.shortcutOpened;
-	const composer = queryShown<HTMLElement>('[aria-label="Message the agent"]');
+	const composer = queryShown<HTMLElement>(COMPOSER_SELECTOR);
 	if (!composer || composer.getAttribute("aria-disabled") === "true") return;
 	event.preventDefault();
 	composer.focus();

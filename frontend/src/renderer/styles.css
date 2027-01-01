@@ -341,6 +341,7 @@ html[data-window-translucent="true"]::view-transition-old(root) {
 	--color-success-bright: var(--color-success-bright);
 	--color-warning: var(--bridge-warning);
 	--color-caution: var(--caution);
+	--color-caution-text: var(--caution-text);
 	--color-caution-foreground: var(--caution-foreground);
 	--color-error: var(--bridge-danger);
 	--color-status-working: var(--bridge-status-working);

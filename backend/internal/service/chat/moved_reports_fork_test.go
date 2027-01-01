@@ -736,3 +736,249 @@ func TestAReturnedMessageWithoutAReportIsRefusedLikeAnyOther(t *testing.T) {
 		t.Fatalf("returned:\n%s\nany other:\n%s", got, want)
 	}
 }
+
+func (m *movingReports) restartRetainingMove() {
+	m.t.Helper()
+	_, err := m.st.RecoverReportClaims(context.Background(), m.now().Add(time.Second), func(id domain.SessionID, turn string) bool {
+		return sessionmanager.MovedQueueHasTurn(m.dataDir, id, turn)
+	})
+	if err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+func TestReportRemainsWithMovingMessageAfterRestartDeliveryPass(t *testing.T) {
+	for _, outcome := range []string{"succeeds", "given up"} {
+		t.Run(outcome, func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.open()
+			m.session(func(record *domain.SessionRecord) { record.Activity.State = domain.ActivityExited })
+			m.restartRetainingMove()
+			wakes := newReportWakes(t, m.st, m.svc)
+			wakes.now = m.now().Add(2 * time.Second)
+			wakes.retry()
+			report, found, err := m.st.GetReport(context.Background(), "tests pass")
+			if err != nil || !found {
+				t.Fatalf("report: found=%v err=%v", found, err)
+			}
+			if report.DeliveryState != domain.ReportClaimed || report.ClaimToken != "moved:"+string(testSession) {
+				t.Fatalf("after restart and delivery pass, report = %+v; want it held by the move", report)
+			}
+			if outcome == "succeeds" {
+				if err := m.svc.SettleMovedReports(context.Background(), testSession, m.kept[0].SourceTurnID, "", true); err != nil {
+					t.Fatal(err)
+				}
+				m.ended()
+				if got := m.nextOrchestrator(); len(got) != 0 {
+					t.Fatalf("next orchestrator received %q", got)
+				}
+			} else {
+				m.session(func(record *domain.SessionRecord) { record.Activity.State = domain.ActivityIdle })
+				m.giveUp()
+				m.stopped()
+				m.once()
+			}
+		})
+	}
+}
+
+func TestReportForMovingManagerDoesNotReachOrchestratorDuringMove(t *testing.T) {
+	q := newQueuedReports(t)
+	m := moving(t, q)
+	m.session(func(record *domain.SessionRecord) { record.Kind = domain.KindWorker })
+	now := time.Now().UTC()
+	if _, err := m.st.CreateReport(context.Background(), domain.ReportRecord{ID: "tests pass", SessionID: m.worker, ProjectID: testProject, TargetSessionID: testSession, State: domain.ReportCheckpoint, Note: "tests pass", CreatedAt: now, AvailableAt: now, DeliveryState: domain.ReportPending, RepeatCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	m.startWakes().retry()
+	m.reportTurn("tests pass")
+	m.open()
+	m.session(func(record *domain.SessionRecord) { record.Activity.State = domain.ActivityExited })
+	if _, err := m.st.CreateSession(context.Background(), domain.SessionRecord{ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat}); err != nil {
+		t.Fatal(err)
+	}
+	m.restartRetainingMove()
+	wakes := newReportWakes(t, m.st, m.svc)
+	wakes.now = m.now().Add(2 * time.Second)
+	wakes.reports = reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: m.st, Delivery: m.wakes, Now: func() time.Time { return wakes.now }})
+	wakes.retry()
+	select {
+	case got := <-m.wakes:
+		t.Fatalf("orchestrator received %q while its manager was moving", got)
+	default:
+	}
+	report, found, err := m.st.GetReport(context.Background(), "tests pass")
+	if err != nil || !found || report.DeliveryState != domain.ReportClaimed || report.ClaimToken != "moved:"+string(testSession) {
+		t.Fatalf("report after pass: %+v, found=%v err=%v", report, found, err)
+	}
+}
+
+func TestRecoveredMoveWithUnreadableQueueReleasesReport(t *testing.T) {
+	for _, kind := range []string{"missing", "unreadable", "older"} {
+		t.Run(kind, func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.open()
+			path := filepath.Join(m.dataDir, "transfer-queues", string(testSession)+".json")
+			var err error
+			switch kind {
+			case "missing":
+				err = os.Remove(path)
+			case "unreadable":
+				err = os.WriteFile(path, []byte("{"), 0o600)
+			case "older":
+				err = os.WriteFile(path, []byte(`{"Key":"old","Messages":[{"Text":"fix the login"}]}`), 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.restartRetainingMove()
+			m.state(domain.ReportPending)
+			m.ended()
+			if got := m.nextOrchestrator(); len(got) != 1 || !strings.Contains(got[0], "tests pass") {
+				t.Fatalf("next orchestrator got %q, want report once", got)
+			}
+		})
+	}
+}
+
+func TestRecoveryReleasesOldOrCompletedMoves(t *testing.T) {
+	for _, kind := range []string{"old", "completed"} {
+		t.Run(kind, func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.open()
+			if kind == "old" {
+				m.advance(time.Hour + time.Second)
+			} else {
+				ok, err := m.st.FinishPendingTransfer(context.Background(), testSession, domain.SessionMovedTo{TransferID: moveID, HostID: "h_b", SessionID: "destination"}, m.now())
+				if err != nil || !ok {
+					t.Fatalf("finish transfer: %v, %v", ok, err)
+				}
+			}
+			m.restartRetainingMove()
+			m.state(domain.ReportPending)
+		})
+	}
+}
+
+func TestRecoverySecondStartDoesNotExtendExpiry(t *testing.T) {
+	m := newMovingReports(t, "a typed message")
+	m.open()
+	claimed := m.now()
+	m.restartRetainingMove()
+	m.advance(40 * time.Minute)
+	m.restartRetainingMove()
+	m.state(domain.ReportClaimed)
+	if _, err := m.st.ExpireRecoveredMovedReports(context.Background(), m.now().Add(time.Second), claimed.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	m.state(domain.ReportPending)
+}
+
+func TestRecoveredMoveExpiryWakesAndDelivers(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("given up while stopped %v", cancelled), func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.advance(time.Since(m.now()))
+			m.open()
+			m.session(func(record *domain.SessionRecord) { record.Activity.State = domain.ActivityExited })
+			started := m.now().Add(time.Second)
+			m.restartRetainingMove()
+			if cancelled {
+				if back := m.giveUp(); back != "" {
+					t.Fatalf("returned to stopped agent: %q", back)
+				}
+			}
+			if _, err := m.st.CreateSession(context.Background(), domain.SessionRecord{ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat}); err != nil {
+				t.Fatal(err)
+			}
+			now := started
+			coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: m.st, Delivery: m.wakes, Now: func() time.Time { return now }, ServiceStartedAt: started})
+			delay, err := coordinator.RunDue(context.Background())
+			if err != nil || delay <= 0 || delay > time.Hour {
+				t.Fatalf("next wake = %v, err=%v", delay, err)
+			}
+			now = now.Add(delay + time.Second)
+			if _, err := coordinator.RunDue(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-m.wakes:
+				if strings.Count(got, "tests pass") != 1 {
+					t.Fatalf("delivered %q", got)
+				}
+			default:
+				t.Fatal("report was not delivered after the hour")
+			}
+			select {
+			case got := <-m.wakes:
+				t.Fatalf("delivered twice: %q", got)
+			default:
+			}
+		})
+	}
+}
+
+func TestMoveWithoutRestartRemainsHeldPastHour(t *testing.T) {
+	m := newMovingReports(t, "a typed message")
+	m.advance(time.Since(m.now()))
+	started := m.now().Add(-time.Second)
+	m.open()
+	now := m.now().Add(2 * time.Hour)
+	coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: m.st, Delivery: m.wakes, Now: func() time.Time { return now }, ServiceStartedAt: started})
+	if _, err := coordinator.RunDue(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	m.state(domain.ReportClaimed)
+	select {
+	case got := <-m.wakes:
+		t.Fatalf("delivered without a restart: %q", got)
+	default:
+	}
+}
+
+func TestMoveExpiryAndSettlementOrder(t *testing.T) {
+	for _, settleFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("settle before claim %v", settleFirst), func(t *testing.T) {
+			m := newMovingReports(t, "a typed message")
+			m.advance(time.Since(m.now()))
+			m.open()
+			m.session(func(record *domain.SessionRecord) { record.Activity.State = domain.ActivityExited })
+			started := m.now().Add(time.Second)
+			m.restartRetainingMove()
+			now := started.Add(time.Hour)
+			if _, err := m.st.ExpireRecoveredMovedReports(context.Background(), started, now); err != nil {
+				t.Fatal(err)
+			}
+			if settleFirst {
+				if err := m.svc.SettleMovedReports(context.Background(), testSession, m.kept[0].SourceTurnID, "", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := m.st.CreateSession(context.Background(), domain.SessionRecord{ProjectID: testProject, Kind: domain.KindOrchestrator, Harness: domain.HarnessCodex, Mode: domain.SessionModeChat}); err != nil {
+				t.Fatal(err)
+			}
+			coordinator := reportsvc.NewCoordinator(reportsvc.CoordinatorDeps{Store: m.st, Delivery: m.wakes, Now: func() time.Time { return now }, ServiceStartedAt: started})
+			if _, err := coordinator.RunDue(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-m.wakes:
+				if settleFirst || strings.Count(got, "tests pass") != 1 {
+					t.Fatalf("unexpected delivery: %q", got)
+				}
+			default:
+				if !settleFirst {
+					t.Fatal("expired report was not delivered")
+				}
+			}
+			if !settleFirst {
+				if err := m.svc.SettleMovedReports(context.Background(), testSession, m.kept[0].SourceTurnID, "", true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if strings.Count(m.kept[0].Text, "tests pass") != 1 {
+				t.Fatalf("moved message did not retain its report: %q", m.kept[0].Text)
+			}
+		})
+	}
+}

@@ -325,7 +325,7 @@ export function SideComposer({
 						disabled={dictating}
 						dictating={dictating}
 						dictationStage={dictation.stage}
-						label="Side chat question"
+						label={t("sideChat.questionName")}
 						placeholder={
 							ready
 								? sending || running || willQueue

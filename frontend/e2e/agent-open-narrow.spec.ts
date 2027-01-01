@@ -172,10 +172,19 @@ for (const { name, tab, open } of kinds) {
 		await expect(dot).toHaveCount(0);
 	});
 
-	test(`@P1 ${name} from an agent opens beside the chat on a wide screen`, async ({ page }) => {
+	test(`@P1 ${name} from an agent ${name === "Computer use" ? "shows a preview over" : "opens beside"} the chat on a wide screen`, async ({ page }) => {
 		const service = await openChat(page, 1280);
 		await open(page, service);
 		const panel = page.getByTestId("panel-inspector");
+		if (name === "Computer use") {
+			await expect(page.getByTestId("computer-use-preview")).toBeVisible(nextRead);
+			await expect(panel).toBeHidden();
+			await expect(page.getByText(reply)).toBeInViewport();
+			await page.getByRole("button", { name: "Open Computer use" }).click();
+			await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true");
+			await expect(page.getByTestId("computer-use-preview")).toBeHidden();
+			return;
+		}
 		await expect(panel.locator(".session-inspector__tablist").getByRole("tab", { name: tab })).toHaveAttribute("aria-selected", "true", nextRead);
 		await expect(page.getByText(reply)).toBeInViewport();
 		await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);

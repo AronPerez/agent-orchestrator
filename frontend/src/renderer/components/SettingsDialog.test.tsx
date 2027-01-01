@@ -215,6 +215,19 @@ describe("SettingsDialog", () => {
 		await act(() => new Promise((resolve) => setTimeout(resolve, 160)));
 	}
 
+	it("gives the message box the caret when Settings closes and its opener is gone", async () => {
+		const box = document.body.appendChild(document.createElement("div"));
+		box.dataset.messageBox = "true";
+		box.tabIndex = 0;
+		renderSettingsDialog();
+		act(() => useUiStore.getState().openGlobalSettings());
+		await screen.findByTestId("settings-page");
+		act(() => (document.activeElement as HTMLElement | null)?.blur());
+		act(() => useUiStore.getState().closeSettings());
+		await waitFor(() => expect(box).toHaveFocus());
+		box.remove();
+	});
+
 	it("swipes through visited global sections, then returns to the app", async () => {
 		useUiStore.getState().openGlobalSettings();
 		renderSettingsDialog();

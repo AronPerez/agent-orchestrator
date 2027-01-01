@@ -13,6 +13,9 @@ export const OPEN_BROWSER_OVERLAY_SELECTOR =
 export const BROWSER_OVERLAY_CANDIDATE_SELECTOR =
 	'[role="dialog"], [role="alertdialog"], [data-browser-native-overlay="true"]';
 
+/** The chat's message box, found by its own mark: its accessible name follows the app's language. */
+export const COMPOSER_SELECTOR = "[data-message-box]";
+
 // The aside pane's reply box (AsidePane): a second composer beside a Cloud
 // session's conversation. Opening a mention or an aside reply puts the caret
 // there; the conversation's composer must not take it back on its own.
