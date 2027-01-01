@@ -26,12 +26,16 @@ type wakingChat struct {
 	t     *testing.T
 	agent *fakeConversation
 	holds map[string]*wakeHold
+	// saving, when set, runs just before a message is saved.
+	saving func(text string)
 	// saved, when set, runs once a message is saved and before Send goes on.
 	saved func()
+	// emptied, when set, runs once a look at the queue finds nothing in it.
+	emptied func()
 	// changing, when set, runs just before a press changes the queue.
 	changing func()
-	// resuming, when set, runs while the agent loads.
-	resuming func()
+	// resuming, when set, runs while the agent loads. Its error is the agent's.
+	resuming func() error
 	nativeID string
 }
 
@@ -41,11 +45,22 @@ type savedMessages struct {
 }
 
 func (s savedMessages) AppendUserMessage(ctx context.Context, conversationID string, session domain.SessionID, generation string, msg domain.ConversationMessage, turnID string, now time.Time) (bool, error) {
+	if s.w.saving != nil {
+		s.w.saving(msg.Text)
+	}
 	created, err := s.Store.AppendUserMessage(ctx, conversationID, session, generation, msg, turnID, now)
 	if s.w.saved != nil {
 		s.w.saved()
 	}
 	return created, err
+}
+
+func (s savedMessages) ListQueuedBatch(ctx context.Context, conversationID string, limit int) ([]domain.QueuedTurn, error) {
+	queued, err := s.Store.ListQueuedBatch(ctx, conversationID, limit)
+	if errors.Is(err, domain.ErrNoQueuedTurn) && s.w.emptied != nil {
+		s.w.emptied()
+	}
+	return queued, err
 }
 
 func (s savedMessages) CancelQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, harness domain.AgentHarness, by domain.QueueStop) error {
@@ -94,7 +109,9 @@ func newWakingChat(t *testing.T) *wakingChat {
 		Store: savedMessages{h.st, w}, Reader: fullSnapshotReader(h.st), Sessions: h.st,
 		Drivers: fakeRegistry{driver: fakeDriver{resume: func(ports.ChatResumeConfig) (ports.ChatConversation, error) {
 			if w.resuming != nil {
-				w.resuming()
+				if err := w.resuming(); err != nil {
+					return nil, err
+				}
 			}
 			return w.agent, nil
 		}}},
