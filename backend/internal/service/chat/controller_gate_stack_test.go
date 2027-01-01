@@ -10,6 +10,22 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors/errorstest"
 )
 
+func ReviewerIdleForTest(s *Service, owner domain.ConversationOwner) bool {
+	gate := s.controllerGate(owner)
+	if !gate.tryLock() {
+		return false
+	}
+	defer gate.unlock()
+	controller, err := s.ControllerForOwner(owner)
+	if err != nil || !controller.sendMu.TryLock() {
+		return false
+	}
+	defer controller.sendMu.Unlock()
+	controller.mu.Lock()
+	defer controller.mu.Unlock()
+	return !reviewerControllerBusy(controller)
+}
+
 func TestControllerGateTimeoutRecordsWhereTheWaitGaveUp(t *testing.T) {
 	gate := make(controllerGate, 1)
 	gate <- struct{}{}
