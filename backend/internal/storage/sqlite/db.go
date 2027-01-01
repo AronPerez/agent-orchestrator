@@ -140,6 +140,7 @@ type timestampOpenOptions struct {
 	allowNewerSchema bool
 	dataDirLock      *datadirlock.Lock
 	hostUpdate       *HostUpdateStartup
+	copyProgress     func(UpdateCopyProgress)
 }
 
 // Open opens (creating if absent) the SQLite database under dataDir and returns
@@ -177,7 +178,13 @@ func OpenWithDataDirLock(dataDir string, allowNewerSchema bool, lock *datadirloc
 
 // OpenStore opens the database with the snapshot guard for this startup attempt.
 func (s *HostUpdateStartup) OpenStore(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock) (*Store, error) {
-	return openWithTimestampOptions(dataDir, timestampOpenOptions{fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock, hostUpdate: s})
+	return s.OpenStoreReporting(dataDir, allowNewerSchema, lock, nil)
+}
+
+// OpenStoreReporting is OpenStore that also calls report, when it is not nil, as
+// the database is copied before a schema migration. Opening waits for each call.
+func (s *HostUpdateStartup) OpenStoreReporting(dataDir string, allowNewerSchema bool, lock *datadirlock.Lock, report func(UpdateCopyProgress)) (*Store, error) {
+	return openWithTimestampOptions(dataDir, timestampOpenOptions{fenceBudget: timestampFenceTimeout, allowNewerSchema: allowNewerSchema, dataDirLock: lock, hostUpdate: s, copyProgress: report})
 }
 
 func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store, error) {
@@ -190,12 +197,13 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 	if err := checkLegacyDatabasePath(dataDir); err != nil {
 		return nil, err
 	}
+	ctx := withUpdateCopyProgress(context.Background(), opts.copyProgress)
 	managedSnapshot := opts.hostUpdate != nil && opts.hostUpdate.record.PreviousPath != ""
 	if managedSnapshot {
 		if opts.dataDirLock == nil {
 			return nil, errors.New("host update snapshot requires the data directory lock")
 		}
-		if err := opts.hostUpdate.snapshotBeforeOpeningWriter(context.Background(), dataDir, opts.allowNewerSchema); err != nil {
+		if err := opts.hostUpdate.snapshotBeforeOpeningWriter(ctx, dataDir, opts.allowNewerSchema); err != nil {
 			return nil, err
 		}
 	}
@@ -220,7 +228,7 @@ func openWithTimestampOptions(dataDir string, opts timestampOpenOptions) (*Store
 	if managedSnapshot {
 		migrationCopyDir = ""
 	}
-	if err := migrateWithUpdateCopy(writeDB, migrationCopyDir, opts.dataDirLock, opts.hostUpdate); err != nil {
+	if err := migrateWithUpdateCopyContext(ctx, writeDB, migrationCopyDir, opts.dataDirLock, opts.hostUpdate); err != nil {
 		_ = writeDB.Close()
 		return nil, err
 	}
@@ -500,7 +508,11 @@ WHERE is_applied = 1
 	)
 }
 
-func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) (err error) {
+func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) error {
+	return migrateWithUpdateCopyContext(context.Background(), db, dataDir, lock, update)
+}
+
+func migrateWithUpdateCopyContext(ctx context.Context, db *sql.DB, dataDir string, lock *datadirlock.Lock, update *HostUpdateStartup) (err error) {
 	gooseMu.Lock()
 	defer gooseMu.Unlock()
 	goose.SetBaseFS(migrationsFS)
@@ -516,7 +528,6 @@ func migrateWithUpdateCopy(db *sql.DB, dataDir string, lock *datadirlock.Lock, u
 	for i, migration := range migrations {
 		versions[i] = migration.Version
 	}
-	ctx := context.Background()
 	if dataDir != "" {
 		pending, err := hasPendingSchemaMigration(ctx, db, versions)
 		if err != nil {

@@ -36,4 +36,8 @@ export type DaemonStatus = {
 	// The daemon also serves [::1] at its port (its probes' ipv6Loopback), so a
 	// *.localhost name, which Chromium resolves to ::1 first, reaches it.
 	ipv6Loopback?: boolean;
+	// What a slow start is waiting on, read from the daemon's starting.json.
+	// startupPercent is absent when the daemon does not know the total.
+	startupPhase?: "database_backup";
+	startupPercent?: number;
 };

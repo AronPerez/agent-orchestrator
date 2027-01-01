@@ -132,6 +132,7 @@ import {
 	refreshSlowDaemonStartupDetails,
 	slowDaemonStartupStatus,
 } from "./shared/daemon-startup-status";
+import { startStartupProgressPoller } from "./main/startup-progress-poller";
 import { reloadAppView, toggleAppDevTools } from "./main/app-devtools";
 import { acceptLanguages, applyBrowserIdentity, applyUserAgentFallback } from "./main/browser-identity";
 import { purgeRootCachesOnce, sweepTemporaryBrowserPartitions } from "./main/browser-storage-cleanup";
@@ -6138,6 +6139,14 @@ void app.whenReady().then(async () => {
 	};
 	sampleResources();
 	setInterval(sampleResources, 10 * 60_000).unref();
+	// Its own timer, not part of port discovery: starting.json is often written by
+	// a daemon this app did not start.
+	startStartupProgressPoller({
+		getStatus: () => daemonStatus,
+		setStatus: setDaemonStatus,
+		runFilePath,
+		readFile,
+	});
 	if (process.platform === "darwin") {
 		const poolSize = Math.min(Number.parseInt(process.env.UV_THREADPOOL_SIZE ?? "", 10) || 4, 1024);
 		const wakePoolThreads = () => {

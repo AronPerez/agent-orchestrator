@@ -16,10 +16,16 @@ import (
 // off for developers who switch branches on a shared data dir; the override is
 // announced on every start so it cannot stay on unnoticed.
 func openStore(cfg config.Config, log *slog.Logger, lock *datadirlock.Lock, update *sqlite.HostUpdateStartup) (*sqlite.Store, error) {
+	return openStoreReporting(cfg, log, lock, update, nil)
+}
+
+// openStoreReporting is openStore that also reports the progress of the database
+// copy made before an update.
+func openStoreReporting(cfg config.Config, log *slog.Logger, lock *datadirlock.Lock, update *sqlite.HostUpdateStartup, report func(sqlite.UpdateCopyProgress)) (*sqlite.Store, error) {
 	if cfg.AllowNewerSchema {
 		log.Warn("AO_ALLOW_NEWER_SCHEMA is set: opening the database even if a newer AO migrated it; this build may misread or corrupt the newer schema")
 	}
-	store, err := update.OpenStore(cfg.DataDir, cfg.AllowNewerSchema, lock)
+	store, err := update.OpenStoreReporting(cfg.DataDir, cfg.AllowNewerSchema, lock, report)
 	if err != nil {
 		return nil, errors.Errorf("open store: %w", err)
 	}
