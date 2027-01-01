@@ -47,6 +47,7 @@ type fakeStore struct {
 	recoveryErrors         map[string]string
 	releasedReviewIDs      []string
 	settledChats           map[string]bool // by review, whether all turns ended
+	chatSettings           domain.ConversationSettings
 }
 
 func (f *fakeStore) UpsertReview(_ context.Context, r domain.Review) error {
@@ -483,6 +484,9 @@ func (sqliteReviewChatController) ReviewChatAlive(string) bool                  
 func (sqliteReviewChatController) InterruptReviewChat(context.Context, string) error { return nil }
 func (sqliteReviewChatController) StopReviewChat(context.Context, string) error      { return nil }
 func (sqliteReviewChatController) EndReviewChat(context.Context, string) error       { return nil }
+func (sqliteReviewChatController) SetReviewChatModel(context.Context, string, domain.AgentConfig) (domain.AgentConfig, error) {
+	return domain.AgentConfig{}, nil
+}
 
 type fakeLauncher struct {
 	interfaceMode    domain.ReviewerInterfaceMode
@@ -2483,10 +2487,12 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 		name       string
 		lastModel  string
 		lastEffort string
+		effort     string
 		wantFresh  bool
 	}{
 		{name: "changed", lastModel: "model-a", wantFresh: true},
 		{name: "one-off effort", lastModel: "model-b", lastEffort: "high", wantFresh: true},
+		{name: "changed effort", lastModel: "model-b", lastEffort: "low", effort: "high", wantFresh: true},
 		{name: "unchanged", lastModel: "model-b", wantFresh: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2500,7 +2506,7 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 			}
 			worker := liveWorker()
 			worker.ReviewerHarness = domain.ReviewerClaudeCode
-			worker.ReviewerConfig = domain.AgentConfig{Model: "model-b"}
+			worker.ReviewerConfig = domain.AgentConfig{Model: "model-b", Effort: tc.effort}
 			launcher := &fakeLauncher{alive: true, handle: "review-mer-1"}
 			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
 
@@ -2519,8 +2525,11 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 			if got := launcher.gotSpec.AgentSessionID; got != "" {
 				t.Fatalf("changed model resumed native session %q", got)
 			}
-			if got := launcher.gotSpec.AgentConfig.Model; got != "model-b" {
-				t.Fatalf("spawn model = %q, want model-b", got)
+			if got := launcher.gotSpec.AgentConfig; got.Model != "model-b" || got.Effort != tc.effort {
+				t.Fatalf("spawned on %q at %q, want model-b at %q", got.Model, got.Effort, tc.effort)
+			}
+			if last := store.runs[len(store.runs)-1]; last.ReviewerModel != "model-b" || last.ReviewerEffort != tc.effort {
+				t.Fatalf("recorded %q at %q, want model-b at %q", last.ReviewerModel, last.ReviewerEffort, tc.effort)
 			}
 			if store.review.AgentSessionID != "" {
 				t.Fatalf("stale native session id kept: %q", store.review.AgentSessionID)

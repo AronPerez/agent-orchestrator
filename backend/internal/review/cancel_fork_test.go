@@ -143,7 +143,7 @@ func (f *fakeStore) ConversationForReview(_ context.Context, id string) (domain.
 	if _, found := f.settledChats[id]; !found {
 		return domain.ConversationRecord{}, domain.ErrNoConversation
 	}
-	return domain.ConversationRecord{ID: "chat-" + id}, nil
+	return domain.ConversationRecord{ID: "chat-" + id, Settings: f.chatSettings}, nil
 }
 
 func (f *fakeStore) ReviewerTurnSettlement(_ context.Context, id, _ string) (time.Time, bool, error) {
