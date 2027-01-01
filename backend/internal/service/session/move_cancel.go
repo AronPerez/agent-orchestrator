@@ -125,6 +125,11 @@ func (s *Service) CancelMoveHere(ctx context.Context, moveID string) error {
 		return err
 	}
 	s.stopMove(ctx, moveID)
+	// A retry that ran hid the agent of an earlier try from the first look. The
+	// cancel is recorded by now, as until then the retry could start its own.
+	if err := s.stopUnrecordedAgent(ctx, moveID); err != nil {
+		return err
+	}
 	if leftover != "" {
 		// This daemon stopped during the import.
 		if _, err := s.RollbackSpawn(ctx, leftover); err != nil {

@@ -100,10 +100,22 @@ func (c *commandContext) runSupervisedProcess(ctx context.Context, sessionID, re
 	// The child shares the terminal foreground process group and therefore
 	// receives Ctrl-C directly. Consume the supervisor's copy so it remains
 	// alive long enough to reap the child and publish the exit observation.
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
+	// A terminal that goes away hangs up on its session leader alone, which is
+	// this supervisor. The child would hear of it only from our death, so pass
+	// it on and stay: a child that ignores it keeps its group's leader, by which
+	// a stop can tell the group is ours.
+	signals := make(chan os.Signal, len(supervisedSignals))
+	signal.Notify(signals, supervisedSignals...)
+	go func() {
+		for s := range signals {
+			if s != os.Interrupt {
+				passHangup(child.Process)
+			}
+		}
+	}()
 	failed := crashed(child.Wait())
-	signal.Stop(interrupts)
+	signal.Stop(signals)
+	close(signals)
 
 	c.reportSupervisedExit(sessionID, reviewID, launchID, failed)
 }
