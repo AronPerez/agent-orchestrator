@@ -114,7 +114,10 @@ class OwnedLabTest(unittest.TestCase):
 
     def reap_fixture(self, identities):
         for identity in reversed(identities):
-            self.send_signal(identity, signal.SIGKILL)
+            # exec changes the generation but not the unique ID, and Python on macOS starts itself a second time.
+            current = self.process(identity["pid"])
+            if current and current["unique"] == identity["unique"]:
+                self.send_signal(current, signal.SIGKILL)
         deadline = time.monotonic() + 3
         for identity in identities:
             while (current := self.process(identity["pid"])) and current["unique"] == identity["unique"]:
@@ -124,6 +127,31 @@ class OwnedLabTest(unittest.TestCase):
     def assert_running(self, *pids):
         for pid in pids:
             os.kill(pid, 0)
+
+    def test_fixture_cleanup_ends_a_stand_in_that_replaced_itself(self):
+        go, done = self.parent / "go", self.parent / "done"
+        second = f"import pathlib, time; pathlib.Path({str(done)!r}).touch(); time.sleep(60)"
+        first = f"""
+import os, pathlib, sys, time
+for _ in range(600):
+    if pathlib.Path({str(go)!r}).exists():
+        os.execv(sys.executable, [sys.executable, "-c", {second!r}])
+    time.sleep(0.05)
+"""
+        child = subprocess.Popen([sys.executable, "-c", first])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        identity = self.process(child.pid)
+        go.touch()
+        for _ in range(200):
+            if done.exists():
+                break
+            time.sleep(0.05)
+        current = self.process(child.pid)
+        self.assertEqual(current["unique"], identity["unique"])
+        self.assertNotEqual(current["generation"], identity["generation"])
+        self.reap_fixture([identity])
+        self.assertIsNone(self.process(child.pid))
 
     def test_end_only_verified_lab_with_detached_host(self):
         first, daemon, host = self.start_lab()
