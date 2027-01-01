@@ -40,12 +40,12 @@ ao spawn [flags]
 | `--name string` | Display name shown in the sidebar (max 100 characters) | Required |
 | `--folder string` | Sidebar folder to file the worker in as it starts, by name or id from `ao folder list`. It is a folder of the project the worker runs in. A new name makes the folder. See [folder.md](folder.md) | No folder |
 | `--mode chat\|tui` | Initial session interface; Chat requires harness support (including Grok Build via native ACP) | Daemon default, otherwise Terminal UI |
-| `--output artifact` | Request finished user-facing files in the worker’s artifact directory instead of a PR or MR. Omit this flag for mixed requests. | Ordinary task |
+| `--output artifact` | Request finished user-facing files in the worker’s artifact directory instead of a PR or MR. Omit this flag for mixed requests. Ask for before/after pictures on the PR or MR, not as an artifact. | Ordinary task |
 | `--plan-first` | Require a project worker to register a plan artifact and get Decision Ledger approval before implementation | Disabled; worker sessions in registered projects with `--prompt` or `--issue` only |
 | `--review` | Claim the PR to review it, not work on it: turn off automatic CI and review-comment fixing and native auto-review before the claim. Implies `--no-takeover` | Requires `--claim-pr` |
 | `--no-takeover` | Refuse if another active session owns the claimed PR (requires `--claim-pr`) | - |
 | `-p, --project string` | Project id to spawn the session in | Optional when `--standalone` is used; defaults to `AO_PROJECT_ID` or the current repo's registered project. With `--host`, give it or `AO_PROJECT_ID`: the current folder names no project on that machine |
-| `--host NAME` | Start the session on another machine signed in to your account. Takes `--dry-run` to check the spawn without starting it. Refuses `--review`. `--org` works only with `--host cloud` | This machine |
+| `--host NAME` | Start the session on another machine signed in to your account. Takes `--dry-run` to check the spawn without starting it. Refuses `--review`. `--org` works only with `--host cloud`; see [On Orchestrator Cloud](#on-orchestrator-cloud) for what differs there | This machine |
 | `--standalone` | Spawn a projectless worker session in an Orchestrator-managed directory | Disabled when `--project` is set |
 | `--prompt string` | Initial prompt for the agent | - |
 | `--queue` | Add the worker to the project backlog for the scheduler to start | Off |

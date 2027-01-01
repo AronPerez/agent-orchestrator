@@ -45,7 +45,9 @@ type fakeStore struct {
 	recoverableReviews     []domain.Review
 	recoverableReviewsErr  error
 	recoveryErrors         map[string]string
-	settledReviewIDs       []string
+	releasedReviewIDs      []string
+	settledChats           map[string]bool // by review, whether all turns ended
+	chatSettings           domain.ConversationSettings
 }
 
 func (f *fakeStore) UpsertReview(_ context.Context, r domain.Review) error {
@@ -104,8 +106,8 @@ func (f *fakeStore) SetReviewInterfaceMode(_ context.Context, id string, mode do
 	}
 	return updated, nil
 }
-func (f *fakeStore) SettleReviewChatWork(_ context.Context, reviewID string, _ time.Time) error {
-	f.settledReviewIDs = append(f.settledReviewIDs, reviewID)
+func (f *fakeStore) ReleaseReviewChat(_ context.Context, reviewID string, _ time.Time) error {
+	f.releasedReviewIDs = append(f.releasedReviewIDs, reviewID)
 	for harness, review := range f.reviews {
 		if review.ID == reviewID {
 			review.ControllerGeneration = ""
@@ -395,8 +397,8 @@ func (f *fakeStore) ListActiveReviewRuns(context.Context) ([]domain.ReviewRun, e
 	return out, nil
 }
 
-func (f *fakeStore) ReviewPassLastActivity(context.Context, string, string) (time.Time, error) {
-	return time.Time{}, nil
+func (f *fakeStore) ReviewPassProgress(context.Context, string, string) (time.Time, bool, error) {
+	return time.Time{}, false, nil
 }
 
 func (f *fakeStore) ListLiveReviewerHandles(context.Context) ([]domain.ReviewerHandle, error) {
@@ -458,28 +460,33 @@ func (r singleReviewerResolver) Reviewer(domain.ReviewerHarness) (ports.Reviewer
 type sqliteReviewChatController struct {
 	store   *sqlite.Store
 	started *ReviewerChatStart
+	prompt  *string
 }
 
 func (c sqliteReviewChatController) SupportsReviewChat(domain.AgentHarness) bool { return true }
 func (c sqliteReviewChatController) PreflightReviewChat(context.Context, domain.AgentHarness, string) error {
 	return nil
 }
-func (c sqliteReviewChatController) StartReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
+func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
 	if c.started != nil {
 		*c.started = cfg
 	}
 	_, err := c.store.CreateReviewConversation(ctx, "review-conversation", cfg.ReviewID, cfg.ProjectID, cfg.WorkerID, time.Now().UTC())
 	return "provider-conversation", err
 }
-func (c sqliteReviewChatController) RestoreReviewChat(ctx context.Context, cfg ReviewerChatStart) (string, error) {
-	return c.StartReviewChat(ctx, cfg)
-}
-func (sqliteReviewChatController) SendReviewChat(context.Context, string, string, string) error {
+func (c sqliteReviewChatController) SendReviewChat(_ context.Context, _, message, _ string) error {
+	if c.prompt != nil {
+		*c.prompt = message
+	}
 	return nil
 }
 func (sqliteReviewChatController) ReviewChatAlive(string) bool                       { return true }
 func (sqliteReviewChatController) InterruptReviewChat(context.Context, string) error { return nil }
 func (sqliteReviewChatController) StopReviewChat(context.Context, string) error      { return nil }
+func (sqliteReviewChatController) EndReviewChat(context.Context, string) error       { return nil }
+func (sqliteReviewChatController) SetReviewChatModel(context.Context, string, domain.AgentConfig) (domain.AgentConfig, error) {
+	return domain.AgentConfig{}, nil
+}
 
 type fakeLauncher struct {
 	interfaceMode    domain.ReviewerInterfaceMode
@@ -961,6 +968,79 @@ func TestTriggerRejectsUnsupportedChatWithoutDestroyingOtherReviewer(t *testing.
 	}
 }
 
+type cancelBeforeChatStart struct {
+	Launcher
+	cancel func()
+}
+
+func (l cancelBeforeChatStart) Spawn(ctx context.Context, spec LaunchSpec) (LaunchResult, error) {
+	l.cancel()
+	return l.Launcher.Spawn(ctx, spec)
+}
+
+func TestTriggerSwitchFromTerminalToChat(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		cancel bool
+	}{
+		{"cancel before launch", true},
+		{"deliver after launch", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store := newSQLiteReviewStore(t)
+			worker := liveWorker()
+			worker.ReviewerHarness = domain.ReviewerCodex
+			seedReviewWorker(t, store, worker)
+			now := time.Now().UTC()
+			old := domain.Review{
+				ID: "review", SessionID: worker.ID, ProjectID: worker.ProjectID, Harness: worker.ReviewerHarness,
+				InterfaceMode: domain.ReviewerInterfaceTUI, ReviewerHandleID: "old-pane", ReviewerLaunchID: "old-launch",
+				AgentSessionID: "native", CreatedAt: now, UpdatedAt: now,
+			}
+			if err := store.UpsertReview(ctx, old); err != nil {
+				t.Fatal(err)
+			}
+			terminal := &fakeRuntime{alive: true}
+			var started ReviewerChatStart
+			var prompt string
+			launcher := NewLauncher(singleReviewerResolver{reviewer: chatReviewAdapter{}}, terminal, t.TempDir(),
+				WithReviewerChat(sqliteReviewChatController{store: store, started: &started, prompt: &prompt}))
+			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
+			if tc.cancel {
+				eng.launcher = cancelBeforeChatStart{launcher, func() {
+					if _, err := eng.Cancel(ctx, worker.ID); err != nil {
+						t.Fatal(err)
+					}
+				}}
+			}
+			result, err := eng.TriggerWithOptions(ctx, worker.ID, TriggerOptions{InterfaceMode: domain.ReviewerInterfaceChat})
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, ok, err := store.GetReviewByID(ctx, old.ID)
+			if err != nil || !ok {
+				t.Fatalf("review missing: %v", err)
+			}
+			if len(terminal.sentMsgs) != 0 {
+				t.Errorf("sent %d messages to terminal %q", len(terminal.sentMsgs), terminal.sentTo)
+			}
+			if tc.cancel {
+				if result.Run.Status != domain.ReviewRunCancelled || result.Run.CancelledBy != domain.ReviewCancelledByUser || started.ReviewID != "" || prompt != "" {
+					t.Fatalf("cancelled switch: status=%s by=%s chat=%q prompt=%q", result.Run.Status, result.Run.CancelledBy, started.ReviewID, prompt)
+				}
+				if terminal.destroyed != "" || result.ReviewerHandleID != old.ReviewerHandleID || row.InterfaceMode != old.InterfaceMode ||
+					row.ReviewerHandleID != old.ReviewerHandleID || row.ReviewerLaunchID != old.ReviewerLaunchID || row.AgentSessionID != old.AgentSessionID {
+					t.Fatalf("lost terminal: destroyed=%q returned=%q row=%+v", terminal.destroyed, result.ReviewerHandleID, row)
+				}
+			} else if result.Run.Status != domain.ReviewRunRunning || terminal.destroyed != old.ReviewerHandleID ||
+				row.InterfaceMode != domain.ReviewerInterfaceChat || row.ReviewerHandleID != "review-chat:"+old.ID || started.ReviewID != old.ID || prompt == "" {
+				t.Fatalf("switch: status=%s destroyed=%q chat=%q prompt=%q row=%+v", result.Run.Status, terminal.destroyed, started.ReviewID, prompt, row)
+			}
+		})
+	}
+}
+
 func TestTriggerFailedModeSwitchRestoresPreviousConversationAndPane(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -1267,8 +1347,8 @@ func TestRestoreReviewerFallsBackFromUnavailableChat(t *testing.T) {
 	if _, err := eng.RestoreReviewer(context.Background(), worker.ID); err != nil {
 		t.Fatalf("RestoreReviewer: %v", err)
 	}
-	if len(store.settledReviewIDs) != 1 || store.settledReviewIDs[0] != old.ID {
-		t.Fatal("unavailable Chat work was not settled")
+	if len(store.releasedReviewIDs) != 1 || store.releasedReviewIDs[0] != old.ID {
+		t.Fatal("unavailable Chat was not released")
 	}
 	if store.runs[0].Status != domain.ReviewRunFailed || store.runs[0].FailureReason != domain.ReviewFailureProcessExited {
 		t.Fatalf("unavailable Chat left the review run %+v, want failed process_exited", store.runs[0])
@@ -2407,10 +2487,12 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 		name       string
 		lastModel  string
 		lastEffort string
+		effort     string
 		wantFresh  bool
 	}{
 		{name: "changed", lastModel: "model-a", wantFresh: true},
 		{name: "one-off effort", lastModel: "model-b", lastEffort: "high", wantFresh: true},
+		{name: "changed effort", lastModel: "model-b", lastEffort: "low", effort: "high", wantFresh: true},
 		{name: "unchanged", lastModel: "model-b", wantFresh: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2424,7 +2506,7 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 			}
 			worker := liveWorker()
 			worker.ReviewerHarness = domain.ReviewerClaudeCode
-			worker.ReviewerConfig = domain.AgentConfig{Model: "model-b"}
+			worker.ReviewerConfig = domain.AgentConfig{Model: "model-b", Effort: tc.effort}
 			launcher := &fakeLauncher{alive: true, handle: "review-mer-1"}
 			eng := newEngineForTest(store, fakeSessions{rec: worker, ok: true}, prAt("sha1"), fakeProjects{}, launcher)
 
@@ -2443,8 +2525,11 @@ func TestTriggerChangedReviewerModelStartsFreshReviewer(t *testing.T) {
 			if got := launcher.gotSpec.AgentSessionID; got != "" {
 				t.Fatalf("changed model resumed native session %q", got)
 			}
-			if got := launcher.gotSpec.AgentConfig.Model; got != "model-b" {
-				t.Fatalf("spawn model = %q, want model-b", got)
+			if got := launcher.gotSpec.AgentConfig; got.Model != "model-b" || got.Effort != tc.effort {
+				t.Fatalf("spawned on %q at %q, want model-b at %q", got.Model, got.Effort, tc.effort)
+			}
+			if last := store.runs[len(store.runs)-1]; last.ReviewerModel != "model-b" || last.ReviewerEffort != tc.effort {
+				t.Fatalf("recorded %q at %q, want model-b at %q", last.ReviewerModel, last.ReviewerEffort, tc.effort)
 			}
 			if store.review.AgentSessionID != "" {
 				t.Fatalf("stale native session id kept: %q", store.review.AgentSessionID)
@@ -4315,8 +4400,9 @@ func TestArchiveReviewerHidesSurfaceAndPreservesHistoryUntilNewReview(t *testing
 				t.Fatalf("saved results: %+v %+v", preserved, cancelled)
 			}
 			if mode == domain.ReviewerInterfaceChat {
+				// The launcher does not prove the reviewer gone, so its work stays open.
 				snapshot, err := store.LoadConversationSnapshot(ctx, "archive-conversation")
-				if err != nil || len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "Keep this history" || snapshot.Turns[0].State != domain.TurnStateFailed || snapshot.Activities[0].Status != domain.ActivityStatusFailed {
+				if err != nil || len(snapshot.Messages) != 1 || snapshot.Messages[0].Text != "Keep this history" || snapshot.Turns[0].State != domain.TurnStateRunning || snapshot.Activities[0].Status != domain.ActivityStatusPending {
 					t.Fatalf("saved conversation: %+v, %v", snapshot, err)
 				}
 				if claimed, err := store.ClaimReviewChatController(ctx, review.ID, "provider-1", "late-generation", now); err != nil || claimed {
@@ -4493,9 +4579,6 @@ func TestTriggerDeliversReviewerRulesInEveryNewPass(t *testing.T) {
 				var delivered string
 				if mode == domain.ReviewerInterfaceChat {
 					delivered = chat.lastMessage
-					if delivered == "" {
-						delivered = chat.started.Prompt
-					}
 				} else {
 					delivered = terminalReviewer.gotInv.Prompt
 				}

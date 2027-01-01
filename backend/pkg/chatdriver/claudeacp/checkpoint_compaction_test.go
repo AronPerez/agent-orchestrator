@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
@@ -120,7 +121,7 @@ func TestNativeCheckpointCompactionKeepsSafetyChecks(t *testing.T) {
 			name:       "pending tail after compaction",
 			transcript: compactedBetweenTurns(t, kept, "tool_use"),
 			events:     []domain.NativeCheckpointObservation{submitObservation(1, "B")},
-			reason:     "observed native turn not completed",
+			reason:     "native tail never finished",
 		},
 		{
 			name:       "Stop for a prompt the transcript never recorded",
@@ -506,5 +507,51 @@ func TestNativeCheckpointLocalCommandBeforePrompt(t *testing.T) {
 	if _, err := verifyCompacted(transcript("B again"), events...); !errors.Is(err, ports.ErrChatHistoryUnsettled) ||
 		!strings.Contains(err.Error(), "ambiguous native prompt ID") {
 		t.Fatalf("second prompt with the same ID admitted: %v", err)
+	}
+}
+
+func TestCompactedLegacyPrompt(t *testing.T) {
+	promptAt := time.Date(2026, 12, 28, 18, 43, 0, 0, time.UTC)
+	records := compactionPrompt(0, "", "show the test results")
+	records[0]["timestamp"] = promptAt.Format(time.RFC3339Nano)
+	boundary := compactionBoundary("boundary", "assistant-0", keptMessages("summary", "assistant-0"))
+	boundary["timestamp"] = promptAt.Add(12 * time.Minute).Format(time.RFC3339Nano)
+	records = append(records, compactionAnswer("assistant-0", "submission-attachment-0", "answer A", "end_turn"), boundary, compactionSummary("summary", "boundary", "prompt-0"))
+	records = append(records, compactionPrompt(1, "summary", "continue")...)
+	records = append(records, compactionAnswer("assistant-1", "submission-attachment-1", "Done", "end_turn"))
+	transcript := compactionLines(t, records...)
+	request := ports.NativeCheckpointRequest{ProviderConversationID: "native", LegacyUserPrompt: "show the test results", LegacyUserPromptAt: promptAt}
+	for _, tc := range []struct{ name, old, new string }{
+		{"compacted", "", ""},
+		{"foreign session", `"sessionId":"native"`, `"sessionId":"other"`},
+		{"sidechain", `"uuid":"user-0"`, `"uuid":"user-0","isSidechain":true`},
+		{"unrelated branch", `"logicalParentUuid":"assistant-0"`, `"logicalParentUuid":"other"`},
+		{"wrong prompt", "show the test results", "not that message"},
+		{"older occurrence", "18:43:00", "18:42:59"},
+		{"after compaction", "18:43:00", "18:56:00"},
+		{"ambiguous", `"parentUuid":""`, `"parentUuid":"duplicate"`},
+		{"kept prompt", `["assistant-0"]`, `["user-0","assistant-0"]`},
+		{"missing summary", "isCompactSummary", "other"},
+		{"no compaction", "compact_boundary", "unrelated"},
+		{"pending tail", `"text":"Done","type":"text"}],"stop_reason":"end_turn"`, `"text":"Done","type":"text"}],"stop_reason":"tool_use"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(transcript, tc.old, tc.new, 1)
+			if tc.name == "ambiguous" {
+				duplicate := strings.Replace(strings.SplitN(transcript, "\n", 2)[0], "user-0", "duplicate", 1)
+				raw = duplicate + "\n" + raw
+			}
+			got, err := verifyCheckpointTranscript(context.Background(), strings.NewReader(raw), request)
+			if tc.old != "" && raw == transcript {
+				t.Fatal("unchanged control")
+			}
+			if tc.old == "" {
+				if err != nil || got.UserMessageID != "user-1" || got.UserText != "continue" || got.AssistantText != "Done" {
+					t.Fatalf("boundary=%+v err=%v", got, err)
+				}
+			} else if !errors.Is(err, ports.ErrChatHistoryUnsettled) {
+				t.Fatalf("accepted unsafe history: %+v err=%v", got, err)
+			}
+		})
 	}
 }

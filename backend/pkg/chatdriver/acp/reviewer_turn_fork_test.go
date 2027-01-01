@@ -24,7 +24,9 @@ const (
 // its own, in the middle of a turn. The reviewer is also running a command.
 type reviewedChat struct {
 	*hostedChat
-	reviewer *hostedChat
+	// reviewerStarts are the starts of the reviewer's agent.
+	reviewerStarts []LaunchConfig
+	reviewer       *hostedChat
 }
 
 func newReviewedChat(t *testing.T, options ...func(*hostedChat)) *reviewedChat {
@@ -63,6 +65,7 @@ func newWorkerToReview(t *testing.T, options ...func(*hostedChat)) *reviewedChat
 		if !cfg.ReadOnly {
 			return launchWorker(ctx, cfg)
 		}
+		c.reviewerStarts = append(c.reviewerStarts, cfg)
 		return Launch{
 			Command: os.Args[0], Args: []string{"-test.run=^TestScriptedAgent$"},
 			Env: map[string]string{"AO_TEST_SCRIPTED_AGENT": c.reviewer.agent},

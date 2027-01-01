@@ -471,15 +471,15 @@ describe("CommandPalette gating", () => {
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		const input = await screen.findByPlaceholderText(/search sessions/i);
 		// Nothing typed lists no artifacts.
-		expect(screen.queryByText(rowTitle("pricing-analysis.html"))).toBeNull();
+		expect(screen.queryByText(rowTitle("Pricing analysis"))).toBeNull();
 
 		fireEvent.change(input, { target: { value: "pricing" } });
-		const row = await screen.findByText(rowTitle("pricing-analysis.html"));
+		const row = await screen.findByText(rowTitle("Pricing analysis"));
 		expect(artifactGroups.enabled.at(-1)).toBe(true);
 		// A bundle opens on the Artifacts page, so it is offered here though it can't be attached.
-		expect(screen.getByText(rowTitle("pricing-site"))).toBeTruthy();
+		expect(screen.getByText(rowTitle("Pricing site"))).toBeTruthy();
 		expect(screen.getByText("Artifacts")).toBeTruthy();
-		expect(screen.queryByText(rowTitle("notes.md"))).toBeNull();
+		expect(screen.queryByText(rowTitle("Notes"))).toBeNull();
 
 		fireEvent.click(row);
 		await waitFor(() => expect(useUiStore.getState().isCommandPaletteOpen).toBe(false));
@@ -490,7 +490,7 @@ describe("CommandPalette gating", () => {
 		// A session title matches too, inside a word, and a remote host's row names its machine.
 		act(() => useUiStore.getState().setCommandPaletteOpen(true));
 		fireEvent.change(await screen.findByPlaceholderText(/search sessions/i), { target: { value: "uarterl" } });
-		expect(await screen.findByText(rowTitle("report.md"))).toBeTruthy();
+		expect(await screen.findByText(rowTitle("Report"))).toBeTruthy();
 		expect(screen.getByText("studio")).toBeTruthy();
 		artifactGroups.current = [];
 	});
@@ -2948,7 +2948,7 @@ describe("CommandPalette double-click", () => {
 		press(row, 2);
 		expect(navigateMock).not.toHaveBeenCalled();
 
-		const later = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 600);
+		const later = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 600);
 		press(row, 1);
 		later.mockRestore();
 		expect(navigateMock).toHaveBeenCalledTimes(1);

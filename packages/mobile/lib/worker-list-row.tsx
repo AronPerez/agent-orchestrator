@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
-import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Alert, BackHandler, Keyboard, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Alert, BackHandler, Keyboard, Platform, Pressable, StyleSheet, Text, TextInput, View, useWindowDimensions } from "react-native";
 import type { DashboardSession } from "./api";
 import { canRestore } from "./sessionStatus";
 import { AgentLogo } from "./AgentLogo";
@@ -15,7 +15,7 @@ import { toneColor } from "./prView";
 import { statusVisual, type Theme } from "./theme";
 import { useTheme, useThemedStyles } from "./ThemeProvider";
 import { workerRowIndicator, type WorkerRowIndicator, type WorkerRowMarker } from "./workerRowMarker";
-import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from "react-native-reanimated";
+import Animated, { useAnimatedStyle, useSharedValue, withSpring } from "react-native-reanimated";
 import { useReducedMotion } from "./useReducedMotion";
 import { workerRowAccessibilityLabel, workerRowPullRequest, type WorkerRowPullRequest } from "./workerRowPullRequest";
 import { prMergeKey, usePRMerges } from "./prMergeTracker";
@@ -24,6 +24,7 @@ import { workerContextActions, type WorkerActionId } from "./worker-action-model
 import { WorkerRowActions } from "./worker-row-actions";
 import { WorkerRowInteraction } from "./worker-row-interaction";
 import { Spinner } from "./Spinner";
+import { BoardRowScope } from "./boardRowVisibility";
 import { LatticeCometLoader } from "./chat/LatticeCometLoader";
 import { normalizeConversationTitle } from "./chat/conversationMenuModel";
 import { useOpenPage } from "./pageNavigation";
@@ -36,6 +37,7 @@ import { SessionPeopleStack } from "./cloud/SessionPeopleStack";
 import { isCloudHost } from "./cloud/mapping";
 import { MachineAvatar } from "./MachineIdentity";
 import { sharedAccessLabel } from "./cloud/shared";
+import { previewLine } from "./orchestrator/orchestratorList";
 import type { MachineAppearance } from "./machineAppearance";
 
 export const WorkerListRow = memo(
@@ -50,7 +52,7 @@ export const WorkerListRow = memo(
 	unreachable = false,
 	isRenaming,
 	activeSwipeId,
-	nowBucket,
+	updated,
 	onSwipeOpen,
 	onSwipeClose,
 	onRenameStart,
@@ -83,12 +85,7 @@ export const WorkerListRow = memo(
 	unreachable?: boolean;
 	isRenaming: boolean;
 	activeSwipeId?: string;
-	/**
-	 * The current minute, passed in only so a row re-renders when its relative
-	 * timestamp would read differently — the memo below compares session *values*,
-	 * so nothing else would wake a row whose data has not changed.
-	 */
-	nowBucket: number;
+	updated: string;
 	onSwipeOpen(id: string, close: () => void): void;
 	onSwipeClose(id: string): void;
 	onRenameStart(): void;
@@ -122,6 +119,7 @@ export const WorkerListRow = memo(
 	// Starts at the title the effect below keeps it at, so a new row does not
 	// render twice: choosing a machine on the board builds every row again.
 	const [renameTitle, setRenameTitle] = useState(row.title);
+	const preview = useMemo(() => session.latestMessage ? previewLine(session.latestMessage) : "", [session.latestMessage]);
 	const visual = statusVisual(t, session.status);
 	const indicator = workerRowIndicator(session);
 	// The subtitle is project and machine alone (no branch: a long worktree path
@@ -132,9 +130,6 @@ export const WorkerListRow = memo(
 	const merges = usePRMerges();
 	const mergeHost = sessionHostId(session) ?? hostId;
 	const pr = workerRowPullRequest(session, (item) => item.url ? merges.get(prMergeKey(mergeHost, item.url))?.status : undefined);
-	// When the worker last changed, the time the board orders it by; `nowBucket`
-	// re-renders the row as the minute turns.
-	const updated = relativeTime(boardOrderAt(session));
 	useEffect(() => {
 		if (isRenaming) renameSettled.current = false;
 	}, [isRenaming]);
@@ -280,6 +275,7 @@ export const WorkerListRow = memo(
 				updated,
 				unreachable,
 				unread: workerUnread(session),
+				preview,
 			})}
 			additionalAccessibilityAction={onTreeToggle ? {
 				name: "toggleBranch",
@@ -297,7 +293,9 @@ export const WorkerListRow = memo(
 				<WorkerRowContents
 					row={row}
 					counts={counts}
+					preview={preview}
 					indicator={indicator}
+					rowKey={rowKey}
 					readState={session.unread}
 					pr={pr}
 					updated={updated}
@@ -321,7 +319,9 @@ export const WorkerListRow = memo(
 				<WorkerRowContents
 					row={row}
 					counts={counts}
+					preview={preview}
 					indicator={indicator}
+					rowKey={rowKey}
 					readState={session.unread}
 					pr={pr}
 					updated={updated}
@@ -344,7 +344,7 @@ export const WorkerListRow = memo(
 	// Polls retain unchanged session objects. Bound handlers are stable too, but
 	// must be compared so a changed connection never leaves stale actions behind.
 	(prev, next) =>
-		prev.nowBucket === next.nowBucket &&
+		prev.updated === next.updated &&
 		prev.rowKey === next.rowKey &&
 		prev.projectName === next.projectName &&
 		prev.counts === next.counts &&
@@ -416,8 +416,10 @@ export function WorkerRowBody({ session, projectName, machine, unreachable, trai
 }
 
 function WorkerRowContents({
+	rowKey,
 	row,
 	counts,
+	preview = "",
 	indicator,
 	readState,
 	pr,
@@ -441,8 +443,11 @@ function WorkerRowContents({
 	treeExpanded,
 	onTreeToggle,
 }: {
+	rowKey?: string;
 	row: ReturnType<typeof workerRowPresentation>;
 	counts?: string;
+	/** The chat's latest message on one line; it takes the place of "Standalone", which says less. */
+	preview?: string;
 	indicator: WorkerRowIndicator;
 	/** The machine's read state: true while a reply waits, false once read, absent where none is kept (Cloud, older machines). */
 	readState?: boolean;
@@ -477,6 +482,13 @@ function WorkerRowContents({
 	// ones stand out. A spinner, an alert or a pull request ready to merge keeps
 	// its row at full strength.
 	const quiet = readState === false && (indicator === null || indicator === "merged");
+	const lead = (
+		<View style={styles.lead}>
+			{indicator === "working" ? <LatticeCometLoader color={t.orange} />
+			: indicator ? <WorkerMarkerIcon marker={indicator} t={t} />
+			: <View testID="worker-status-ring" style={styles.ring} />}
+		</View>
+	);
 	const { fontScale } = useWindowDimensions();
 	// Fleet's rows show their whole line under the title: it wraps, and what stands
 	// beside it stays level with its first line.
@@ -488,9 +500,10 @@ function WorkerRowContents({
 			{beside(<AgentLogo harness={harness} size={12} />)}
 			{ownerLook ? beside(<OrchestratorFace look={ownerLook} size={14} />) : null}
 			{/* Shrinks after the machine, before the pill. */}
-			<Text style={[styles.meta, styles.project]} numberOfLines={wraps ? undefined : 1}>{wraps ? breakAfterDots(row.project) : row.project}</Text>
+			{preview && row.standalone && !wraps ? null : <Text style={[styles.meta, styles.project]} numberOfLines={wraps ? undefined : 1}>{wraps ? breakAfterDots(row.project) : row.project}</Text>}
 			{/* The pull request right after its project: number, glyph and colour. */}
 			{pr ? beside(<PullRequestPill pr={pr} t={t} styles={styles} />) : null}
+			{preview && !wraps ? <Text testID="worker-preview" style={[styles.meta, styles.preview]} numberOfLines={1}>{row.standalone || pr ? preview : `· ${preview}`}</Text> : null}
 			{access ? beside(<SharedAccessTag access={access} t={t} styles={styles} />) : null}
 			{peopleSessionId ? beside(<RowPeople sessionId={peopleSessionId} styles={styles} />) : null}
 			{/* The machine, its glyph leading, at the line's far end, as the age
@@ -512,11 +525,7 @@ function WorkerRowContents({
 				{/* The row's state at a glance, as the desktop sidebar draws it: the
 				    lattice while the agent works, an icon only for what asks something
 				    of the user, and a quiet ring for everything else. */}
-				<View style={styles.lead}>
-					{indicator === "working" ? <LatticeCometLoader color={t.orange} />
-					: indicator ? <WorkerMarkerIcon marker={indicator} t={t} />
-					: <View testID="worker-status-ring" style={styles.ring} />}
-				</View>
+				{indicator === "working" && rowKey ? <BoardRowScope rowKey={rowKey}>{lead}</BoardRowScope> : lead}
 				<View style={styles.body}>
 					{isRenaming ? (
 						<View style={styles.titleEditor}>
@@ -611,21 +620,21 @@ const MARKER_ICONS: Record<WorkerRowMarker, { name: "alert-circle" | "git-pull-r
  */
 export function WorkerMarkerIcon({ marker, t }: { marker: WorkerRowMarker; t: Theme }) {
 	const { name, tone, opacity } = MARKER_ICONS[marker];
+	const [initialMarker, setInitialMarker] = useState<WorkerRowMarker | null>(marker);
+	const icon = <Feather name={name} size={15} color={tone(t)} strokeWidth={2.25} />;
+	if (initialMarker === marker) return <View testID="worker-status-marker" style={{ opacity }}>{icon}</View>;
+	if (initialMarker !== null) setInitialMarker(null);
+	return <MarkerPop key={marker} opacity={opacity}>{icon}</MarkerPop>;
+}
+
+function MarkerPop({ opacity, children }: { opacity: number; children: ReactNode }) {
 	const reduceMotion = useReducedMotion();
-	const scale = useSharedValue(1);
-	const previous = useRef(marker);
+	const scale = useSharedValue(reduceMotion ? 1 : 0.6);
 	useEffect(() => {
-		if (previous.current === marker) return;
-		previous.current = marker;
-		if (reduceMotion) return;
-		scale.value = withSequence(withTiming(0.6, { duration: 0 }), withSpring(1, { damping: 9, stiffness: 260, mass: 0.6 }));
-	}, [marker, reduceMotion, scale]);
+		scale.value = reduceMotion ? 1 : withSpring(1, { damping: 9, stiffness: 260, mass: 0.6 });
+	}, [reduceMotion, scale]);
 	const popStyle = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-	return (
-		<Animated.View testID="worker-status-marker" style={[{ opacity }, popStyle]}>
-			<Feather name={name} size={15} color={tone(t)} strokeWidth={2.25} />
-		</Animated.View>
-	);
+	return <Animated.View testID="worker-status-marker" style={[{ opacity }, popStyle]}>{children}</Animated.View>;
 }
 
 /** `#1253`, or `#1253 +1` for a worker with more than one; null with none. */
@@ -702,7 +711,8 @@ const makeStyles = (t: Theme) =>
 		foreground: { backgroundColor: t.bgBase },
 		row: {
 			minHeight: 64,
-			paddingHorizontal: space.lg,
+			paddingLeft: space.lg,
+			paddingRight: Platform.OS === "android" ? space.sm : space.lg,
 			paddingVertical: space.md,
 			justifyContent: "center",
 		},
@@ -733,12 +743,12 @@ const makeStyles = (t: Theme) =>
 		subtitleWraps: { alignItems: "flex-start" },
 		beside: { justifyContent: "center", flexShrink: 0 },
 		meta: { fontFamily: "DMSans_400Regular", flexShrink: 0, color: t.textTertiary, fontSize: type.subheadline.fontSize, lineHeight: type.subheadline.lineHeight, fontVariant: ["tabular-nums"] },
-		// Pushed to the line's end. Gives way first when the line runs short: Yoga
-		// weighs shrinking by flexShrink times width, so the machine's far larger
-		// weight empties it before the project gives up much. The pill never shrinks.
-		machineChip: { flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 1000, minWidth: 0, marginLeft: "auto", paddingLeft: space.sm },
+		machineChip: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, flexShrink: 1000, minWidth: 72, marginLeft: "auto", paddingLeft: space.sm },
 		machineChipWhole: { flexShrink: 0 },
+		machineChipBesidePreview: { flexShrink: 0, minWidth: 0, maxWidth: "35%" },
 		project: { flexShrink: 1, minWidth: 0 },
+		// Gives way before the project and the machine: it is the longest and the least exact.
+		preview: { flexShrink: 1000, minWidth: 0 },
 		shrink: { flexShrink: 1 },
 		pill: { flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0, height: 20, paddingHorizontal: 7, borderRadius: 10 },
 		// Quiet, as the desktop's muted pill; a square of its height around the symbol.

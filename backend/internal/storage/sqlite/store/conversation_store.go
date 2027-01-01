@@ -1256,7 +1256,20 @@ func (s *Store) ListLatestTurnOutcomes(ctx context.Context, ids []domain.Session
 // Chat turn failed, that turn's error ("" when the provider gave none).
 // Sessions whose latest turn did not fail are absent from the result.
 func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]string, error) {
-	out := make(map[domain.SessionID]string)
+	turns, err := s.FailedLatestTurns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[domain.SessionID]string, len(turns))
+	for id, turn := range turns {
+		out[id] = turn.Error
+	}
+	return out, nil
+}
+
+// FailedLatestTurns is ListFailedLatestTurns with when each turn failed and whether it continues by itself.
+func (s *Store) FailedLatestTurns(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]domain.FailedTurn, error) {
+	out := make(map[domain.SessionID]domain.FailedTurn)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -1269,7 +1282,11 @@ func (s *Store) ListFailedLatestTurns(ctx context.Context, ids []domain.SessionI
 		return nil, errors.Errorf("list failed latest turns: %w", err)
 	}
 	for _, row := range rows {
-		out[domain.SessionID(row.SessionID)] = row.ErrorMessage
+		at := row.RequestedAt
+		if row.CompletedAt.Valid {
+			at = row.CompletedAt.Time
+		}
+		out[domain.SessionID(row.SessionID)] = domain.FailedTurn{Error: row.ErrorMessage, At: at, Resumes: row.UsageLimitAutoResume != 0}
 	}
 	return out, nil
 }
@@ -2016,6 +2033,15 @@ func (s *Store) SettleTurn(
 	return s.SettleTurnWithFailureCode(ctx, conversationID, providerTurnID, state, errMessage, "", time.Time{}, now)
 }
 
+// RecordFirstPromptLoss saves proof of non-delivery in the same transaction that settles the turn.
+func (s *Store) RecordFirstPromptLoss(ctx context.Context, conversationID, providerTurnID string) error {
+	q, ok := ctx.Value(conversationProjectionTxKey{}).(*gen.Queries)
+	if !ok || q == nil {
+		return errors.New("first prompt loss requires a projection transaction")
+	}
+	return q.RecordFirstPromptLoss(ctx, gen.RecordFirstPromptLossParams{ConversationID: conversationID, ProviderTurnID: providerTurnID})
+}
+
 // SettleTurnWithFailureCode retains a provider-classified cause beside the raw
 // error so recovery guidance survives a daemon or desktop restart.
 func (s *Store) SettleTurnWithFailureCode(
@@ -2356,8 +2382,12 @@ func (s *Store) SettleStrandedActivities(ctx context.Context, conversationID str
 // SettleUnboundRunningTurn closes an ambiguous dispatch after live reconnect.
 // Recheck under the writer lock so a bound or queued turn is never settled.
 func (s *Store) SettleUnboundRunningTurn(ctx context.Context, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
-	q, unlock := s.conversationWriter(ctx)
-	defer unlock()
+	return s.settleUnbound(ctx, session, now, func(q *gen.Queries) error {
+		return settleUnboundRunningTurn(ctx, q, conversationID, session, turnID, now)
+	})
+}
+
+func settleUnboundRunningTurn(ctx context.Context, q *gen.Queries, conversationID string, session domain.SessionID, turnID string, now time.Time) error {
 	turn, err := q.SelectConversationTurnByID(ctx, turnID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
@@ -3648,17 +3678,22 @@ func (s *Store) FailQueuedBatch(ctx context.Context, conversationID string, turn
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	return s.inTx(ctx, "fail queued batch", func(q *gen.Queries) error {
-		for _, id := range turnIDs {
-			if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
-				State: domain.TurnStateFailed, ErrorMessage: reason,
-				StartedAt:   sql.NullTime{Time: now, Valid: accepted},
-				CompletedAt: sql.NullTime{Time: now, Valid: true}, ID: id,
-			}); err != nil {
-				return errors.Errorf("fail queued batch turn %s: %w", id, err)
-			}
-		}
-		return nil
+		return failQueuedBatch(ctx, q, turnIDs, reason, now, accepted)
 	})
+}
+
+// failQueuedBatch is FailQueuedBatch in the transaction q.
+func failQueuedBatch(ctx context.Context, q *gen.Queries, turnIDs []string, reason string, now time.Time, accepted bool) error {
+	for _, id := range turnIDs {
+		if err := q.SettleConversationTurn(ctx, gen.SettleConversationTurnParams{
+			State: domain.TurnStateFailed, ErrorMessage: reason,
+			StartedAt:   sql.NullTime{Time: now, Valid: accepted},
+			CompletedAt: sql.NullTime{Time: now, Valid: true}, ID: id,
+		}); err != nil {
+			return errors.Errorf("fail queued batch turn %s: %w", id, err)
+		}
+	}
+	return nil
 }
 
 // FailReservedQueuedBatch closes stranded reservations during live reconnect.
@@ -3966,6 +4001,7 @@ func returnSessionHeldSteers(ctx context.Context, q *gen.Queries, session domain
 // They settle as interrupted rather than failed: nothing went wrong, the user
 // stopped the agent, and a message that was never dispatched did not fail. The
 // cutoff keeps a message typed after the stop out of a cancellation it predates.
+// A person's stop also takes a worker report that came due after it.
 // The worker reports they carried go back in the same write, as by says.
 func (s *Store) CancelQueuedTurns(
 	ctx context.Context,
@@ -3986,6 +4022,7 @@ func (s *Store) CancelQueuedTurns(
 			CompletedAt:    sql.NullTime{Time: now, Valid: true},
 			ConversationID: conversationID,
 			RequestedAt:    cutoff,
+			ReportWakes:    by == domain.QueueStoppedByPerson,
 			CurrentHarness: string(harness),
 		})
 		if err != nil {
@@ -4860,6 +4897,34 @@ func (s *Store) ResolveApproval(
 		return errors.Errorf("resolve approval %s: %w", requestID, err)
 	}
 	return nil
+}
+
+// UpdatePendingInput rewrites a question that is still open, and reports false once it is answered or closed.
+func (s *Store) UpdatePendingInput(ctx context.Context, conversationID, requestID, summary, detailJSON string, now time.Time) (bool, error) {
+	q, unlock := s.conversationWriter(ctx)
+	defer unlock()
+	rows, err := q.UpdatePendingConversationInput(ctx, gen.UpdatePendingConversationInputParams{
+		Summary: summary, DetailJson: detailJSON, UpdatedAt: now, ConversationID: conversationID, RequestID: requestID,
+	})
+	if err != nil {
+		return false, errors.Errorf("update input %s: %w", requestID, err)
+	}
+	return rows > 0, nil
+}
+
+// LastReviewAnswer reports whether the user has answered a review question in the project, and the reviewer they last chose.
+func (s *Store) LastReviewAnswer(ctx context.Context, project domain.ProjectID) (reviewer domain.ReviewerConfig, answered bool, err error) {
+	raw, err := s.qr.LastReviewAnswer(ctx, optionalProjectID(project))
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.ReviewerConfig{}, false, nil
+	}
+	if err != nil {
+		return domain.ReviewerConfig{}, false, errors.Errorf("last review answer in %s: %w", project, err)
+	}
+	if raw != "" && (json.Unmarshal([]byte(raw), &reviewer) != nil || !reviewer.Harness.IsKnown()) {
+		reviewer = domain.ReviewerConfig{}
+	}
+	return reviewer, true, nil
 }
 
 // HasPendingConversationInteractions reports whether the durable conversation
@@ -5828,6 +5893,7 @@ func (s *Store) loadConversationSnapshotRange(
 		turn.HasRetryAttempt = row.HasRetryAttempt
 		turn.HasHumanPrompt = row.HasHumanPrompt
 		turn.HasEventPrompt = row.HasEventPrompt
+		turn.UserPrompted = (row.HasHumanPrompt || row.HasEventPrompt) && !row.HasUnauthoredPrompt
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -5948,7 +6014,7 @@ func (s *Store) LoadConversationSnapshot(
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
-	promptOrigins, err := s.conversationPromptOrigins(ctx, conversationID)
+	turnPrompts, err := s.conversationTurnPrompts(ctx, conversationID)
 	if err != nil {
 		return ConversationSnapshot{}, err
 	}
@@ -5979,8 +6045,9 @@ func (s *Store) LoadConversationSnapshot(
 	for _, row := range turnRows {
 		turn := turnToDomain(row)
 		turn.HasRetryAttempt = retriedSources[turn.ID]
-		turn.HasHumanPrompt = promptOrigins[turn.ID][domain.MessageOriginHuman]
-		turn.HasEventPrompt = promptOrigins[turn.ID][domain.MessageOriginAutomation]
+		prompts := turnPrompts[turn.ID]
+		turn.HasHumanPrompt, turn.HasEventPrompt = prompts.human, prompts.event
+		turn.UserPrompted = (prompts.human || prompts.event) && !prompts.unauthored
 		presentation.filterInactiveProviderTurn(&turn)
 		snapshot.Turns = append(snapshot.Turns, turn)
 	}
@@ -6025,20 +6092,21 @@ func (s *Store) conversationRetriedSources(ctx context.Context, conversationID s
 	return sources, nil
 }
 
-func (s *Store) conversationPromptOrigins(ctx context.Context, conversationID string) (map[string]map[domain.MessageOrigin]bool, error) {
+type turnPromptFacts struct{ human, event, unauthored bool }
+
+func (s *Store) conversationTurnPrompts(ctx context.Context, conversationID string) (map[string]turnPromptFacts, error) {
 	rows, err := s.qr.SelectConversationPromptOrigins(ctx, conversationID)
 	if err != nil {
 		return nil, errors.Errorf("select conversation prompt origins: %w", err)
 	}
-	turns := make(map[string]map[domain.MessageOrigin]bool, len(rows))
+	turns := make(map[string]turnPromptFacts, len(rows))
 	for _, row := range rows {
-		if turns[row.TurnID] == nil {
-			turns[row.TurnID] = map[domain.MessageOrigin]bool{}
-		}
-		turns[row.TurnID][row.Origin] = true
-		if row.IsSessionBrief {
-			turns[row.TurnID][domain.MessageOriginAutomation] = true
-		}
+		prompts := turns[row.TurnID]
+		event := row.Origin == domain.MessageOriginAutomation
+		prompts.human = prompts.human || !event
+		prompts.event = prompts.event || event || row.IsSessionBrief
+		prompts.unauthored = prompts.unauthored || (event && row.AuthoredByUser == 0)
+		turns[row.TurnID] = prompts
 	}
 	return turns, nil
 }
@@ -6527,6 +6595,35 @@ func (s *Store) ProviderEventsSince(
 		return nil, errors.Errorf("select provider events for %s: %w", conversationID, err)
 	}
 	return rows, nil
+}
+
+// PruneProviderEvents settles the rows received before before in the next
+// window of archive rows after afterID. It deletes rows no replay can bring
+// back, empties the payloads of the rest, and returns the id of the window's
+// last old row to continue from; it returns afterID when the window has none.
+func (s *Store) PruneProviderEvents(ctx context.Context, afterID int64, before time.Time, window int64) (next, deleted int64, err error) {
+	end, err := s.qr.SelectProviderEventWindowEnd(ctx, gen.SelectProviderEventWindowEndParams{
+		AfterID: afterID, WindowRows: window, Before: before.UTC(),
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return afterID, 0, nil
+	}
+	if err != nil {
+		return afterID, 0, errors.Errorf("read provider event window: %w", err)
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	err = s.inTx(ctx, "prune provider events", func(q *gen.Queries) error {
+		if deleted, err = q.DeleteSettledProviderEvents(ctx, gen.DeleteSettledProviderEventsParams{AfterID: afterID, ThroughID: end, Before: before.UTC()}); err != nil {
+			return err
+		}
+		_, err = q.ClearSettledProviderEventPayloads(ctx, gen.ClearSettledProviderEventPayloadsParams{AfterID: afterID, ThroughID: end, Before: before.UTC()})
+		return err
+	})
+	if err != nil {
+		return afterID, 0, err
+	}
+	return end, deleted, nil
 }
 
 type steerRetryInput struct {
@@ -7086,28 +7183,15 @@ func steerDeliveryToDomain(row gen.ConversationSteerDelivery) domain.Conversatio
 	return delivery
 }
 
-// SettleReviewChatWork closes the previous review epoch before a downgrade or
-// configuration replacement. There may be durable work without a live process.
-func (s *Store) SettleReviewChatWork(ctx context.Context, reviewID string, now time.Time) error {
+// ReleaseReviewChat leaves a review's chat without an owner, so nothing more of
+// its previous agent is stored. That agent may still work: its open turn stays.
+func (s *Store) ReleaseReviewChat(ctx context.Context, reviewID string, now time.Time) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.inTx(ctx, "settle reviewer Chat epoch", func(q *gen.Queries) error {
-		review, err := q.GetReviewByID(ctx, reviewID)
-		if err != nil {
-			return err
-		}
-		conversation, err := q.SelectConversationByReview(ctx, nullableString(reviewID))
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if err == nil {
-			if _, err := cleanupOwnedReviewControllerWork(ctx, q, reviewID, conversation.ID, review.ControllerGeneration, now); err != nil {
-				return err
-			}
-		}
-		_, err = q.ClearReviewChatController(ctx, gen.ClearReviewChatControllerParams{ID: reviewID, UpdatedAt: now})
-		return err
-	})
+	if _, err := s.qw.ClearReviewChatController(ctx, gen.ClearReviewChatControllerParams{ID: reviewID, UpdatedAt: now}); err != nil {
+		return errors.Errorf("release the chat of review %s: %w", reviewID, err)
+	}
+	return nil
 }
 
 // RebindUnansweredBranchProvider points a branch that never had a turn at the

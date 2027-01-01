@@ -426,12 +426,17 @@ var shippedMigrations = map[int64]string{
 	20261227180538567: "20261227180538567_bot_reply_turns.sql",
 	20261227200209947: "20261227200209947_swarm_ended_notifications.sql",
 	20261228011847976: "20261228011847976_session_manager.sql",
+	20261227202911000: "20261227202911000_browser_scripts.sql",
 	20261228113901318: "20261228113901318_settled_interaction_session_cdc.sql",
 	20261228153519405: "20261228153519405_scm_viewer_logins.sql",
 	20261228163417316: "20261228163417316_pr_subscriptions.sql",
 	20261228171300595: "20261228171300595_account_move_resume.sql",
 	20261228190505137: "20261228190505137_review_run_focus.sql",
 	20261229090644238: "20261229090644238_session_artifacts_saved_at.sql",
+	20261230094253563: "20261230094253563_review_idle_stopped_at.sql",
+	20261231080914620: "20261231080914620_swarm_deleted_subagent_starts.sql",
+	20261231081214164: "20261231081214164_first_prompt_losses.sql",
+	20261230195522143: "20261230195522143_conversation_turns_auth_completed.sql",
 }
 
 // burnedVersion reports version numbers that must never be (re)used: they

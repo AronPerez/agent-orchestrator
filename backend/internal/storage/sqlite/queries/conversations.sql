@@ -118,7 +118,8 @@ active_path(conversation_id, branch_id, max_sequence) AS (
     WHERE branch.parent_branch_id IS NOT NULL
 )
 SELECT CAST(session_conversation.session_id AS TEXT) AS session_id,
-       conversation_turns.error_message
+       conversation_turns.error_message, conversation_turns.requested_at, conversation_turns.completed_at,
+       conversation_turns.usage_limit_auto_resume
 FROM session_conversation
 JOIN conversation_turns ON conversation_turns.id = (
     SELECT latest.id FROM conversation_turns AS latest
@@ -851,6 +852,13 @@ UPDATE conversation_turns
 SET model = ?, reasoning_effort = ?
 WHERE id = ? AND conversation_id = ?;
 
+-- name: RecordFirstPromptLoss :exec
+INSERT INTO first_prompt_losses (turn_id)
+SELECT id FROM conversation_turns
+WHERE conversation_id = ? AND provider_turn_id = ? AND provider_turn_id <> ''
+  AND state = 'failed' AND provider_delivery_state <> 'accepted'
+ON CONFLICT(turn_id) DO NOTHING;
+
 -- name: SettleConversationTurn :exec
 UPDATE conversation_turns
 SET state = sqlc.arg(state), error_message = sqlc.arg(error_message), failure_code = sqlc.arg(failure_code),
@@ -1564,6 +1572,9 @@ WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.promoted_to_turn_id IS NULL
   AND conversation_turns.rolled_back_at IS NULL
   AND conversation_turns.provider_turn_id != ''
+  AND NOT (conversation_turns.state = 'failed'
+      AND conversation_turns.provider_delivery_state <> 'accepted'
+      AND EXISTS (SELECT 1 FROM first_prompt_losses WHERE turn_id = conversation_turns.id))
   AND (path.max_sequence IS NULL OR EXISTS (
       SELECT 1 FROM conversation_messages AS lineage_message
       WHERE lineage_message.turn_id = conversation_turns.id
@@ -1613,11 +1624,14 @@ SELECT sqlc.embed(conversation_turns),
            SELECT 1 FROM conversation_messages AS event
            WHERE event.turn_id = conversation_turns.id
              AND event.conversation_id = conversation_turns.conversation_id
-             AND event.role = 'user'
-             -- A session's brief is shown as that session's message, so its
-             -- turn counts as event-started too.
-             AND (event.origin = 'automation' OR event.client_message_id LIKE 'session-brief:%')
-       ) AS has_event_prompt
+             AND event.role = 'user' AND (event.origin = 'automation' OR event.client_message_id LIKE 'session-brief:%')
+       ) AS has_event_prompt,
+       EXISTS (
+           SELECT 1 FROM conversation_messages AS unauthored
+           WHERE unauthored.turn_id = conversation_turns.id
+             AND unauthored.conversation_id = conversation_turns.conversation_id
+             AND unauthored.role = 'user' AND unauthored.origin = 'automation' AND unauthored.authored_by_user = 0
+       ) AS has_unauthored_prompt
 FROM conversation_turns
 JOIN active_path AS path ON path.branch_id = conversation_turns.branch_id
 WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
@@ -2065,12 +2079,21 @@ WHERE id = ?
 -- instead of ending it would be the wrong shape for the button the user pressed.
 -- The cutoff is the moment the user pressed stop, so a message typed after that
 -- is still delivered rather than swept up by a cancellation it predates.
+-- With report_wakes a message that is nothing but worker reports goes whenever it
+-- was queued. The agent would start again on it right after the person stopped it.
 -- name: CancelQueuedConversationTurns :many
 UPDATE conversation_turns
 SET state = 'interrupted', completed_at = ?
 WHERE conversation_turns.conversation_id = sqlc.arg(conversation_id)
   AND conversation_turns.state = 'queued'
-  AND conversation_turns.requested_at <= sqlc.arg(requested_at)
+  AND (
+      conversation_turns.requested_at <= sqlc.arg(requested_at)
+      OR (CAST(sqlc.arg(report_wakes) AS BOOLEAN) AND EXISTS (
+          SELECT 1 FROM conversation_messages AS wake
+          WHERE wake.turn_id = conversation_turns.id AND wake.role = 'user' AND wake.origin = 'automation'
+            AND substr(wake.client_message_id, 1, 13) = 'report-batch:'
+      ))
+  )
   AND NOT EXISTS (
       SELECT 1 FROM conversation_turns AS handoff
       WHERE CAST(sqlc.arg(current_harness) AS TEXT) <> ''
@@ -2420,6 +2443,31 @@ WHERE conversation_id = sqlc.arg(conversation_id)
   AND request_id = sqlc.arg(request_id)
   AND request_id <> ''
   AND status = 'pending';
+
+-- name: UpdatePendingConversationInput :execrows
+UPDATE conversation_activities
+SET summary = sqlc.arg(summary),
+    detail_json = sqlc.arg(detail_json),
+    revision = revision + 1,
+    updated_at = sqlc.arg(updated_at)
+WHERE conversation_id = sqlc.arg(conversation_id)
+  AND request_id = sqlc.arg(request_id)
+  AND request_id <> ''
+  AND kind = 'user_input'
+  AND status = 'pending';
+
+-- name: LastReviewAnswer :one
+SELECT CAST(COALESCE(json_extract(activity.detail_json, '$.content.reviewer'), '') AS TEXT) AS reviewer
+FROM conversation_activities AS activity
+JOIN conversations ON conversations.id = activity.conversation_id
+WHERE conversations.project_id = sqlc.arg(project_id)
+  AND activity.kind = 'user_input'
+  AND activity.status = 'resolved'
+  AND json_valid(activity.detail_json)
+  AND json_extract(activity.detail_json, '$.action') = 'accept'
+  AND json_type(activity.detail_json, '$.schema._meta."ao/review"') = 'object'
+ORDER BY json_type(activity.detail_json, '$.content.reviewer') IS NOT NULL DESC, activity.updated_at DESC
+LIMIT 1;
 
 -- A decision card (request id 'ao-decision:<call>') is a ledger question the
 -- daemon wrote, not one an agent is blocked on: it never keeps a session busy,
@@ -2877,6 +2925,36 @@ WHERE id IN (
           SELECT 1 FROM session_version_moves move WHERE move.session_id = owner.id
       )
 );
+-- name: SelectProviderEventWindowEnd :one
+SELECT id FROM (
+    SELECT id, received_at FROM conversation_provider_events
+    WHERE id > sqlc.arg(after_id)
+    ORDER BY id
+    LIMIT sqlc.arg(window_rows)
+)
+WHERE received_at < sqlc.arg(before)
+ORDER BY id DESC
+LIMIT 1;
+
+-- name: DeleteSettledProviderEvents :execrows
+DELETE FROM conversation_provider_events
+WHERE conversation_provider_events.id > sqlc.arg(after_id)
+  AND conversation_provider_events.id <= sqlc.arg(through_id)
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.provider_event_id = ''
+  AND conversation_provider_events.received_at < sqlc.arg(before);
+
+-- name: ClearSettledProviderEventPayloads :execrows
+UPDATE conversation_provider_events SET payload_json = '{}'
+WHERE conversation_provider_events.id > sqlc.arg(after_id)
+  AND conversation_provider_events.id <= sqlc.arg(through_id)
+  AND conversation_provider_events.method <> 'turn.completed'
+  AND conversation_provider_events.payload_json <> '{}'
+  AND conversation_provider_events.conversation_id NOT IN (
+    SELECT conversation_id FROM conversation_turns WHERE state IN ('queued', 'running'))
+  AND conversation_provider_events.received_at < sqlc.arg(before);
 
 -- A retry re-dispatches a failed turn's durable prompt as a NEW turn. Content is
 -- loaded from AO's own rows, never from the caller, so the daemon owns what gets
@@ -3028,7 +3106,7 @@ WHERE conversation_id = sqlc.arg(conversation_id)
 -- Prompt eligibility must survive the original message falling outside a page.
 -- A session's brief keeps its human origin and also counts as an event prompt.
 -- name: SelectConversationPromptOrigins :many
-SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin,
+SELECT DISTINCT CAST(turn_id AS TEXT) AS turn_id, origin, authored_by_user,
        CAST(client_message_id LIKE 'session-brief:%' AS BOOLEAN) AS is_session_brief
 FROM conversation_messages
 WHERE conversation_id = sqlc.arg(conversation_id)
@@ -3168,12 +3246,14 @@ WHERE t.conversation_id = sqlc.arg(conversation_id)
   AND t.branch_id = c.active_branch_id
   AND t.state = 'completed' AND t.rolled_back_at IS NULL
   AND t.provider_turn_id <> ''
-  AND EXISTS (
-    SELECT 1 FROM conversation_provider_events e
-    JOIN conversation_branches b ON b.id = c.active_branch_id
-    WHERE e.conversation_id = c.id AND e.branch_id = c.active_branch_id
+  AND t.provider_turn_id IN (
+    SELECT json_extract(e.payload_json, '$.providerTurnId')
+    FROM conversations owner
+    JOIN conversation_branches b ON b.id = owner.active_branch_id
+    JOIN conversation_provider_events e ON e.branch_id = b.id AND e.conversation_id = owner.id
+    WHERE owner.id = sqlc.arg(conversation_id)
       AND e.method = 'turn.completed'
-      AND json_extract(e.payload_json, '$.providerTurnId') = t.provider_turn_id
+      AND (sqlc.arg(provider_turn_id) = '' OR json_extract(e.payload_json, '$.providerTurnId') = sqlc.arg(provider_turn_id))
       AND json_extract(e.payload_json, '$.turnState') = 'completed'
       AND json_extract(e.payload_json, '$.error') IS NULL
       AND COALESCE(json_extract(e.payload_json, '$.providerConversationId'), '') IN ('', b.provider_conversation_id)
@@ -3302,7 +3382,7 @@ ORDER BY MIN(m.sequence);
 
 -- name: ListPendingInteractions :many
 -- An orchestrator's conversation belongs to its project: only current_session_id names the session.
-SELECT a.id, a.kind, a.summary FROM conversation_activities a
+SELECT a.id, a.kind, a.summary, a.detail_json FROM conversation_activities a
 JOIN conversations c ON c.id = a.conversation_id
 WHERE (c.session_id = sqlc.arg(session_id) OR c.current_session_id = sqlc.arg(session_id))
   AND a.kind IN ('approval', 'user_input') AND a.status = 'pending'
@@ -3499,3 +3579,134 @@ WHERE conversation_id = ? AND idempotency_key = ?;
 -- name: SaveSwitchContinueOutcome :exec
 INSERT INTO switch_continue_outcomes (conversation_id, idempotency_key, result_json)
 VALUES (?, ?, ?);
+
+-- What the chats of a project's running sessions wait on, oldest first.
+-- name: ListProjectPendingInteractions :many
+SELECT CAST(c.current_session_id AS TEXT) AS session_id, a.id, a.kind, a.summary, a.detail_json, a.created_at,
+       a.request_id
+FROM conversation_activities a
+JOIN conversations c ON c.id = a.conversation_id
+JOIN sessions s ON s.id = c.current_session_id
+LEFT JOIN conversation_turns t ON t.id = a.turn_id
+WHERE s.project_id = sqlc.arg(project_id) AND s.is_terminated = 0
+  AND a.kind IN ('approval', 'user_input') AND a.status = 'pending' AND t.rolled_back_at IS NULL
+ORDER BY a.created_at, a.id;
+
+-- A settled request is only updated when it is settled, or later when its turn is rolled back.
+-- name: ListSettledInteractions :many
+SELECT a.created_at, a.updated_at
+FROM conversation_activities a
+JOIN conversations c ON c.id = a.conversation_id
+WHERE c.current_session_id = sqlc.arg(session_id) AND a.kind IN ('approval', 'user_input') AND a.status <> 'pending'
+  AND a.updated_at >= sqlc.arg(since);
+
+-- name: RequestShown :one
+SELECT EXISTS (SELECT 1 FROM conversation_activities a JOIN conversations c ON c.id = a.conversation_id
+WHERE c.session_id = sqlc.arg(session_id) AND a.request_id = sqlc.arg(request_id)) AS shown;
+
+-- The messages of a chat since a time, with the whole of each turn they are in and those queued before it that joined a
+-- turn since. An assistant's text is only read for the links in it, and a user's content for what it quotes.
+-- name: ListChatEntryMessages :many
+WITH RECURSIVE active_path(branch_id, max_sequence) AS (
+    SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)
+    FROM conversations
+    WHERE conversations.id = sqlc.arg(conversation_id)
+    UNION ALL
+    SELECT branch.parent_branch_id,
+           CASE
+               WHEN path.max_sequence IS NULL THEN branch.fork_after_sequence
+               WHEN branch.fork_after_sequence < path.max_sequence THEN branch.fork_after_sequence
+               ELSE path.max_sequence
+           END
+    FROM active_path AS path
+    JOIN conversation_branches AS branch ON branch.id = path.branch_id
+    WHERE branch.parent_branch_id IS NOT NULL
+)
+SELECT m.id, CAST(COALESCE(m.turn_id, '') AS TEXT) AS turn_id,
+       CAST(COALESCE(t.promoted_to_turn_id, m.turn_id, '') AS TEXT) AS reply_turn_id,
+       CAST(COALESCE(t.state, '') AS TEXT) AS turn_state,
+       m.sequence, m.role, m.origin, m.sender_session_id, m.authored_by_user, m.client_message_id, m.created_at,
+       CAST(CASE WHEN m.role = 'assistant' AND (instr(m.text, '://') > 0 OR instr(m.text, '#') > 0) THEN m.text ELSE '' END AS TEXT) AS linked_text,
+       CAST(CASE WHEN m.role = 'user' AND instr(m.delivery_content_json, '"excerpt"') > 0 THEN m.delivery_content_json ELSE '' END AS TEXT) AS quoted_json,
+       CAST(NOT EXISTS (
+           SELECT 1 FROM active_path AS path
+           WHERE path.branch_id = m.branch_id AND (path.max_sequence IS NULL OR m.sequence <= path.max_sequence)
+       ) AS INTEGER) AS off_branch
+FROM conversation_messages m
+LEFT JOIN conversation_turns t ON t.id = m.turn_id
+WHERE m.conversation_id = sqlc.arg(conversation_id) AND m.role IN ('user', 'assistant')
+  AND (m.role = 'user' OR trim(m.text) <> '')
+  AND t.rolled_back_at IS NULL AND COALESCE(t.state, '') <> 'cancelled'
+  AND (m.created_at >= sqlc.arg(since) OR (t.promoted_to_turn_id IS NOT NULL AND t.completed_at >= sqlc.arg(since)) OR m.turn_id IN (
+      SELECT recent.turn_id FROM conversation_messages recent
+      WHERE recent.conversation_id = sqlc.arg(conversation_id) AND recent.created_at >= sqlc.arg(since)
+      UNION
+      SELECT noted.turn_id FROM conversation_activities noted
+      WHERE noted.conversation_id = sqlc.arg(conversation_id) AND noted.created_at >= sqlc.arg(since) AND noted.turn_id IS NOT NULL
+  ))
+ORDER BY m.sequence;
+
+-- The messages of a chat that are stored as activities: the user's own sent into a running turn, and an orchestrator's.
+-- name: ListChatEntryActivities :many
+WITH RECURSIVE active_path(branch_id, max_sequence) AS (
+    SELECT conversations.active_branch_id, CAST(NULL AS INTEGER)
+    FROM conversations
+    WHERE conversations.id = sqlc.arg(conversation_id)
+    UNION ALL
+    SELECT branch.parent_branch_id,
+           CASE
+               WHEN path.max_sequence IS NULL THEN branch.fork_after_sequence
+               WHEN branch.fork_after_sequence < path.max_sequence THEN branch.fork_after_sequence
+               ELSE path.max_sequence
+           END
+    FROM active_path AS path
+    JOIN conversation_branches AS branch ON branch.id = path.branch_id
+    WHERE branch.parent_branch_id IS NOT NULL
+)
+SELECT a.id, CAST(COALESCE(t.promoted_to_turn_id, a.turn_id, '') AS TEXT) AS reply_turn_id,
+       CAST(COALESCE(t.state, '') AS TEXT) AS turn_state, a.sequence, a.detail_json, a.created_at,
+       CAST(NOT EXISTS (
+           SELECT 1 FROM active_path AS path
+           WHERE path.branch_id = a.branch_id AND (path.max_sequence IS NULL OR a.sequence <= path.max_sequence)
+       ) AS INTEGER) AS off_branch
+FROM conversation_activities a
+LEFT JOIN conversation_turns t ON t.id = a.turn_id
+WHERE a.conversation_id = sqlc.arg(conversation_id) AND a.kind = 'system'
+  AND json_extract(a.detail_json, '$.event') IN ('steer', 'orchestrator_message')
+  AND t.rolled_back_at IS NULL
+  AND (a.created_at >= sqlc.arg(since) OR a.turn_id IN (
+      SELECT recent.turn_id FROM conversation_messages recent
+      WHERE recent.conversation_id = sqlc.arg(conversation_id) AND recent.created_at >= sqlc.arg(since)
+      UNION
+      SELECT noted.turn_id FROM conversation_activities noted
+      WHERE noted.conversation_id = sqlc.arg(conversation_id) AND noted.created_at >= sqlc.arg(since) AND noted.turn_id IS NOT NULL
+  ))
+ORDER BY a.sequence;
+
+-- The turns of a chat that began, in the order they ran. One a queued message left to join another is not a turn of its own.
+-- name: ListChatWorkTurns :many
+SELECT id, requested_at, started_at, CAST(COALESCE(retry_of_turn_id, '') AS TEXT) AS retry_of
+FROM conversation_turns
+WHERE conversation_id = sqlc.arg(conversation_id) AND promoted_to_turn_id IS NULL AND (started_at IS NOT NULL OR state = 'running')
+ORDER BY COALESCE(started_at, requested_at), rowid;
+
+-- Who sent each message of a chat, the turn it was for, and when it reached the agent. A continuation is no message of its own.
+-- name: ListChatWorkMessages :many
+SELECT CAST(COALESCE(t.promoted_to_turn_id, m.turn_id, '') AS TEXT) AS turn_id, m.origin, m.sender_session_id, m.authored_by_user,
+       CAST(COALESCE(sender.kind, '') AS TEXT) AS sender_kind, m.client_message_id, m.created_at,
+       CAST(COALESCE(t.state, '') AS TEXT) AS turn_state, t.started_at, t.completed_at,
+       CAST(t.promoted_to_turn_id IS NOT NULL AS INTEGER) AS joined
+FROM conversation_messages m
+LEFT JOIN conversation_turns t ON t.id = m.turn_id
+LEFT JOIN sessions sender ON sender.id = m.sender_session_id
+WHERE m.conversation_id = sqlc.arg(conversation_id) AND m.role = 'user' AND m.continuation = 0
+  AND t.retry_of_turn_id IS NULL AND COALESCE(t.state, '') <> 'cancelled';
+
+-- The same for messages sent straight into a running turn.
+-- name: ListChatWorkSteers :many
+SELECT CAST(COALESCE(t.promoted_to_turn_id, a.turn_id, '') AS TEXT) AS turn_id, a.detail_json,
+       CAST(COALESCE(sender.kind, '') AS TEXT) AS sender_kind, a.created_at
+FROM conversation_activities a
+LEFT JOIN conversation_turns t ON t.id = a.turn_id
+LEFT JOIN sessions sender ON sender.id = json_extract(a.detail_json, '$.senderSessionId')
+WHERE a.conversation_id = sqlc.arg(conversation_id) AND a.kind = 'system' AND json_extract(a.detail_json, '$.event') = 'steer';

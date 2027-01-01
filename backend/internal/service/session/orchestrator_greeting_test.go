@@ -10,11 +10,11 @@ import (
 	sessionmanager "github.com/aoagents/agent-orchestrator/backend/internal/session_manager"
 )
 
-func TestOrchestratorGreetingPromptUsesNameObjectiveAndQuestionTool(t *testing.T) {
+func TestOrchestratorGreetingPromptUsesNameObjectiveAndDecision(t *testing.T) {
 	project := domain.ProjectRecord{DisplayName: "orchestrator-3"}
 	project.Config.Identity = &domain.OrchestratorIdentity{Name: "QA Engineer", Objective: "Test every PR I open end to end.", SetUp: true}
 	got := orchestratorGreetingPrompt(project)
-	for _, want := range []string{"follow-up list", "Your name: QA Engineer", "Your objective: Test every PR I open end to end.", "ask-the-user question tool", "Do not start any work"} {
+	for _, want := range []string{"follow-up list", "Your name: QA Engineer", "Your objective: Test every PR I open end to end.", "ao decision raise", "Do not start any work"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("greeting prompt is missing %q:\n%s", want, got)
 		}

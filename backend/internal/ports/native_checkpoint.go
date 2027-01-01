@@ -1,6 +1,9 @@
 package ports
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // NativeCheckpointVerifier resolves owned hook observations against provider
 // ancestry after the source controller has conclusively stopped. An unresolved
@@ -14,6 +17,8 @@ type NativeCheckpointRequest struct {
 	ProviderConversationID string
 	Env                    map[string]string
 	Evidence               string
+	LegacyUserPrompt       string
+	LegacyUserPromptAt     time.Time
 }
 
 // NativeCheckpointBoundary must match one completed replay turn, including its
@@ -23,17 +28,17 @@ type NativeCheckpointBoundary struct {
 	UserText      string
 	AssistantText string
 	// Interrupted means the newest turn, the boundary's or a note after it, has
-	// no settled answer: Esc, or no reply at all. Replayed text is not
+	// no settled answer: Esc, or a turn cut off. Replayed text is not
 	// compared: what was cut short, and any filler the provider adds after it,
 	// varies with timing.
 	Interrupted bool
 }
 
-// UnansweredNativeTailError holds Boundary once the settle window passes with no reply.
+// UnansweredNativeTailError holds Boundary once the settle window passes with the turn unfinished.
 type UnansweredNativeTailError struct{ Boundary NativeCheckpointBoundary }
 
 func (e *UnansweredNativeTailError) Error() string {
-	return "native tail has no reply: " + e.Unwrap().Error()
+	return "native tail never finished: " + e.Unwrap().Error()
 }
 
 func (e *UnansweredNativeTailError) Unwrap() error {

@@ -191,9 +191,14 @@ func (s *Store) createSessionLocked(ctx context.Context, q *gen.Queries, rec dom
 		if !exists {
 			_, claimErr := q.GetTrackerIntakeClaimBySession(ctx, string(rec.ID))
 			if errors.Is(claimErr, sql.ErrNoRows) {
-				break
-			}
-			if claimErr != nil {
+				occupied, err := s.attachments.HasCanonical(rec.ID)
+				if err != nil {
+					return domain.SessionRecord{}, false, err
+				}
+				if !occupied {
+					break
+				}
+			} else if claimErr != nil {
 				return domain.SessionRecord{}, false, errors.Errorf("check tracker intake session id %s: %w", rec.ID, claimErr)
 			}
 		}
@@ -454,18 +459,38 @@ WHERE session_id = ?
   AND EXISTS (SELECT 1 FROM sessions WHERE id = ? AND is_task_preparation = 1)`, id, id); err != nil {
 		return false, errors.Errorf("delete task preparation %s change log: %w", id, err)
 	}
+	leases, err := tx.QueryContext(ctx, `SELECT name FROM chat_attachment_leases WHERE session_id = ? AND released_at_ms IS NOT NULL AND accepting = 0 AND reclaimed_at_ms IS NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = leases.Close() }()
+	owned := make(map[string]bool)
+	for leases.Next() {
+		var name string
+		if err := leases.Scan(&name); err != nil {
+			return false, err
+		}
+		owned[name] = true
+	}
+	if err := leases.Err(); err != nil {
+		return false, err
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE id = ? AND is_task_preparation = 1`, id)
 	if err != nil {
 		return false, errors.Errorf("delete task preparation %s: %w", id, err)
 	}
 	rows, err := res.RowsAffected()
-	if err != nil {
-		return false, errors.Errorf("delete task preparation %s rows affected: %w", id, err)
+	if err != nil || rows == 0 {
+		return false, err
 	}
 	if err := tx.Commit(); err != nil {
 		return false, errors.Errorf("commit delete task preparation %s: %w", id, err)
 	}
-	return rows > 0, nil
+	// Keep writeMu through removal. Allocation also skips leftovers after a crash.
+	if err := s.attachments.RemovePreparation(ctx, id, owned); err != nil {
+		return true, errors.Errorf("remove task preparation %s attachments: %w", id, err)
+	}
+	return true, nil
 }
 
 // ClearTaskPreparationChat removes the conversation and provider identity an

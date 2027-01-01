@@ -14,6 +14,7 @@ ao folder add <folder> <session...>
 ao folder remove <session...>
 ao folder rename <folder> <new-name>
 ao folder delete <folder>
+ao folder ... --host cloud --project <Cloud project id> [--org <org>]
 ```
 
 - `<folder>` is a folder's name or id (`fld_...`). `--project` (alias

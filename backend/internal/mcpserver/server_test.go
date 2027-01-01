@@ -4,14 +4,19 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/aoagents/agent-orchestrator/backend/pkg/askuser"
 )
 
 type mcpReply struct {
@@ -24,6 +29,7 @@ type mcpReply struct {
 		Content         []struct {
 			Type, Text, MimeType, Data string
 		} `json:"content"`
+		Meta              map[string]any  `json:"_meta"`
 		IsError           bool            `json:"isError"`
 		StructuredContent json.RawMessage `json:"structuredContent"`
 	} `json:"result"`
@@ -37,18 +43,22 @@ const mcpInitialize = `{"jsonrpc":"2.0","id":"init","method":"initialize","param
 // server (no id) are skipped.
 func runMCP(t *testing.T, lines ...string) []mcpReply {
 	t.Helper()
-	return serveMCPLines(t, append([]string{mcpInitialize, `{"jsonrpc":"2.0","method":"notifications/initialized"}`}, lines...))[1:]
+	return serveMCPLines(t, false, append([]string{mcpInitialize, `{"jsonrpc":"2.0","method":"notifications/initialized"}`}, lines...))[1:]
 }
 
 // serveMCPLines runs Serve over pipes and returns one reply per line that
 // carries an id, in order.
-func serveMCPLines(t *testing.T, lines []string) []mcpReply {
+func serveMCPLines(t *testing.T, hosted bool, lines []string) []mcpReply {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(context.Background(), inR, outW, NewDaemonClient(), "test")
+		if hosted {
+			done <- ServeRender(context.Background(), inR, outW, NewDaemonClient(), "test", false, true)
+		} else {
+			done <- Serve(context.Background(), inR, outW, NewDaemonClient(), "test")
+		}
 		_ = outW.Close()
 	}()
 	scanner := bufio.NewScanner(outR)
@@ -115,7 +125,7 @@ func TestMCPInitializeNegotiatesTheProtocolVersion(t *testing.T) {
 		"2024-11-05": "2024-11-05",
 		"2099-01-01": "",
 	} {
-		replies := serveMCPLines(t, []string{
+		replies := serveMCPLines(t, false, []string{
 			`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"` + client + `","capabilities":{},"clientInfo":{"name":"codex"}}}`,
 			`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
 			`{"jsonrpc":"2.0","id":2,"method":"ping"}`,
@@ -139,6 +149,7 @@ func TestMCPInitializeNegotiatesTheProtocolVersion(t *testing.T) {
 }
 
 func TestMCPListsBothTools(t *testing.T) {
+	t.Setenv("AO_BROWSER_CAPABILITY", "")
 	t.Setenv("AO_SESSION_ID", "aa-47")
 	all := runMCP(t, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)[0].Result.Tools
 	tools := withoutCatalog(all)
@@ -160,7 +171,11 @@ func TestMCPListsBothTools(t *testing.T) {
 			t.Errorf("%s description is %d chars, want 1..2048", tool.Name, len(tool.Description))
 		}
 	}
-	if ask := tools[0]; ask.Annotations["readOnlyHint"] != true || !slices.Equal(ask.InputSchema.Required, []string{"questions"}) {
+	items, _ := tools[0].InputSchema.Properties["questions"]["items"].(map[string]any)
+	fields, _ := items["properties"].(map[string]any)
+	reviewPR, _ := fields["reviewPr"].(map[string]any)
+	if ask := tools[0]; ask.Annotations["readOnlyHint"] != true || !slices.Equal(ask.InputSchema.Required, []string{"questions"}) ||
+		reviewPR["type"] != "string" || strings.Contains(fmt.Sprint(askuser.InputSchema()), "reviewPr") {
 		t.Errorf("ask_user = %+v", ask)
 	}
 	tools = tools[1:]
@@ -329,6 +344,65 @@ func TestMCPToolFailuresAreToolResults(t *testing.T) {
 				t.Fatal("called the daemon")
 			}
 		})
+	}
+}
+
+func TestLocalAskUserRoutesHumanQuestionsToDecisions(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "aa-diagnostic")
+	cfg := setConfigEnv(t)
+	var asks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/conversation/questions") {
+			asks.Add(1)
+		}
+		_, _ = w.Write([]byte(`{"status":"pending","requestId":"q1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	ask := func(q map[string]any) mcpReply {
+		return runMCP(t, mcpCall("ask_user", map[string]any{"questions": []any{q}}))[0]
+	}
+	diagnostic := ask(map[string]any{"question": "Which control failed?"})
+	if !diagnostic.Result.IsError || !strings.Contains(diagnostic.Result.Content[0].Text, "decision_search") || !strings.Contains(diagnostic.Result.Content[0].Text, "decision_raise") || asks.Load() != 0 {
+		t.Fatalf("diagnostic sent %d questions, reply = %+v", asks.Load(), diagnostic)
+	}
+	review := ask(map[string]any{"question": "Review it?", "reviewPr": "https://github.com/acme/app/pull/1"})
+	if review.Error != nil || review.Result.IsError || asks.Load() != 1 {
+		t.Fatalf("review sent %d questions, reply = %+v", asks.Load(), review)
+	}
+}
+
+func TestHostedMCPSendsALongQuestionBackOnceThenShowsIt(t *testing.T) {
+	t.Setenv("AO_SESSION_ID", "aa-long-question")
+	cfg := setConfigEnv(t)
+	var asked, down atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/conversation/questions") {
+			asked.Store(true)
+			if down.Load() {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+		}
+		_, _ = w.Write([]byte(`{"status":"pending","requestId":"q1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	writeRunFileFor(t, cfg, srv)
+	ask := mcpCall("ask_user", map[string]any{"questions": []any{map[string]any{"question": strings.Repeat("why ", 100) + "?"}}})
+	for call, step := range []struct{ down, sent, shown bool }{
+		{},
+		{sent: true, shown: true},
+		{},
+		{down: true, sent: true},
+		{sent: true, shown: true},
+		{},
+	} {
+		asked.Store(false)
+		down.Store(step.down)
+		reply := serveMCPLines(t, true, []string{mcpInitialize, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, ask})[1]
+		if reply.Error != nil || reply.Result.IsError == step.shown || asked.Load() != step.sent {
+			t.Fatalf("call %d: sent = %v, reply = %+v, want %+v", call+1, asked.Load(), reply, step)
+		}
 	}
 }
 

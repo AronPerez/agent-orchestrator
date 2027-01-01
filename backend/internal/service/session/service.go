@@ -269,6 +269,19 @@ type Service struct {
 	forkSwitches     func(context.Context) (map[domain.SessionID]*domain.AgentSwitch, error)
 	backgroundCI     func(context.Context) bool
 	orchestratorMode func(context.Context) domain.OrchestratorMode
+	// greetedInV2 holds the projects greeted since V2 was last turned on, so a move to V2 greets once.
+	greetedInV2 sync.Map
+	// v2MarkMu keeps a move that ends and a page that opens from both writing the "V1 → V2" line.
+	v2MarkMu sync.Mutex
+	// firstFocusFollowed holds the projects whose first question is being followed until it is shown.
+	firstFocusFollowed sync.Map
+	// movedWork holds, for each project whose orchestrator took unfinished work to Chat, the move its note belongs to.
+	movedWork sync.Map
+	// resumingWork holds the projects whose new orchestrator is being handed its predecessor's unfinished request.
+	resumingWork sync.Map
+	// userResumes counts the user's resumes under way by session id: each greets once it succeeds.
+	userResumes   map[domain.SessionID]int
+	userResumesMu sync.Mutex
 	// preferredAgent picks the agent for a project role that names none.
 	preferredAgent func(context.Context) domain.AgentHarness
 	// standaloneAgent is the Settings default agent for a session without a
@@ -1664,6 +1677,8 @@ func (s *Service) ExitAgent(ctx context.Context, id domain.SessionID) (ExitAgent
 // session or recreating its workspace. It is the user's resume: an
 // orchestrator coming back this way tells the user what it does.
 func (s *Service) ResumeAgent(ctx context.Context, id domain.SessionID) (ResumeAgentOutcome, error) {
+	s.countUserResume(id, 1)
+	defer s.countUserResume(id, -1)
 	out, err := s.ResumeAgentQuietly(ctx, id)
 	if err == nil {
 		s.greetReturningOrchestrator(ctx, out.Session)
@@ -3319,35 +3334,50 @@ type liveSubagentLister interface {
 }
 
 // activityOverlay maps sessions to the state shown over their recorded one:
-// waiting for a chat with an open approval or question, whatever its agent does
+// waiting for a chat with an answerable approval or question, whatever its agent does
 // meanwhile, and otherwise the state of its working subagents. Message delivery,
 // nudges and notifications read the recorded state.
 func (s *Service) activityOverlay(ctx context.Context, records []domain.SessionRecord) map[domain.SessionID]domain.ActivityState {
 	rows := s.liveSubagents(ctx)
 	parents := make(map[domain.SessionID]domain.SessionID, len(rows))
 	ids := make([]domain.SessionID, 0, len(rows))
+	out := make(map[domain.SessionID]domain.ActivityState)
 	for _, row := range rows {
 		parents[row.ID] = row.ParentSessionID
+		out[row.ID] = row.Activity
 		ids = append(ids, row.ID)
 	}
-	var own []domain.SessionID
 	for _, rec := range records {
-		if !rec.IsTerminated && domain.NormalizeSessionMode(rec.Mode) == domain.SessionModeChat && canAwaitUser(rec.Activity.State) {
-			own = append(own, rec.ID)
+		if !rec.IsTerminated && rec.Mode == domain.SessionModeChat && canAwaitUser(rec.Activity.State) {
+			ids = append(ids, rec.ID)
+			out[rec.ID] = rec.Activity.State
 		}
 	}
-	awaiting := s.sessionsAwaitingUser(ctx, append(ids, own...))
-	out := make(map[domain.SessionID]domain.ActivityState)
-	for _, id := range own {
-		if awaiting[id] {
+	controller, _ := s.manager.(interface {
+		ChatControllerStopped(domain.SessionID) bool
+	})
+	var stopped []domain.SessionID
+	for id, pending := range s.sessionsAwaitingUser(ctx, ids) {
+		if !pending || !canAwaitUser(out[id]) {
+			continue
+		}
+		if controller == nil || !controller.ChatControllerStopped(id) {
 			out[id] = domain.ActivityWaitingInput
+		} else {
+			stopped = append(stopped, id)
+		}
+	}
+	// The ledger takes the answer to a decision card, so that needs no agent.
+	decisions, known := s.sessionsAwaitingDecision(ctx, stopped)
+	for _, id := range stopped {
+		if !known || decisions[id] {
+			out[id] = domain.ActivityWaitingInput
+		} else if out[id] == domain.ActivityWaitingInput {
+			out[id] = domain.ActivityIdle
 		}
 	}
 	for _, row := range rows {
-		state := row.Activity
-		if awaiting[row.ID] && canAwaitUser(state) {
-			state = domain.ActivityWaitingInput
-		}
+		state := out[row.ID]
 		switch provision := row.ProvisionState.WithDefault(); {
 		case provision.IsProvisioning():
 			state = domain.ActivityActive
@@ -3380,12 +3410,13 @@ func (s *Service) liveSubagents(ctx context.Context) []domain.LiveSubagent {
 
 // canAwaitUser reports a recorded state that an open approval or question overrides.
 func canAwaitUser(state domain.ActivityState) bool {
-	return state == domain.ActivityActive || state == domain.ActivityIdle
+	return state == domain.ActivityActive || state == domain.ActivityIdle || state == domain.ActivityWaitingInput
 }
 
 func withActivityOverlay(rec domain.SessionRecord, overlay map[domain.SessionID]domain.ActivityState) domain.SessionRecord {
 	state := overlay[rec.ID]
 	if !rec.IsTerminated && state != "" && (rec.Activity.State == domain.ActivityIdle ||
+		(rec.Mode == domain.SessionModeChat && rec.Activity.State == domain.ActivityWaitingInput) ||
 		(rec.Activity.State == domain.ActivityActive && state.NeedsInput())) {
 		rec.Activity.State = state
 	}
@@ -3395,6 +3426,7 @@ func withActivityOverlay(rec domain.SessionRecord, overlay map[domain.SessionID]
 // awaitingUserLister is the optional store read behind activityOverlay.
 type awaitingUserLister interface {
 	ListSessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error)
+	ListSessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, error)
 }
 
 func (s *Service) sessionsAwaitingUser(ctx context.Context, ids []domain.SessionID) map[domain.SessionID]bool {
@@ -3410,6 +3442,19 @@ func (s *Service) sessionsAwaitingUser(ctx context.Context, ids []domain.Session
 		return nil
 	}
 	return awaiting
+}
+
+// sessionsAwaitingDecision reports false when it could not find out.
+func (s *Service) sessionsAwaitingDecision(ctx context.Context, ids []domain.SessionID) (map[domain.SessionID]bool, bool) {
+	lister, ok := s.store.(awaitingUserLister)
+	if !ok || len(ids) == 0 {
+		return nil, ok
+	}
+	awaiting, err := lister.ListSessionsAwaitingDecision(ctx, ids)
+	if err != nil && s.logger != nil {
+		s.logger.Warn("list sessions awaiting a decision", "err", err)
+	}
+	return awaiting, err == nil
 }
 
 // lastTurnError is the error a failed latest Chat turn carries on the read

@@ -307,6 +307,23 @@ describe("waiting chat questions", () => {
 		]);
 	});
 
+	it("counts a question on a typed message that carried the goal, including a retry", () => {
+		const snapshot = {
+			activities: [activity("first", "turn-1"), activity("retry", "turn-2"), activity("other", "turn-3")],
+			turns,
+			messages: [{ turnId: "turn-1", origin: "human" }, { turnId: "goal", origin: "human" }],
+			batchedDeliveries: [
+				{ turnId: "goal", deliveredWithTurnId: "turn-1" },
+				{ turnId: "report", deliveredWithTurnId: "turn-1" },
+				{ turnId: "steered", deliveredWithTurnId: "turn-1", steerActivityId: "steer-1" },
+			],
+		};
+		const pages = new Map([["orch", snapshot as never]]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "steered" }), pages)).toEqual([]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "another-goal" }), pages, ["report"])).toEqual([]);
+		expect(pendingSwarmQuestions(swarm({ turnId: "goal" }), pages).map(({ activity }) => activity.id)).toEqual(["first", "retry"]);
+	});
+
 	it("counts the goal session's question that names no turn for the turn that last started before it", () => {
 		const started = [
 			{ id: "turn-0", startedAt: "2026-12-24T19:59:00Z" },
@@ -358,6 +375,16 @@ describe("waiting chat questions", () => {
 		expect(claimedOn(true, goal.startedAt, "turn-1", goal, next)).toBe(0);
 		// No earlier turn could have asked it.
 		expect(claimed(goal.startedAt, "turn-1", goal, next)).toBe(1);
+	});
+
+	it("keeps a local question's display hint out of the waiting count", () => {
+		const goal = { id: "turn-1", startedAt: "2026-12-24T20:00:10Z" };
+		const before = { id: "turn-0", startedAt: "2026-12-24T20:00:00Z" };
+		const question = activity("ao-ask-goal", undefined as never, { createdAt: goal.startedAt, detail: { askedInTurnId: goal.id } });
+		const waiting = (turns: typeof goal[]) =>
+			pendingSwarmQuestions(swarm(), new Map([["orch", { activities: [question], turns, messages: [] } as never]]));
+		expect(waiting([before, goal])).toHaveLength(0);
+		expect(waiting([goal])).toHaveLength(1);
 	});
 
 	it("takes the goal session's permission prompt only from this swarm's turn or a retry of it", () => {

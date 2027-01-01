@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log/slog"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	moderncsqlite "modernc.org/sqlite"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/fspath"
@@ -20,48 +22,243 @@ import (
 
 const updateCopyStageLockName = ".ao-update-copy.lock"
 
+const copyProgressLogInterval = 10 * time.Second
+
+// Replaced in tests.
+var (
+	cloneDatabaseFile          = platformCloneDatabaseFile
+	cloneSupported             = platformCloneSupported // false skips the clone attempt
+	cloneFreeSpace             = updateCopyFreeSpace
+	backupStepPages      int32 = 16384       // 64 MB at 4 KiB pages
+	copyProgressInterval       = time.Second // minimum gap between progress reports
+)
+
+type readOnlySnapshotKey struct{}
+
+// withReadOnlySnapshot marks copies made under ctx as reading a database whose
+// files must stay as they are, because a host rollback compares them.
+func withReadOnlySnapshot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readOnlySnapshotKey{}, true)
+}
+
 func databaseCopyPath(dataDir string) string {
 	return filepath.Join(dataDir, "backups", "ao-before-update.db")
 }
 
-// copyBeforeArtifactVersionsMove saves a copy of ao.db while its artifact
-// versions are still keyed by path, before any migration or repair runs, so the
-// copy is one the build that wrote it can open. Without the copy the database
-// is not updated.
-func copyBeforeArtifactVersionsMove(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage bool) error {
+func legacyArtifactCopyNeeded(ctx context.Context, db *sql.DB) (bool, error) {
 	var byPath bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (
 		SELECT 1 FROM pragma_table_info('session_artifact_versions') WHERE name = 'session_id')`).Scan(&byPath); err != nil {
-		return errors.Errorf("inspect artifact versions: %w", err)
+		return false, errors.Errorf("inspect artifact versions: %w", err)
 	}
 	if !byPath {
-		return nil
+		return false, nil
 	}
 	var hasVersions bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM session_artifact_versions)`).Scan(&hasVersions); err != nil {
-		return errors.Errorf("inspect artifact versions: %w", err)
+		return false, errors.Errorf("inspect artifact versions: %w", err)
 	}
-	if !hasVersions {
-		return nil
+	return hasVersions, nil
+}
+
+func (s *HostUpdateStartup) snapshotBeforeOpeningWriter(ctx context.Context, dataDir string, allowNewerSchema bool) error {
+	db, err := sql.Open("sqlite", databaseURI(dataDir)+readOnlyPragmas)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+	db.SetMaxOpenConns(1)
+	if !allowNewerSchema {
+		if err := refuseNewerSchema(db, filepath.Join(dataDir, "ao.db")); err != nil {
+			return err
+		}
+	}
+	return copyBeforeMigration(withReadOnlySnapshot(ctx), db, dataDir, true, true, s)
+}
+
+func copyBeforeMigration(ctx context.Context, db *sql.DB, dataDir string, recoverLegacyStage, locked bool, update *HostUpdateStartup) error {
+	if update != nil {
+		if update.state.PID != os.Getpid() || update.state.Ready {
+			return errors.New("host update snapshot requires an owned startup attempt")
+		}
+		if update.state.Snapshot.Name != "" {
+			current, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+			if err != nil {
+				return err
+			}
+			if !update.state.Snapshot.SourceDB.sameFile(current) {
+				return errors.New("database identity changed since the host update snapshot")
+			}
+			if err := update.verifySnapshot(ctx); err != nil {
+				return err
+			}
+			return update.trackSnapshot()
+		}
 	}
 	var bytes int64
 	if err := db.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
 		return errors.Errorf("read database size: %w", err)
 	}
+	if update != nil {
+		if err := update.checkSnapshotSpace(bytes); err != nil {
+			return err
+		}
+	}
+	var retry updateCopyReceipt
+	if update == nil && updateCopyIdentitySupported {
+		// The copy may checkpoint the WAL. Doing it first, where possible, keeps the
+		// source stamp below valid afterwards, which retry tracking depends on.
+		_ = checkpointLiveWAL(ctx, db, dataDir)
+		retry = pendingCopySource(ctx, db, dataDir)
+		snapshot, exact := verifiedPendingCopy(ctx, dataDir, retry)
+		if exact {
+			return nil
+		}
+		if locked && snapshot.Name != "" {
+			slog.Warn("retaining the original database recovery copy for this retry; later writes are absent",
+				"path", filepath.Join(filepath.Dir(databaseCopyPath(dataDir)), snapshot.Name),
+				"copy_modified_at", time.Unix(0, snapshot.Copy.Modified))
+			return nil
+		}
+	}
 	started := time.Now()
-	target, err := copyDatabase(ctx, db, databaseCopyPath(dataDir), recoverLegacyStage)
+	slog.Info("saving a copy of the database before updating it", "bytes", bytes)
+	reportUpdateCopy(ctx, UpdateCopyProgress{})
+	var method string
+	copyCtx := withUpdateCopyProgress(ctx, func(p UpdateCopyProgress) {
+		method = p.Method
+		reportUpdateCopy(ctx, p)
+	})
+	target, err := copyDatabaseFrom(copyCtx, db, databaseCopyPath(dataDir), recoverLegacyStage, dataDir)
 	if err != nil {
 		return errors.Errorf("could not save a copy of the database before updating it, so nothing was changed; "+
 			"the copy goes to %s and needs about %d MB free: %w", target, bytes>>20+1, err)
 	}
-	if err := recordUpdateCopy(dataDir, target); err != nil {
-		slog.Warn("update database copy will be retained without expiry tracking", "err", err)
+	if update != nil {
+		update.state.Snapshot, err = newUpdateCopyReceipt(dataDir, target)
+		if err != nil {
+			return err
+		}
+		update.state.Snapshot.Attempt = update.release
+		update.state.Ledger, err = migrationLedgerDigest(ctx, db)
+		if err != nil {
+			return err
+		}
+		if err := update.verifySnapshot(ctx); err != nil {
+			return err
+		}
+		previous, err := readUpdateCopyReceipt(filepath.Dir(target))
+		if err == nil {
+			update.state.Superseded = &previous
+		}
+		if err := update.saveState(); err != nil {
+			return errors.Errorf("bind host update snapshot to its startup attempt: %w", err)
+		}
+		if err := update.trackSnapshot(); err != nil {
+			return err
+		}
+	} else if updateCopyIdentitySupported {
+		if err := trackPendingCopy(ctx, dataDir, target, retry); err != nil {
+			slog.Warn("update database copy will be retained without expiry tracking", "err", keptUpdateCopyError(target, err))
+		}
 	}
-	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "duration", time.Since(started))
+	if update == nil || update.record.PreviousPath == "" {
+		slog.Info("automatic host rollback is unavailable for this database copy", "path", target)
+	}
+	slog.Info("saved a copy of the database before updating it", "path", target, "bytes", bytes, "method", method, "duration", time.Since(started))
 	return nil
 }
 
-func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool) (string, error) {
+func pendingCopySource(ctx context.Context, db *sql.DB, dataDir string) updateCopyReceipt {
+	build := daemonmeta.BuildIdentity()
+	if build == "" {
+		return updateCopyReceipt{}
+	}
+	dbFile, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+	if err != nil {
+		return updateCopyReceipt{}
+	}
+	source := updateCopyReceipt{SourceDB: dbFile, RetryBuild: build}
+	ledger, err := migrationLedgerDigest(ctx, db)
+	if err != nil {
+		return source
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil || files["-journal"].Inode != 0 || files[""] != dbFile {
+		return source
+	}
+	source.RetryLedger = ledger
+	source.RetryWAL = committedCopyWAL(files["-wal"])
+	return source
+}
+
+func committedCopyWAL(wal updateCopyFile) updateCopyFile {
+	if wal.Size == 0 {
+		return updateCopyFile{}
+	}
+	return wal
+}
+
+func verifiedPendingCopy(ctx context.Context, dataDir string, source updateCopyReceipt) (updateCopyReceipt, bool) {
+	if source.RetryBuild == "" {
+		return updateCopyReceipt{}, false
+	}
+	dir := filepath.Dir(databaseCopyPath(dataDir))
+	receipt, err := readUpdateCopyReceipt(dir)
+	if err != nil || receipt.Attempt != "" || receipt.CaptureReady || !receipt.FirstHealthy.IsZero() ||
+		receipt.RetryBuild != source.RetryBuild || receipt.RetryLedger == "" || !receipt.SourceDB.sameFile(source.SourceDB) {
+		return updateCopyReceipt{}, false
+	}
+	path := filepath.Join(dir, receipt.Name)
+	stamp, err := quietUpdateCopyFile(path)
+	if err != nil || stamp != receipt.Copy {
+		return updateCopyReceipt{}, false
+	}
+	ledger, err := snapshotLedger(ctx, path)
+	if err != nil || ledger != receipt.RetryLedger {
+		return updateCopyReceipt{}, false
+	}
+	current, err := statUpdateCopyFile(filepath.Join(dataDir, "ao.db"))
+	if err != nil || !source.SourceDB.sameFile(current) {
+		return updateCopyReceipt{}, false
+	}
+	exact := current == source.SourceDB && receipt.SourceDB == source.SourceDB &&
+		receipt.RetryLedger == source.RetryLedger && receipt.RetryWAL == source.RetryWAL
+	if !exact && strings.HasSuffix(source.RetryBuild, "-dirty") {
+		return updateCopyReceipt{}, false
+	}
+	return receipt, exact
+}
+
+func trackPendingCopy(ctx context.Context, dataDir, path string, source updateCopyReceipt) error {
+	receipt, err := newUpdateCopyReceipt(dataDir, path)
+	if err != nil {
+		return err
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err == nil && source.RetryLedger != "" && files["-journal"].Inode == 0 && receipt.SourceDB == source.SourceDB &&
+		files[""] == source.SourceDB && committedCopyWAL(files["-wal"]) == source.RetryWAL {
+		receipt.RetryBuild = source.RetryBuild
+		receipt.RetryLedger = source.RetryLedger
+		receipt.RetryWAL = source.RetryWAL
+	}
+	dir := filepath.Dir(path)
+	if receipt.RetryBuild != "" && receipt.RetryLedger != "" {
+		older, err := readUpdateCopyReceipt(dir)
+		if err == nil && older.Attempt == "" && older.CaptureReady && older.SourceDB.sameFile(receipt.SourceDB) {
+			ledger, err := snapshotLedger(ctx, path)
+			if err != nil || ledger != receipt.RetryLedger {
+				return errors.Join(errors.New("replacement snapshot migration ledger does not match its source"), err)
+			}
+			receipt.Superseded = updateCopyReference{Name: older.Name, Copy: older.Copy}
+		}
+	}
+	return writeUpdateCopyReceipt(dir, receipt)
+}
+
+// copyDatabaseFrom copies db's database to target. liveDataDir is the data dir whose
+// ao.db db is connected to, which allows a clone, or "" to always use the backup API.
+func copyDatabaseFrom(ctx context.Context, db *sql.DB, target string, recoverLegacyStage bool, liveDataDir string) (string, error) {
 	dir := filepath.Dir(target)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return target, err
@@ -112,7 +309,48 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 		return target, err
 	}
 	defer func() { _ = conn.Close() }()
-	if err := conn.Raw(func(raw any) error {
+	finished := UpdateCopyProgress{Method: "clone", Finished: true}
+	cloned := false
+	if liveDataDir != "" && cloneSupported {
+		if err := cloneLiveDatabase(ctx, conn, liveDataDir, partial); err != nil {
+			slog.Info("database clone not used; copying instead", "reason", err)
+			if err := recreateUpdateCopyStage(partial); err != nil {
+				return target, err
+			}
+		} else {
+			cloned = true
+		}
+	}
+	if !cloned {
+		pages, err := backupDatabase(ctx, conn, partial)
+		if err != nil {
+			return target, err
+		}
+		finished = UpdateCopyProgress{Method: "copy", Done: pages, Total: pages, Finished: true}
+	}
+	file, err = os.OpenFile(partial, os.O_RDWR, 0)
+	if err != nil {
+		return target, err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return target, err
+	}
+	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err != nil {
+		return target, err
+	}
+	err = syncUpdateCopyDirectory(dir)
+	if err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return target, err
+	}
+	reportUpdateCopy(ctx, finished)
+	return target, nil
+}
+
+// backupDatabase copies conn's database into partial through SQLite, reporting
+// progress to ctx, and returns the number of pages copied.
+func backupDatabase(ctx context.Context, conn *sql.Conn, partial string) (pages int64, err error) {
+	err = conn.Raw(func(raw any) error {
 		if wrapped, ok := raw.(*timestampConn); ok {
 			raw = wrapped.sqliteConn
 		}
@@ -127,30 +365,171 @@ func copyDatabase(ctx context.Context, db *sql.DB, target string, recoverLegacyS
 		if err != nil {
 			return err
 		}
-		if _, err := backup.Step(-1); err != nil {
+		if err := stepBackup(ctx, backup); err != nil {
 			_ = backup.Finish()
 			return err
 		}
-		return backup.Finish()
-	}); err != nil {
-		return target, err
+		pages = int64(backup.PageCount())
+		if err := backup.Finish(); err != nil {
+			return err
+		}
+		reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Done: pages, Total: pages})
+		return nil
+	})
+	return pages, err
+}
+
+// stepBackup copies every page, reporting progress between steps.
+func stepBackup(ctx context.Context, backup *moderncsqlite.Backup) error {
+	var reported time.Time
+	logged := time.Now()
+	pages, remaining := backupStepPages, math.MaxInt
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		more, err := backup.Step(pages)
+		if err != nil || !more {
+			return err
+		}
+		left := backup.Remaining()
+		if left >= remaining {
+			if pages < 0 {
+				return errors.New("database copy made no progress")
+			}
+			// Another connection wrote between steps, so SQLite started again. Copy the
+			// rest in one step: it reads one snapshot, so a write cannot make SQLite
+			// start again inside it. Nothing is reported until that step ends.
+			pages = -1
+			continue
+		}
+		remaining = left
+		total := int64(backup.PageCount())
+		done := total - int64(left)
+		if time.Since(reported) >= copyProgressInterval {
+			reported = time.Now()
+			reportUpdateCopy(ctx, UpdateCopyProgress{Method: "copy", Done: done, Total: total})
+		}
+		if time.Since(logged) >= copyProgressLogInterval {
+			logged = time.Now()
+			slog.Info("database copy progress", "percent", done*100/total)
+		}
 	}
-	file, err = os.OpenFile(partial, os.O_RDWR, 0)
+}
+
+// cloneLiveDatabase replaces partial with a file system clone of liveDataDir's
+// ao.db. A clone holds only the main file, so any error, including doubt about
+// rows outside that file, means the caller must copy through SQLite instead.
+func cloneLiveDatabase(ctx context.Context, conn *sql.Conn, liveDataDir, partial string) error {
+	// A checkpoint that is skipped, fails or is blocked leaves rows in the WAL,
+	// which quietLiveDatabase refuses.
+	checkpointErr := checkpointLiveWAL(ctx, conn, liveDataDir)
+	before, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
-		return target, err
+		if checkpointErr != nil {
+			return errors.Errorf("%w (checkpoint refused: %w)", err, checkpointErr)
+		}
+		return err
 	}
-	if err := errors.Join(file.Sync(), file.Close()); err != nil {
-		return target, err
+	var bytes int64
+	if err := conn.QueryRowContext(ctx, `SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()`).Scan(&bytes); err != nil {
+		return err
 	}
-	target, err = publishUpdateCopy(partial, target, fspath.RenameNoReplace)
+	if err := checkFullCopyFits(filepath.Dir(partial), bytes); err != nil {
+		return err
+	}
+	if err := os.Remove(partial); err != nil {
+		return err
+	}
+	if err := cloneDatabaseFile(filepath.Join(liveDataDir, "ao.db"), partial); err != nil {
+		return err
+	}
+	after, err := quietLiveDatabase(liveDataDir)
 	if err != nil {
-		return target, err
+		return err
 	}
-	err = syncUpdateCopyDirectory(dir)
-	if errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP) {
-		return target, nil
+	if !after.sameFile(before) || after.Size != before.Size || after.Modified != before.Modified {
+		return errors.New("database changed while cloning it")
 	}
-	return target, err
+	if err := os.Chmod(partial, 0o600); err != nil {
+		return err
+	}
+	info, err := os.Lstat(partial)
+	if err != nil {
+		return err
+	}
+	if info.Size() != bytes {
+		return errors.New("cloned database size does not match its source")
+	}
+	want, err := migrationLedgerDigest(ctx, conn)
+	if err != nil {
+		return err
+	}
+	got, err := snapshotLedger(ctx, partial)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return errors.New("cloned database migration ledger does not match its source")
+	}
+	return nil
+}
+
+// checkpointLiveWAL moves the rows in dataDir's WAL into ao.db. It leaves an empty
+// WAL alone: SQLite would still truncate it, and a host rollback reads the new
+// file times as a change. For the same reason a read-only snapshot never runs it.
+func checkpointLiveWAL(ctx context.Context, db interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}, dataDir string) error {
+	if ctx.Value(readOnlySnapshotKey{}) != nil {
+		return nil
+	}
+	wal, err := os.Stat(filepath.Join(dataDir, "ao.db-wal"))
+	if err != nil || wal.Size() == 0 {
+		return nil //nolint:nilerr // quietLiveDatabase decides whether the files can be cloned
+	}
+	_, err = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return err
+}
+
+// checkFullCopyFits keeps a clone, which takes no space at first, from letting an
+// update start where a full copy would have been refused.
+func checkFullCopyFits(dir string, bytes int64) error {
+	free, err := cloneFreeSpace(dir)
+	if err != nil {
+		return errors.Errorf("could not read the free space: %w", err)
+	}
+	if free < bytes {
+		return errors.Errorf("a full copy would not fit: it needs %d bytes and %d are free", bytes, free)
+	}
+	return checkCloneFileSizeLimit(bytes)
+}
+
+// quietLiveDatabase identifies dataDir's ao.db when no committed or in-flight
+// rows live outside it.
+func quietLiveDatabase(dataDir string) (updateCopyFile, error) {
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil {
+		return updateCopyFile{}, err
+	}
+	if _, ok := files["-journal"]; ok {
+		return updateCopyFile{}, errors.New("database has a rollback journal")
+	}
+	if files["-wal"].Size != 0 {
+		return updateCopyFile{}, errors.New("the write-ahead log still holds changes")
+	}
+	return files[""], nil
+}
+
+func recreateUpdateCopyStage(partial string) error {
+	if err := removeUpdateCopyStage(partial); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(partial, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	return file.Close()
 }
 
 func removeUpdateCopyStage(path string) error {

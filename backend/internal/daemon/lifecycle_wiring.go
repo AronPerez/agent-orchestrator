@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -322,6 +321,7 @@ type sessionLifecycle interface {
 	SetDevicesOffered(offered func() bool)
 	SetCommitAttributionEnabled(enabled func(context.Context) bool)
 	SetSkillSharingEnabled(enabled func(context.Context) bool)
+	SetBrowserScripts(enabled func(context.Context) bool, available func() bool)
 	SetBackgroundCIEnabled(enabled func(context.Context) bool)
 	SetClaudeInChrome(mode func(context.Context) domain.ClaudeInChromeMode, enabled func(domain.ClaudeInChromeMode, map[string]string, string) bool)
 	RefreshClaudeInChrome(ctx context.Context)
@@ -341,6 +341,9 @@ type sessionLifecycle interface {
 	WaitBackgroundWorkers(ctx context.Context) error
 	WaitAgentSwitchWorkers(ctx context.Context) error
 	StopAgentsForQuit(ctx context.Context) error
+	StopOrchestratorsForQuit(ctx context.Context) error
+	ActiveWorkerIDs(ctx context.Context) ([]domain.SessionID, error)
+	ForceStopWorkersForShutdown(ctx context.Context, dataDir string, hostRoot func(domain.SessionID) (ports.ProcessRoot, bool)) ([]sessionmanager.TerminationReceipt, error)
 	Kill(ctx context.Context, id domain.SessionID) (bool, error)
 	KillMerged(ctx context.Context, id domain.SessionID, owner domain.SessionControllerOwner) (bool, error)
 	HoldsArchive(ctx context.Context, id domain.SessionID) bool
@@ -537,6 +540,7 @@ func startSession(ctx context.Context, cfg config.Config, runtime runtimeselect.
 	}
 	sessionSvc := sessionsvc.NewWithDeps(deps)
 	mgr.SetBranchStateRecorder(sessionSvc)
+	mgr.SetMovedToChat(sessionSvc.OrchestratorMovedToChat)
 	// Triggering a review spawns a reviewer over the worker's worktree, resolved
 	// from the reviewer registry (distinct from the worker agent set). The
 	// reviewer posts its review to the PR itself, so the service needs no SCM
@@ -972,6 +976,7 @@ var _ sessionmanager.ChatWaitingKeeper = chatLauncher{}
 var _ sessionmanager.ChatSettler = chatLauncher{}
 var _ sessionmanager.ChatDeliveryConfirmer = chatLauncher{}
 var _ sessionmanager.ChatLostAgentSettler = chatLauncher{}
+var _ sessionmanager.ChatMergeArchiveFreezer = chatLauncher{}
 var _ sessionmanager.ChatMover = chatLauncher{}
 var _ sessionmanager.ChatSendHolder = chatLauncher{}
 var _ interface {
@@ -1014,28 +1019,13 @@ func (c chatLauncher) PreflightReviewChat(ctx context.Context, harness domain.Ag
 	return c.svc.PreflightReviewChat(ctx, harness, workspacePath)
 }
 
-func (c chatLauncher) StartReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
-	return c.startReviewChat(ctx, cfg, true)
-}
-
 func (c chatLauncher) RestoreReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart) (string, error) {
-	return c.startReviewChat(ctx, cfg, false)
-}
-
-func (c chatLauncher) startReviewChat(ctx context.Context, cfg reviewcore.ReviewerChatStart, sendPrompt bool) (string, error) {
 	if err := c.waitForPersistentHostReconcile(ctx); err != nil {
 		return "", err
 	}
 	owner := domain.ReviewConversationOwner(cfg.ReviewID)
 	started, err := c.svc.StartChat(ctx, chatsvc.StartConfig{Owner: owner, SessionID: cfg.WorkerID, ProjectID: cfg.ProjectID, Kind: domain.KindWorker, Harness: cfg.Harness, DataDir: cfg.DataDir, WorkspacePath: cfg.WorkspacePath, Env: cfg.Env, Model: cfg.Model, Effort: cfg.Effort, Permissions: ports.PermissionModeAuto, SystemPrompt: cfg.SystemPrompt, ProviderConversationID: cfg.ProviderConversationID, ReconnectOnly: cfg.ReconnectOnly})
 	if err != nil {
-		return "", err
-	}
-	if !sendPrompt || strings.TrimSpace(cfg.Prompt) == "" {
-		return started.ProviderConversationID, nil
-	}
-	if _, err := c.svc.SendForOwner(ctx, owner, ports.ChatUserMessage{Text: cfg.Prompt, Origin: domain.MessageOriginDaemon, ClientMessageID: reviewcore.BatchMessageID(cfg.BatchID)}); err != nil {
-		_ = c.svc.StopForOwner(context.Background(), owner)
 		return "", err
 	}
 	return started.ProviderConversationID, nil
@@ -1060,6 +1050,14 @@ func (c chatLauncher) InterruptReviewChat(ctx context.Context, reviewID string) 
 
 func (c chatLauncher) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
 	return c.svc.StopIdleReviewChat(ctx, review, cutoff, runSettledAt)
+}
+
+func (c chatLauncher) EndReviewChat(ctx context.Context, reviewID string) error {
+	return c.svc.EndReviewChat(ctx, reviewID)
+}
+
+func (c chatLauncher) SetReviewChatModel(ctx context.Context, reviewID string, choice domain.AgentConfig) (domain.AgentConfig, error) {
+	return c.svc.SetReviewChatModel(ctx, reviewID, choice)
 }
 
 func (c chatLauncher) StopReviewChat(ctx context.Context, reviewID string) error {
@@ -1125,6 +1123,14 @@ func (c chatLauncher) OpenChats() []domain.SessionID {
 
 func (c chatLauncher) ChatSettled(ctx context.Context, id domain.SessionID) (bool, error) {
 	return c.svc.ChatSettled(ctx, id)
+}
+
+func (c chatLauncher) BeginMergeArchive(
+	ctx context.Context,
+	id domain.SessionID,
+	check func(context.Context) (bool, error),
+) (func(), bool, error) {
+	return c.svc.BeginMergeArchive(ctx, id, check)
 }
 
 func (c chatLauncher) ChatMidTurn(ctx context.Context, id domain.SessionID) (bool, error) {

@@ -118,6 +118,93 @@ case "${1:-}" in
 		expect "$(setup_args "$host_command" '' --no-daemon)" ""
 		expect "$(setup_args "$host_command" '' --no-launch)" "--app $installed"
 		;;
-	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon}\n' "$0" >&2; exit 2 ;;
+	old-app-stays-open|old-app-stays-open-no-launch|old-app-quits|old-app-staging-failed)
+		if [[ "$(uname -s)" != Darwin ]]; then printf 'PASS %s (skipped: needs macOS)\n' "$1"; exit 0; fi
+		make_built_app
+		cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.aoagents.test-installer</string>
+</dict></plist>
+PLIST
+		printf '%s\n' '#!/bin/sh' 'exit 0' > "$tmp/bin/xattr"
+		printf '%s\n' '#!/bin/sh' 'echo open >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/open"
+		printf '%s\n' '#!/bin/sh' '/bin/sleep 0.05' > "$tmp/bin/sleep"
+		printf '%s\n' '#!/bin/sh' '[ "$*" = "getenv AO_DAEMON_COMMAND" ] && printf "exec %s/.ao/host/current/resources/daemon/ao daemon\n" "$HOME"' 'exit 0' > "$tmp/bin/launchctl"
+		printf '%s\n' '#!/bin/sh' 'echo force-quit >> "$TEST_QUIT_EVENTS"' > "$tmp/bin/pkill"
+		cat > "$tmp/bin/pgrep" <<'SH'
+#!/bin/sh
+case "$2" in *Contents/MacOS/*) ;; *) exit 1 ;; esac
+[ "$(cat "$TEST_PROCESS_STATE")" != gone ] || exit 1
+printf '4242\n'
+SH
+		cat > "$tmp/bin/osascript" <<'SH'
+#!/bin/sh
+echo quit >> "$TEST_QUIT_EVENTS"
+case "$TEST_QUIT_CASE" in
+  old-app-quits) echo gone > "$TEST_PROCESS_STATE" ;;
+esac
+SH
+		cat > "$tmp/bin/cp" <<'SH'
+#!/bin/sh
+if [ "$TEST_QUIT_CASE" = old-app-staging-failed ]; then exit 1; fi
+exec /bin/cp "$@"
+SH
+		cat > "$tmp/signal-stub" <<'SH'
+kill() {
+  if [[ "$*" == '-0 4242' ]]; then
+    [[ "$(cat "$TEST_PROCESS_STATE")" != gone ]]
+    return
+  fi
+  echo "signal $*" >> "$TEST_QUIT_EVENTS"
+  return 2
+}
+SH
+		cat > "$repo/scripts/setup-self-hosted.sh" <<'SH'
+#!/bin/sh
+case "$TEST_QUIT_CASE" in
+  old-app-stays-open*)
+    [ "$#" = 5 ] && [ "$4" = --replace-running-app ] || exit 2
+    [ -f "$5/old-build" ] && [ -f "$2/Contents/MacOS/agent-orchestrator" ] || exit 2
+    [ "$(cat "$TEST_PROCESS_STATE")" = running ] || exit 2
+    rm "$5/old-build" ;;
+  *)
+    [ "$#" = 4 ] && [ "$(cat "$TEST_PROCESS_STATE")" = gone ] || exit 2
+    echo upgraded > "$TEST_SERVICE_STATE" ;;
+esac
+echo setup >> "$TEST_QUIT_EVENTS"
+SH
+		chmod +x "$tmp/bin/"* "$repo/scripts/setup-self-hosted.sh"
+		installed="$tmp/dest/Agent Orchestrator.app"
+		mkdir -p "$tmp/home" "$installed/Contents/MacOS"
+		cp "$app/Contents/Info.plist" "$installed/Contents/"
+		printf 'old app\n' > "$installed/old-build"
+		printf 'running\n' > "$tmp/process"
+		printf 'prior\n' > "$tmp/service"
+		args=(--skip-build --upgrade-daemon --dest "$tmp/dest")
+		[[ "$1" != old-app-stays-open-no-launch ]] || args+=(--no-launch)
+		result=0
+		env HOME="$tmp/home" PATH="$tmp/bin:$PATH" AO_RELEASE_REPO=example/test APPLE_SIGNING_IDENTITY=synthetic \
+			BASH_ENV="$tmp/signal-stub" TEST_QUIT_EVENTS="$tmp/quit-events" TEST_QUIT_CASE="$1" \
+			TEST_PROCESS_STATE="$tmp/process" TEST_SERVICE_STATE="$tmp/service" \
+			/bin/bash "$repo/scripts/install-desktop-app.sh" "${args[@]}" > "$tmp/out" 2>&1 || result=$?
+		if [[ "$1" == old-app-staging-failed ]]; then
+			[[ "$result" != 0 && -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/quit-events")" quit
+			expect "$(cat "$tmp/service")" prior
+			expect "$(cat "$tmp/process")" running
+		else
+			[[ "$result" == 0 && ! -f "$installed/old-build" ]] || { cat "$tmp/out" >&2; exit 1; }
+			expect "$(cat "$tmp/quit-events")" $'quit\nsetup'
+			if [[ "$1" == old-app-stays-open* ]]; then
+				expect "$(cat "$tmp/service")" prior
+				expect "$(cat "$tmp/process")" running
+				grep -Fxq 'Installed. Orchestrator is still running the old version. Restart the app when it offers to, or quit it from its menu bar icon and open it again, to finish the update.' "$tmp/out"
+			else
+				expect "$(cat "$tmp/service")" upgraded
+			fi
+		fi
+		;;
+	*) printf 'Usage: %s {env|https|ssh|unknown|build|copy|daemon|old-app-stays-open|old-app-stays-open-no-launch|old-app-quits|old-app-staging-failed}\n' "$0" >&2; exit 2 ;;
 esac
 printf 'PASS %s\n' "$1"

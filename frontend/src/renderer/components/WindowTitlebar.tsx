@@ -70,7 +70,7 @@ function TopMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="window-titlebar__menu"
+        className="min-w-50"
         data-browser-native-overlay="true"
         sideOffset={4}
       >

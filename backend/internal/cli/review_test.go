@@ -505,7 +505,7 @@ func TestReviewSubmitMissingRunIsUsageError(t *testing.T) {
 
 func TestReviewStopPostsCancel(t *testing.T) {
 	cfg := setReviewEnv(t)
-	srv, capture := reviewServer(t, http.StatusOK, `{}`)
+	srv, capture := reviewServer(t, http.StatusOK, `{"cancelled":true}`)
 	writeRunFileFor(t, cfg, srv)
 
 	out, errOut, err := executeCLI(t, aliveDeps(), "review", "stop", "mer-1")
@@ -515,8 +515,38 @@ func TestReviewStopPostsCancel(t *testing.T) {
 	if capture.method != http.MethodPost || capture.path != "/api/v1/sessions/mer-1/reviews/cancel" {
 		t.Fatalf("request = %s %s", capture.method, capture.path)
 	}
-	if !strings.Contains(out, "cancelled review for mer-1") {
+	if out != "cancelled review for mer-1\n" {
 		t.Fatalf("stdout = %q", out)
+	}
+}
+
+func TestReviewCancelResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, response, text string
+		cancelled            any
+	}{
+		{"idle", `{"cancelled":false,"reviews":[{"latestRun":{"status":"cancelled"}}]}`, "no review cancelled for mer-1", false},
+		{"active", `{"cancelled":true,"reviews":[]}`, "cancelled review for mer-1", true},
+		{"older daemon", `{"reviews":[]}`, "review cancellation requested for mer-1", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := setReviewEnv(t)
+			srv, _ := reviewServer(t, http.StatusOK, tc.response)
+			writeRunFileFor(t, cfg, srv)
+
+			out, _, err := executeCLI(t, aliveDeps(), "review", "cancel", "mer-1")
+			if err != nil || out != tc.text+"\n" {
+				t.Errorf("text = %q, err = %v, want %q", out, err, tc.text)
+			}
+			out, _, err = executeCLI(t, aliveDeps(), "review", "cancel", "mer-1", "--json")
+			var result map[string]any
+			if err != nil || json.Unmarshal([]byte(out), &result) != nil {
+				t.Fatalf("JSON = %q, err = %v", out, err)
+			}
+			if got, ok := result["cancelled"]; !ok || got != tc.cancelled || result["sessionId"] != "mer-1" {
+				t.Errorf("result = %v, want cancelled=%v for mer-1", result, tc.cancelled)
+			}
+		})
 	}
 }
 

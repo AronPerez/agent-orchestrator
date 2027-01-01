@@ -36,6 +36,7 @@ var jsonRefused = map[string]string{
 	"ao worker":                   jsonRefusedGroup,
 	"ao task":                     jsonRefusedGroup,
 	"ao daemon":                   jsonRefusedInternal,
+	"ao host-update prepare":      jsonRefusedInternal,
 	"ao pty-host":                 jsonRefusedInternal,
 	"ao chat-host":                jsonRefusedInternal,
 	"ao browser-host":             jsonRefusedInternal,

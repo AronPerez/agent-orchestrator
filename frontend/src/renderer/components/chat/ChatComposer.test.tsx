@@ -33,6 +33,8 @@ import {
 	markChatComposerDeliveryAccepted,
 	parkChatComposerDelivery,
 	prepareChatComposerDelivery,
+	heldPictureKey,
+	newChatDraftScope,
 	readChatSessionDraft,
 	writeChatComposerText,
 	writeChatAttachments,
@@ -1048,8 +1050,9 @@ describe("send keys", () => {
 	it("persists a trailing-whitespace edit made after restoring a session draft", async () => {
 		const sessionId = "composer-trailing-whitespace";
 		writeChatComposerText(sessionId, "restored draft");
+		const onDraftInput = vi.fn();
 		const firstView = render(
-			<ChatComposer onSend={vi.fn()} draftSessionId={sessionId} />,
+			<ChatComposer onSend={vi.fn()} onDraftInput={onDraftInput} draftSessionId={sessionId} />,
 		);
 		const field = screen.getByLabelText("Message the agent");
 		await waitFor(() => expect(composerWireText(field)).toBe("restored draft"));
@@ -1058,6 +1061,7 @@ describe("send keys", () => {
 		await waitFor(() =>
 			expect(readChatSessionDraft(sessionId).composer.text).toBe("restored draft "),
 		);
+		expect(onDraftInput).toHaveBeenCalledWith("restored draft ", expect.anything(), true);
 		firstView.unmount();
 
 		render(<ChatComposer onSend={vi.fn()} draftSessionId={sessionId} />);
@@ -3377,6 +3381,42 @@ describe("attachments", () => {
 		]);
 	});
 
+	it.each([
+		["Cloud", "Match PICTURE this", "Match this"],
+		["Cloud", "Match PICTURE", "Match"],
+		["Cloud", "PICTURE", ""],
+		["local", "Match PICTURE this", "Match .ao/attachments/attachment-1.png this"],
+	])("names a held picture in a %s task's brief only where the service gives it that name: %s", async (target, words, brief) => {
+		const scope = newChatDraftScope(`${target}-${words}`);
+		const composer = createRef<ChatComposerHandle>();
+		const { onSend, field } = renderComposer({
+			focusRef: composer, draftSessionId: scope.sessionId, draftSessionIncarnation: scope.incarnation, holdAttachments: true,
+			...(target === "Cloud" ? { cloudAttachments: { maxBytes: 25 * 1024 * 1024 } } : {}),
+		});
+		fireEvent.paste(field, { clipboardData: clipboardData([png("a.png")]) });
+		await screen.findByLabelText("Remove a.png");
+		// The place it had in a workspace that is gone.
+		const key = heldPictureKey(readChatSessionDraft(scope).composer.attachments[0]!.id);
+		act(() => composer.current!.setDraft(words.replace("PICTURE", key)));
+		await userEvent.click(field);
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+		expect(onSend.mock.calls[0]?.[0]).toBe(brief);
+		expect(onSend.mock.calls[0]?.[1]).toEqual([{ mimeType: "image/png", data: expect.any(String), name: "a.png" }]);
+	});
+
+	it.each([
+		["a follow-up chat", {}],
+		["New task", { draftSessionId: newChatDraftScope("pasted").sessionId, draftSessionIncarnation: newChatDraftScope("pasted").incarnation, holdAttachments: true }],
+	])("pastes a real file's path into %s as it is, and a held picture's name not at all", async (_box, props) => {
+		const { field } = renderComposer(props);
+		const real = "See .ao/attachments/attachment-3f2a.png and .ao/attachments/image-a1b2c3d4.png or .ao/attachments/image-2.png";
+		fireEvent.paste(field, { clipboardData: textClipboard(real) });
+		await waitFor(() => expect(composerWireText(field)).toBe(real));
+		fireEvent.paste(field, { clipboardData: textClipboard(`, then ${heldPictureKey(crypto.randomUUID())} this`) });
+		await waitFor(() => expect(composerWireText(field)).toBe(`${real}, then this`));
+	});
+
 	// A draft keeps its files when it moves to a chat that cannot take them (a
 	// new task's Cloud standalone agent): they stay as chips with that chat's
 	// reason, and nothing is sent until they are removed.
@@ -5145,6 +5185,27 @@ describe("sending a dictated message", () => {
 			useUiStore.setState({ developerMode: previous.developerMode, dictation: previous.dictation });
 		}
 	});
+	it("dictates into a remote session's draft without sending it, unless dictation is off", async () => {
+		const listeners = new Set<(event: DictationEvent) => void>();
+		const subscription = vi.spyOn(dictationClient, "onEvent").mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
+		const start = vi.spyOn(dictationClient, "start").mockResolvedValue();
+		const previousDictation = useUiStore.getState().dictation;
+		const onSend = vi.fn();
+		useUiStore.setState({ dictation: true });
+		const view = render(<ChatComposer onSend={onSend} remoteHost />);
+		const emit = (event: DictationEvent) => act(() => { for (const listener of listeners) listener(event); });
+		try {
+			await userEvent.click(screen.getByRole("button", { name: /^Dictate$/ }));
+			emit({ type: "listening" });
+			emit({ type: "end", text: "Fix the remote build." });
+			expect(composerWireText(screen.getByLabelText("Message the agent"))).toBe("Fix the remote build.");
+			expect(onSend).not.toHaveBeenCalled();
+			act(() => useUiStore.setState({ dictation: false }));
+			expect(screen.queryByRole("button", { name: /^Dictate$/ })).toBeNull();
+		} finally {
+			view.unmount(); subscription.mockRestore(); start.mockRestore(); useUiStore.setState({ dictation: previousDictation });
+		}
+	});
 	it("streams dictated words and keeps each recording's words in order across restarts", async () => {
 		const listeners = new Set<(event: DictationEvent) => void>();
 		const subscription = vi.spyOn(dictationClient, "onEvent").mockImplementation((listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; });
@@ -5207,6 +5268,8 @@ describe("sending a dictated message", () => {
 		const view = render(<ChatComposer onSend={vi.fn()} />);
 		try {
 			await userEvent.click(screen.getByRole("button", { name: /^Dictate$/ }));
+			expect(screen.getByText("Starting…")).toBeInTheDocument();
+			expect(screen.queryByText("Start speaking")).not.toBeInTheDocument();
 			act(() => { for (const listener of listeners) listener({ type: "listening" }); });
 			expect(screen.getByText("Start speaking")).toBeInTheDocument();
 			await userEvent.click(screen.getByRole("button", { name: "Stop dictation" }));
@@ -5582,10 +5645,13 @@ describe("queue hint while a send waits for its turn", () => {
 
 describe("fresh sessions", () => {
 	it("stages /clear, permits cancellation, and keeps the reset on its next delivery", async () => {
-		const { field, onSend } = renderComposer({ freshSessionEnabled: true, draftSessionId: "clear-composer", promptSuggestion: { id: "old-context", text: "Remember the old secret" } });
+		const onDraftInput = vi.fn();
+		const { field, onSend } = renderComposer({ onDraftInput, freshSessionEnabled: true, draftSessionId: "clear-composer", promptSuggestion: { id: "old-context", text: "Remember the old secret" } });
 		await typeInComposer(field, "/clear");
+		fireEvent.keyDown(field, { key: "Escape" });
 		fireEvent.keyDown(field, { key: "Enter" });
 		await screen.findByText("Your next message starts a fresh session.");
+		expect(onDraftInput).toHaveBeenLastCalledWith("", 0);
 		expect(onSend).not.toHaveBeenCalled();
 		expect(screen.queryByText("Remember the old secret")).not.toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Keep the current session" }));
@@ -6222,7 +6288,7 @@ describe("post-paint snapshot deferral", () => {
 				vi.advanceTimersByTime(0);
 			});
 			expect(onDraftInput).toHaveBeenCalledTimes(1);
-			expect(onDraftInput).toHaveBeenCalledWith("hi", 2);
+			expect(onDraftInput).toHaveBeenCalledWith("hi", 2, false);
 		} finally {
 			rafSpy.mockRestore();
 			cancelSpy.mockRestore();
@@ -6252,7 +6318,7 @@ describe("post-paint snapshot deferral", () => {
 			await act(async () => {
 				fireEvent.keyDown(field, { key: "Enter" });
 			});
-			expect(onDraftInput).toHaveBeenCalledWith("instant send", "instant send".length);
+			expect(onDraftInput).toHaveBeenCalledWith("instant send", "instant send".length, false);
 			expect(onSend).toHaveBeenCalledTimes(1);
 			expect(onSend.mock.calls[0]?.[0]).toBe("instant send");
 		} finally {

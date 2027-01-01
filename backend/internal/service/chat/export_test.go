@@ -103,6 +103,21 @@ func (s *Service) SetLostAgentCheck(gone func(domain.SessionID) bool, waits ...t
 // WaitForLostAgentChecks waits for the looks a lost connection set off.
 func (s *Service) WaitForLostAgentChecks() { s.lostAgents.Wait() }
 
+// SetReviewerLookInterval spaces the looks for a reviewer not proven gone.
+func (s *Service) SetReviewerLookInterval(every time.Duration) { s.reviewerLooks.every = every }
+
+// LookForReviewer looks once for the reviewer of one generation.
+func (s *Service) LookForReviewer(owner domain.ConversationOwner, generation string, proven bool) (done bool, err error) {
+	look := &reviewerLook{generation: generation, proven: proven}
+	return s.lookForReviewer(context.Background(), owner, providerHostID(StartConfig{Owner: owner}), look)
+}
+
+// StopReviewerLooks ends the looks that go on, so only a later event starts one.
+func (s *Service) StopReviewerLooks() { s.reviewerLooks.stopAll(); s.reviewerLooks.running.Wait() }
+
+// WaitForReviewerLooks waits until s looks for no reviewer any more.
+func (s *Service) WaitForReviewerLooks() { s.reviewerLooks.running.Wait() }
+
 // HoldProviderSwitch keeps a session's agent switches waiting until it is released.
 func (s *Service) HoldProviderSwitch(id domain.SessionID) (release func(), err error) {
 	return s.lockProviderSwitch(context.Background(), id)

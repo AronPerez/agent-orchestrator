@@ -195,11 +195,11 @@ func (c *Coordinator) SetEventSource(src DueEventSource) {
 	c.events = src
 }
 
-func (c *Coordinator) dueEvents(ctx context.Context, lane domain.ReportLane) []DueEvent {
+func (c *Coordinator) dueEvents(ctx context.Context, lane domain.ReportLane, at time.Time) []DueEvent {
 	if c.events == nil || lane.Target != "" {
 		return nil
 	}
-	events, err := c.events.DueEvents(ctx, lane.ProjectID, c.now().UTC())
+	events, err := c.events.DueEvents(ctx, lane.ProjectID, at)
 	if err != nil {
 		return nil
 	}
@@ -623,6 +623,9 @@ func (c *Coordinator) earlyFlushAt(ctx context.Context, lane domain.ReportLane, 
 }
 
 func (c *Coordinator) deliverLane(ctx context.Context, lane domain.ReportLane) error {
+	if carried, _, err := c.settleCarried(ctx, lane, WakeTrigger{}, ""); err != nil || carried {
+		return err // Reports left in the lane go out at their own time.
+	}
 	batch, err := c.claim(ctx, lane)
 	if err != nil {
 		return err
@@ -648,7 +651,7 @@ func (c *Coordinator) awaitRecipient(ctx context.Context, lane domain.ReportLane
 }
 
 func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) error {
-	events := c.dueEvents(ctx, lane)
+	events := c.dueEvents(ctx, lane, c.now().UTC())
 	message, keys := withDueEvents(events, batch.Render())
 	delivery := deliveryKey(append(keys, batch.IdempotencyKey())...)
 	// Before anything with an effect, which a batch that has to wait must not have.
@@ -692,13 +695,8 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	}
 	var wake Wake
 	composed := false
-	rerouted := lane.Target != "" && target.ID != lane.Target && target.Kind == domain.KindOrchestrator && !batch.fromSubagent()
-	if lane.Target == "" || rerouted {
-		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerWorkerReport}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
-			message = wake.Text
-		}
-	} else if target.Kind == domain.KindOrchestrator && batch.fromSubagent() {
-		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: domain.WakeTriggerSubagent}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
+	if kind, ok := wakeKind(lane, batch, target); ok {
+		if wake, composed = c.composeWake(ctx, WakeInput{ProjectID: lane.ProjectID, Trigger: WakeTrigger{Kind: kind}, Batch: batch, Events: events, DeliveryID: delivery}); composed {
 			message = wake.Text
 		}
 	}
@@ -756,6 +754,20 @@ func (c *Coordinator) deliverTo(ctx context.Context, lane domain.ReportLane, bat
 	return nil
 }
 
+// wakeKind is what a batch delivered to target wakes it for; false when it takes no composed wake.
+func wakeKind(lane domain.ReportLane, batch PreparedBatch, target domain.SessionRecord) (domain.WakeTriggerKind, bool) {
+	switch {
+	case lane.Target == "":
+		return domain.WakeTriggerWorkerReport, true
+	case target.Kind != domain.KindOrchestrator:
+		return "", false
+	case batch.fromSubagent():
+		return domain.WakeTriggerSubagent, true
+	default:
+		return domain.WakeTriggerWorkerReport, target.ID != lane.Target
+	}
+}
+
 func (c *Coordinator) recipient(ctx context.Context, lane domain.ReportLane, fromSubagent bool) (domain.SessionRecord, bool, error) {
 	var manager domain.SessionRecord
 	takes := false
@@ -804,21 +816,7 @@ type PreparedBatch struct {
 func (c *Coordinator) claim(ctx context.Context, lane domain.ReportLane) (PreparedBatch, error) {
 	token := c.newToken()
 	reports, err := c.store.ClaimPendingReportBatch(ctx, lane, token, c.now().UTC())
-	for i := range reports {
-		session, found, lookupErr := c.store.GetSession(ctx, reports[i].SessionID)
-		if lookupErr == nil && found {
-			reports[i].SessionDisplayName = strings.TrimSpace(session.DisplayName)
-			reports[i].FromSubagent = session.Kind == domain.KindSubagent
-			reports[i].SessionHidden = session.RequestedOutput == domain.RequestedOutputRoutine
-			if reports[i].SessionHidden && reports[i].State == domain.ReportDone {
-				dirs := []string{c.sessionArtifactDir(session)}
-				if parent, ok, err := c.store.GetSession(ctx, session.ParentSessionID); err == nil && ok && parent.Kind == domain.KindOrchestrator {
-					dirs = append(dirs, c.sessionArtifactDir(parent))
-				}
-				reports[i].RoutineResult = routineResult(dirs, reports[i].Outputs)
-			}
-		}
-	}
+	c.describeSessions(ctx, reports)
 	batchID := ""
 	var followUps map[string][]domain.OrchestratorFollowUp
 	if len(reports) > 0 {
@@ -837,6 +835,25 @@ func (c *Coordinator) claim(ctx context.Context, lane domain.ReportLane) (Prepar
 		FailureCheckpoint:  checkpoint,
 		FollowUps:          followUps,
 	}, err
+}
+
+// describeSessions adds to each report what a wake says about the session it is from.
+func (c *Coordinator) describeSessions(ctx context.Context, reports []domain.ReportRecord) {
+	for i := range reports {
+		session, found, lookupErr := c.store.GetSession(ctx, reports[i].SessionID)
+		if lookupErr == nil && found {
+			reports[i].SessionDisplayName = strings.TrimSpace(session.DisplayName)
+			reports[i].FromSubagent = session.Kind == domain.KindSubagent
+			reports[i].SessionHidden = session.RequestedOutput == domain.RequestedOutputRoutine
+			if reports[i].SessionHidden && reports[i].State == domain.ReportDone {
+				dirs := []string{c.sessionArtifactDir(session)}
+				if parent, ok, err := c.store.GetSession(ctx, session.ParentSessionID); err == nil && ok && parent.Kind == domain.KindOrchestrator {
+					dirs = append(dirs, c.sessionArtifactDir(parent))
+				}
+				reports[i].RoutineResult = routineResult(dirs, reports[i].Outputs)
+			}
+		}
+	}
 }
 
 type firedFollowUpReader interface {
@@ -889,12 +906,15 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if !ok {
 		return ErrNoActiveOrchestrator
 	}
+	if _, told, err := c.settleCarried(ctx, domain.ReportLane{ProjectID: projectID}, trigger, idempotencyKey); err != nil || told {
+		return err
+	}
 	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: projectID})
 	if err != nil {
 		return err
 	}
 	message := trigger.Text
-	events := c.dueEvents(ctx, domain.ReportLane{ProjectID: projectID})
+	events := c.dueEvents(ctx, domain.ReportLane{ProjectID: projectID}, c.now().UTC())
 	text, keys := withDueEvents(events, message)
 	// An event without text of its own adds nothing, so a RunDue retry of the same batch and due events keeps this key.
 	if message != "" {
@@ -921,7 +941,10 @@ func (c *Coordinator) DeliverWake(ctx context.Context, projectID domain.ProjectI
 	if err := c.markSent(ctx, &batch); err != nil {
 		return c.release(ctx, batch, err)
 	}
-	turnID, err := c.delivery.Submit(ports.WithReportClaim(submitCtx, batch.Token), target.ID, text, delivery)
+	if len(batch.Reports) > 0 {
+		submitCtx = ports.WithReportClaim(submitCtx, batch.Token)
+	}
+	turnID, err := c.delivery.Submit(submitCtx, target.ID, text, delivery)
 	if errors.Is(err, ports.ErrMessagesHeld) {
 		return c.waitWithHeldMessages(ctx, batch)
 	}
@@ -978,6 +1001,9 @@ func (c *Coordinator) PreparePiggyback(ctx context.Context, target domain.Sessio
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, _, err := c.settleCarried(ctx, domain.ReportLane{ProjectID: rec.ProjectID}, WakeTrigger{}, ""); err != nil {
+		return PreparedBatch{}, err
+	}
 	batch, err := c.claimRouted(ctx, domain.ReportLane{ProjectID: rec.ProjectID})
 	if err != nil || len(batch.Reports) == 0 {
 		return batch, err
@@ -1183,14 +1209,14 @@ func (b PreparedBatch) Render() string {
 	var out strings.Builder
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)
 		}
 	}
 	if len(own) > 0 || len(users) == 0 {
-		out.WriteString("Reports since your previous turn:")
+		out.WriteString(reportsLead)
 		b.renderReports(&out, own)
 	}
 	if len(users) > 0 {
@@ -1272,7 +1298,7 @@ func (c *Coordinator) sessionArtifactDir(session domain.SessionRecord) string {
 func (b PreparedBatch) RenderByWorker() string {
 	var own, users []domain.ReportRecord
 	for _, report := range coalesceReports(b.Reports) {
-		if report.FilterReason == domain.ReportReasonUserStarted {
+		if report.UserKnows() {
 			users = append(users, report)
 		} else {
 			own = append(own, report)

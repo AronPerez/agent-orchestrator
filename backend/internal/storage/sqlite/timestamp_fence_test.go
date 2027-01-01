@@ -163,7 +163,9 @@ func TestTimestampRepairTriggerInventory(t *testing.T) {
 	// sessions_cdc_update also watches manager_session_id, which repair never writes.
 	// conversation_activities_settled_session_cdc fires only on status changes, and
 	// conversation_turns_rolled_back_interaction_session_cdc only when rolled_back_at stops being NULL; repair does neither.
-	const reviewed = "d3c3da557f2e643b5b086748633ea700451f2ca44c5e2b53e02ed62e4825d0ad"
+	// review_idle_stop_cdc_update fires only when idle_stopped_at is set or cleared; repair keeps NULL and set as they are.
+	// swarm_keep_deleted_subagent_start fires AFTER DELETE on sessions. Repair only updates sessions.
+	const reviewed = "b51e2f962cadcea407989b099250454424487406550e261af834bbb052083894"
 	if got := fmt.Sprintf("%x", hash.Sum(nil)); got != reviewed {
 		t.Fatalf("timestamp trigger inventory changed; review preservation logic before updating fingerprint: %s", got)
 	}

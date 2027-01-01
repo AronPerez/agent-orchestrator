@@ -1,15 +1,19 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pressly/goose/v3"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 )
 
 // ledgerDataDir returns a data dir whose ao.db is migrated to exactly version,
@@ -159,6 +163,68 @@ func closeStore(t *testing.T, store *Store) {
 	t.Helper()
 	if err := store.Close(); err != nil {
 		t.Fatalf("close store: %v", err)
+	}
+}
+
+func TestFailedStartupAfterMigrationLeavesCopyPriorBuildCanOpen(t *testing.T) {
+	head := embeddedHead(t)
+	dataDir := ledgerDataDir(t, head)
+	lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+	if errors.Is(err, datadirlock.ErrUnsupported) {
+		t.Skip("data directory locking unavailable")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Release() })
+
+	gooseMu.Lock()
+	goose.AddNamedMigrationContext(fmt.Sprintf("%d_rollback_probe.go", head+1), func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `CREATE TABLE rollback_probe (value TEXT NOT NULL);
+INSERT INTO rollback_probe (value) VALUES ('candidate migration committed')`)
+		return err
+	}, nil)
+	gooseMu.Unlock()
+	t.Cleanup(func() {
+		gooseMu.Lock()
+		defer gooseMu.Unlock()
+		goose.ResetGlobalMigrations()
+	})
+	store, err := openWithTimestampOptions(dataDir, timestampOpenOptions{dataDirLock: lock})
+	if store != nil {
+		closeStore(t, store)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("candidate startup error = %v, want timestamp fence deadline after migration", err)
+	}
+	var committed string
+	if err := readOnlyDatabase(t, dataDir).QueryRow(`SELECT value FROM rollback_probe`).Scan(&committed); err != nil || committed != "candidate migration committed" {
+		t.Fatalf("candidate migration was not committed: value = %q, error = %v", committed, err)
+	}
+	gooseMu.Lock()
+	goose.ResetGlobalMigrations()
+	gooseMu.Unlock()
+	prior, err := Open(dataDir)
+	if prior != nil {
+		closeStore(t, prior)
+	}
+	if !errors.Is(err, ErrSchemaNewer) {
+		t.Fatalf("prior startup against converted database = %v, want ErrSchemaNewer", err)
+	}
+
+	copyPath := databaseCopyPath(dataDir)
+	uri := url.URL{Scheme: "file", Path: copyPath, RawQuery: "mode=ro"}
+	backup, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = backup.Close() })
+	if err := refuseNewerSchema(backup, copyPath); err != nil {
+		t.Fatalf("failed candidate left no readable copy for the prior build: %v", err)
+	}
+	var savedHead int64
+	if err := backup.QueryRow(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1`).Scan(&savedHead); err != nil || savedHead != head {
+		t.Fatalf("pre-update copy schema = %d, error = %v, want %d", savedHead, err, head)
 	}
 }
 

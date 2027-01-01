@@ -15,6 +15,7 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+	"github.com/aoagents/agent-orchestrator/backend/pkg/orchestratorv2"
 )
 
 const maxSubagentNameLength = 60
@@ -499,7 +500,7 @@ func (m *Manager) checkSubagentHealth(ctx context.Context, rec domain.SessionRec
 	if errors.Is(err, persistenthost.ErrIncompatible) {
 		return m.stopIncompatibleSubagent(ctx, rec)
 	}
-	if errors.Is(err, ports.ErrChatHostNotRunning) {
+	if errors.Is(err, ports.ErrChatHostNotRunning) || m.killedWithAgent(rec.ID, err) {
 		return m.recordAgentLost(ctx, rec)
 	}
 	if errors.Is(err, ErrSubagentInvalid) || errors.Is(err, ErrIncompleteHandle) {
@@ -780,7 +781,11 @@ func (m *Manager) subagentSystemPrompt(ctx context.Context, project domain.Proje
 	if projectID != "" && m.orchestratorMode(ctx) == domain.OrchestratorModeV2 {
 		words = v2Wording
 	}
-	sections := []string{role, workerGitIsolationPrompt()}
+	linkRule := orchestratorv2.SessionLinkRule(string(domain.StandaloneLinkProject))
+	if projectID != "" {
+		linkRule = words(orchestratorv2.SessionLinkRule("{project-id}"))
+	}
+	sections := []string{role, linkRule, workerGitIsolationPrompt()}
 	rules, err := buildProjectRules(projectRulesConfig{
 		ProjectPath: project.Path, Rules: project.Config.AgentRules,
 		RulesFile: project.Config.AgentRulesFile, RulesFileField: "agentRulesFile",

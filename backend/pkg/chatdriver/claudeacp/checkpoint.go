@@ -9,6 +9,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/aoagents/agent-orchestrator/backend/internal/adapters/agent/claudecode"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
@@ -84,6 +85,9 @@ func checkpointUnsettled(reason string) error {
 type checkpointRecord struct {
 	UUID                  string `json:"uuid"`
 	ParentUUID            string `json:"parentUuid"`
+	LogicalParentUUID     string `json:"logicalParentUuid"`
+	Timestamp             string `json:"timestamp"`
+	CompactSummary        bool   `json:"isCompactSummary"`
 	SessionID             string `json:"sessionId"`
 	PromptID              string `json:"promptId"`
 	Type                  string `json:"type"`
@@ -194,9 +198,9 @@ type checkpointTurn struct {
 	promptID, userID, user, assistant string
 	complete, notice                  bool
 	// interrupted is a turn that ended without an end_turn reply: Esc, whose
-	// marker Claude records in the prompt's own cycle, or no reply at all
-	// (replied is false) once the source stopped. Neither fires a Stop.
-	interrupted, replied bool
+	// marker Claude records in the prompt's own cycle, or a turn cut off with
+	// the source, such as on a question. Neither fires a Stop.
+	interrupted bool
 	// carried is the turn a compaction summary starts. The summary keeps the
 	// prompt ID of the turn that was running or had just ended. resumed means
 	// Claude answered in it after the boundary, so that turn ran on through the
@@ -229,8 +233,11 @@ func claudeTranscriptNotice(text string) bool {
 }
 
 func claudeAgentNotice(text string, meta map[string]any) bool {
-	return claudeRemoteControlNotice(text) || claudeMCPServerStatusNotice(meta)
+	return claudeRemoteControlNotice(text) || claudeMCPServerStatusNotice(meta) || strings.TrimSpace(text) == claudeNoResponse
 }
+
+// claudeNoResponse is the reply Claude Code writes itself after a stopped turn, and replays as the agent's.
+const claudeNoResponse = "No response requested."
 
 // claudeRemoteControlNotice reports the notice claude-agent-acp sends each time
 // it starts Remote Control for a resumed query, as a blockquoted reply chunk.
@@ -250,8 +257,9 @@ func claudeMCPServerStatusNotice(meta map[string]any) bool {
 // an earlier repeated answer, or file stability to discharge a hook witness.
 func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request ports.NativeCheckpointRequest) (ports.NativeCheckpointBoundary, error) {
 	var evidence domain.NativeCheckpointEvidence
-	if json.Unmarshal([]byte(request.Evidence), &evidence) != nil || evidence.Invalid ||
-		evidence.NativeID != request.ProviderConversationID || len(evidence.Events) == 0 {
+	legacy := request.Evidence == "" && request.LegacyUserPrompt != "" && !request.LegacyUserPromptAt.IsZero() && request.ProviderConversationID != ""
+	if !legacy && (json.Unmarshal([]byte(request.Evidence), &evidence) != nil || evidence.Invalid ||
+		evidence.NativeID != request.ProviderConversationID || len(evidence.Events) == 0) {
 		return ports.NativeCheckpointBoundary{}, checkpointUnsettled("missing or invalid owned observations")
 	}
 	records := make(map[string]checkpointRecord)
@@ -276,6 +284,7 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 	uuids := make(map[string]bool)
 	var retainedBytes int64
 	var boundaries []string
+	var hiddenPrompt string
 	compacted := compactedWitnesses{prompts: make(map[string]bool), submissions: make(map[string]bool), boundary: -1}
 	limited := &io.LimitedReader{R: input, N: checkpointTranscriptBytes + 1}
 	scanner := bufio.NewScanner(limited)
@@ -305,6 +314,9 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 		}
 		uuids[record.UUID] = true
 		if record.compactBoundary() {
+			if legacy {
+				hiddenPrompt = compactedPrompt(records, record, request)
+			}
 			retainedBytes = compactNativeRecords(records, recordBytes, wantedSubmissions, &compacted, record)
 			compacted.boundary = len(uuids)
 			boundaries = append(boundaries, record.UUID)
@@ -339,6 +351,15 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 		leaf = record.ParentUUID
 	}
 	slices.Reverse(chain)
+	if legacy {
+		_, kept := records[hiddenPrompt]
+		if hiddenPrompt == "" || kept || len(chain) == 0 || position[chain[0].UUID] != compacted.boundary ||
+			!slices.ContainsFunc(chain, func(r checkpointRecord) bool {
+				return r.Type == "user" && r.CompactSummary && followsCompaction(records, r.ParentUUID)
+			}) {
+			return ports.NativeCheckpointBoundary{}, checkpointUnsettled("legacy prompt not proven compacted")
+		}
+	}
 	var turns []checkpointTurn
 	submissions := make(map[string]int)
 	// Input sent while Claude is mid-turn is written as a queued_command
@@ -442,7 +463,6 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 			}
 			// A real reply after the marker means the turn is running again.
 			turn.interrupted = false
-			turn.replied = true
 			turn.assistant = text
 			turn.complete = record.Message.StopReason == "end_turn"
 		case "system":
@@ -463,7 +483,7 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 	}
 	unansweredTail := false
 	for i := range turns {
-		if !turns[i].replied && !turns[i].complete && !stopped[turns[i].promptID] {
+		if !turns[i].complete && !stopped[turns[i].promptID] {
 			turns[i].interrupted, turns[i].complete = true, true
 			unansweredTail = i == len(turns)-1
 		}
@@ -530,6 +550,9 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 		}
 		return ports.NativeCheckpointBoundary{}, checkpointUnsettled("no native user boundary")
 	}
+	if legacy && (position[turns[owner].userID] <= compacted.boundary || records[turns[owner].userID].CompactSummary || latest.interrupted) {
+		return ports.NativeCheckpointBoundary{}, checkpointUnsettled("no settled prompt after compaction")
+	}
 	boundary := ports.NativeCheckpointBoundary{
 		UserMessageID: turns[owner].userID, UserText: turns[owner].user,
 		AssistantText: latest.assistant, Interrupted: latest.interrupted,
@@ -538,6 +561,35 @@ func verifyCheckpointTranscript(ctx context.Context, input io.Reader, request po
 		return ports.NativeCheckpointBoundary{}, &ports.UnansweredNativeTailError{Boundary: boundary}
 	}
 	return boundary, nil
+}
+
+func compactedPrompt(records map[string]checkpointRecord, boundary checkpointRecord, request ports.NativeCheckpointRequest) string {
+	at, err := time.Parse(time.RFC3339Nano, boundary.Timestamp)
+	if err != nil || boundary.ParentUUID != "" {
+		return ""
+	}
+	var match string
+	id := boundary.LogicalParentUUID
+	for steps := 0; id != ""; steps++ {
+		r, ok := records[id]
+		if !ok || steps >= len(records) {
+			return ""
+		}
+		id = r.ParentUUID
+		if r.Type != "user" || r.Meta || r.TurnCompanion || r.CompactSummary || r.PromptID == "" || checkpointToolResults(r.Message.Content) {
+			continue
+		}
+		text, err := checkpointContent(r.Message.Content)
+		if err != nil || claudeTranscriptNotice(text) || claudecode.IsLocalCommandMetadata(text) || strings.TrimSpace(text) != request.LegacyUserPrompt {
+			continue
+		}
+		promptAt, err := time.Parse(time.RFC3339Nano, r.Timestamp)
+		if err != nil || promptAt.Before(request.LegacyUserPromptAt) || promptAt.After(at) || match != "" {
+			return ""
+		}
+		match = r.UUID
+	}
+	return match
 }
 
 // compactedWitnesses names the prompts and AO submissions Claude flushed

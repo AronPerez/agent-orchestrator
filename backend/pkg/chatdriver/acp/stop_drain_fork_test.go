@@ -23,6 +23,9 @@ import (
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
+// The scripted agent refuses every call that names refusedModel.
+const refusedModel = "model-refused"
+
 // TestScriptedAgent is an agent process that writes the lines a test appends to
 // its outbox, and records the lines it is sent in its inbox. It leaves the end of
 // a turn to the test.
@@ -60,12 +63,23 @@ func TestScriptedAgent(t *testing.T) {
 			request.Method == acpsdk.AgentMethodSessionPrompt {
 			continue
 		}
+		if strings.Contains(lines.Text(), refusedModel) {
+			_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"no such model"}}`+"\n", request.ID)
+			continue
+		}
 		result := `{}`
 		switch request.Method {
 		case acpsdk.AgentMethodInitialize:
 			result = `{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}},"authMethods":[]}`
 		case acpsdk.AgentMethodSessionNew:
+			if _, err := os.Stat(filepath.Join(folder, "hold-new")); err == nil {
+				continue
+			}
 			result = `{"sessionId":"provider-session"}`
+		case "session/resume":
+			if _, err := os.Stat(filepath.Join(folder, "hold-resume")); err == nil {
+				continue
+			}
 		}
 		_, _ = fmt.Fprintf(os.Stdout, `{"jsonrpc":"2.0","id":%s,"result":%s}`+"\n", request.ID, result)
 	}

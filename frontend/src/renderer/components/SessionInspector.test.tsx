@@ -19,6 +19,7 @@ import { SwarmPanel } from "./swarm/SwarmPanel";
 import { patchSwarmView, swarmViewKey } from "./swarm/swarm-feed";
 import { createFeedService, feedEntry, feedSwarm, FEED_PATH } from "./swarm/swarm-feed-service.fixtures";
 import { subscribeChatComposerText } from "../lib/chat-context-bus";
+import { clearChatFlash } from "../lib/chat-flash";
 import { sessionUiKey } from "../lib/hosts";
 import { resetDiffViewOptionsForTests, setDiffViewOption } from "../lib/diff-view-options";
 import { sessionPRDisplaySummaries } from "../lib/pr-display";
@@ -882,7 +883,6 @@ describe("SessionInspector tabs", () => {
 	});
 
 	it("hides stopped session time and restores it when the session resumes", () => {
-		vi.useFakeTimers();
 		vi.setSystemTime(new Date("2026-11-17T18:00:00Z"));
 		const interval = vi.spyOn(window, "setInterval");
 		const summary = (isTerminated: boolean) => <SessionContractSummary session={{
@@ -965,8 +965,8 @@ describe("SessionInspector tabs", () => {
 
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
     await openPanel("artifacts");
-    expect(screen.getByText("direct.html")).toBeInTheDocument();
-    expect(screen.getByText("chart.html")).toBeInTheDocument();
+    expect(screen.getByText("Direct")).toBeInTheDocument();
+    expect(screen.getByText("Chart")).toBeInTheDocument();
     expect(screen.queryByRole("tab", { name: "Files" })).not.toBeInTheDocument();
   });
 
@@ -2603,6 +2603,83 @@ describe("SessionInspector PR section", () => {
     expect(pane.getByRole("tab", { name: /^Comments/ })).toHaveAttribute("aria-selected", "true");
   });
 
+  describe("a link to a comment", () => {
+    const issueComment = (id: number, body = "Later note.") => ({ id: `IC_${id}`, author: "grace", isBot: false, body, createdAt: "2026-06-15T09:40:00Z", url: `https://github.com/acme/repo/pull/7#issuecomment-${id}` });
+    const reply = { id: "PRRC_4", author: "ada", isBot: false, body: Array.from({ length: 9 }, (_, line) => `Line ${line}`).join("\n"), createdAt: "2026-06-14T11:00:00Z", url: "https://github.com/acme/repo/pull/7#discussion_r4" };
+    const linkedPR = (): SessionPRSummary => {
+      const summary = conversationPR();
+      return { ...summary, htmlUrl: "https://github.com/acme/repo/pull/7", threads: summary.threads!.map((thread) => thread.resolved ? { ...thread, comments: [...thread.comments, reply] } : thread) };
+    };
+    const flashed = () => document.querySelector("[data-chat-flash]");
+    const renderLink = (summary: SessionPRSummary, first: string) => {
+      let current = summary;
+      let client!: QueryClient;
+      let ask!: (comment: string) => void;
+      const respond = commonGetsResponder();
+      getMock.mockImplementation(async (path: string) => path === "/api/v1/sessions/{sessionId}/pr" ? { data: { prs: [current], linkedPrs: [] } } : respond(path));
+      const tabSession = session([pr(7, "open", { url: summary.url })]);
+      function Linked() {
+        const [request, setRequest] = useState({ section: "comments" as const, key: 1, comment: first });
+        ask = (comment) => setRequest({ ...request, key: request.key + 1, comment });
+        return <PRTabPane request={request} session={tabSession} url={summary.url} variant="sidebar" />;
+      }
+      renderWithQuery(<Linked />, undefined, (seeded) => { client = seeded; seedPRSummaries(seeded, [summary]); });
+      return {
+        ask: (comment: string) => act(() => ask(comment)),
+        update: (next: SessionPRSummary) => act(() => { current = next; seedPRSummaries(client, [next]); }),
+      };
+    };
+
+    beforeEach(() => {
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+      vi.stubGlobal("ResizeObserver", class {
+        constructor(private callback: () => void) {}
+        observe() { queueMicrotask(() => act(() => this.callback())); }
+        unobserve() {}
+        disconnect() { this.callback = () => {}; }
+      });
+    });
+    afterEach(() => {
+      clearChatFlash();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it("opens the resolved thread and long reply it is in, once per click", async () => {
+      const summary = linkedPR();
+      const { ask, update } = renderLink(summary, "discussion_r4");
+      await waitFor(() => expect(flashed()).toHaveAttribute("data-pr-comment", "discussion_r4"));
+      expect(screen.getByRole("button", { name: "Resolved · 1" })).toHaveAttribute("aria-expanded", "true");
+      expect(within(flashed() as HTMLElement).getByRole("button", { name: "Show less" })).toBeInTheDocument();
+
+      clearChatFlash();
+      await update({ ...summary, conversation: [...summary.conversation!, issueComment(3)] });
+      await screen.findByText("Later note.");
+      expect(flashed()).toBeNull();
+
+      await ask("issuecomment-3");
+      await waitFor(() => expect(flashed()).toHaveAttribute("data-pr-comment", "issuecomment-3"));
+      clearChatFlash();
+      await ask("issuecomment-3");
+      await waitFor(() => expect(flashed()).toHaveAttribute("data-pr-comment", "issuecomment-3"));
+    });
+
+    it.each([false, true])("offers GitHub for a comment it lacks, and jumps when it arrives unless the reader moved on (%s)", async (moved) => {
+      const summary = linkedPR();
+      const { update } = renderLink(summary, "issuecomment-3");
+      const notice = await screen.findByTestId("pr-comment-missing");
+      expect(within(notice).getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/acme/repo/pull/7#issuecomment-3");
+      expect(flashed()).toBeNull();
+      if (moved) fireEvent.wheel(screen.getByTestId("pr-tab-scroll"));
+      await update({ ...summary, conversation: [...summary.conversation!, issueComment(3)] });
+      await screen.findByText("Later note.");
+      expect(screen.queryByTestId("pr-comment-missing")).not.toBeInTheDocument();
+      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+      if (moved) expect(flashed()).toBeNull();
+      else expect(flashed()).toHaveAttribute("data-pr-comment", "issuecomment-3");
+    });
+  });
+
   describe("focus on an explicit open", () => {
     function Opening({ tabSession, url, variant }: { tabSession: WorkspaceSession; url: string; variant?: "sidebar" }) {
       const [key, setKey] = useState<number | undefined>(undefined);
@@ -3507,7 +3584,7 @@ describe("SessionInspector PR section", () => {
     const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only do the thing · sess-1 on feat/ns.");
     expect(target).toHaveClass("text-foreground", "text-xs");
     expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
-    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
     const dialog = screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" });
     expect(within(dialog).getByText("Finish the task")).toBeInTheDocument();
     expect(within(dialog).getByText("feat/ns")).toBeInTheDocument();
@@ -3526,7 +3603,7 @@ describe("SessionInspector PR section", () => {
     const target = await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === `Only ${title} · sess-1 on feat/ns.`);
     expect(target.querySelector("b")).toBeNull();
     expect(within(target).getByText("feat/ns")).toHaveClass("font-mono");
-    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
     expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
   });
 
@@ -3534,21 +3611,21 @@ describe("SessionInspector PR section", () => {
     const title = "Fix <b>login</b> & <branch>x</branch>";
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", title, branch: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
     expect(await screen.findByText(`Only ${title} · sess-1.`)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
     expect(screen.getByRole("dialog", { name: `Stop the current turn for ${title} · sess-1?` })).toBeInTheDocument();
   });
 
   it("uses the ID alone when the session has no title", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", title: "", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
     expect(await screen.findByText((_, element) => element?.tagName === "P" && element.textContent === "Only sess-1 on feat/ns.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
     expect(screen.getByRole("dialog", { name: "Stop the current turn for sess-1?" })).toBeInTheDocument();
   });
 
   it("does not stop a new turn from an earlier confirmation", async () => {
     const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, lastUserMessageAt: "2026-06-15T10:01:00Z" }} /></TooltipProvider></QueryClientProvider>);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
@@ -3557,7 +3634,7 @@ describe("SessionInspector PR section", () => {
   it("keeps confirmation open when activity advances within the turn", async () => {
     const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, activity: { state: "active", lastActivityAt: "2026-06-15T10:01:00Z" } }} /></TooltipProvider></QueryClientProvider>);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
@@ -3568,7 +3645,7 @@ describe("SessionInspector PR section", () => {
   ])("closes confirmation when %s", async (_, change) => {
     const active = session([], { mode: "tui", turnId: "turn-a", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     rerender(<QueryClientProvider client={queryClient}><TooltipProvider><SessionInspector session={{ ...active, ...change }} /></TooltipProvider></QueryClientProvider>);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(postCallsFor("/api/v1/sessions/{sessionId}/stop-turn")).toHaveLength(0);
@@ -3577,7 +3654,7 @@ describe("SessionInspector PR section", () => {
   it("omits a missing branch and goal", async () => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", branch: undefined, goal: undefined, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
     expect(await screen.findByText("Only do the thing · sess-1.")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Stop turn" }));
     expect(screen.getByRole("dialog", { name: "Stop the current turn for do the thing · sess-1?" })).toBeInTheDocument();
   });
 
@@ -3586,7 +3663,7 @@ describe("SessionInspector PR section", () => {
     { goal: undefined, branch: "feat/ns", expected: "feat/ns" },
   ])("omits the separator when a dialog detail is absent", async ({ goal, branch, expected }) => {
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", goal, branch, activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     const detail = within(screen.getByRole("dialog")).getByText(expected);
     expect(detail.closest("p")?.textContent).toBe(expected);
   });
@@ -3600,7 +3677,7 @@ describe("SessionInspector PR section", () => {
       })} />,
     );
 
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     await waitFor(() => expect(postMock).toHaveBeenCalledWith(
       "/api/v1/sessions/{sessionId}/stop-turn",
@@ -3619,14 +3696,14 @@ describe("SessionInspector PR section", () => {
       response: { status: 409 },
     });
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", turnId: "turn-a", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(postMock).toHaveBeenCalledWith(
       "/api/v1/sessions/{sessionId}/stop-turn",
       { params: { path: { sessionId: "sess-1" } }, body: { turnId: "turn-a" } },
     );
     expect(await screen.findByRole("alert")).toHaveTextContent("A new turn started before Stop arrived. Nothing was stopped.");
-    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
   });
 
   it("shows Stop requested when another client already stopped the turn", async () => {
@@ -3635,7 +3712,7 @@ describe("SessionInspector PR section", () => {
       response: { status: 409 },
     });
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("button", { name: "Stop requested" })).toBeDisabled();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -3647,10 +3724,10 @@ describe("SessionInspector PR section", () => {
       response: { status: 409 },
     });
     renderWithQuery(<SessionInspector session={session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } })} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Clear the draft first");
-    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
   });
 
   it.each([
@@ -3665,13 +3742,13 @@ describe("SessionInspector PR section", () => {
     })} />, undefined, (client) => client.setQueryData(["agent-readiness"], {
       agents: ["claude-code", "opencode"].map((id) => agentReadiness(id, id, { canStopTurn: id === "claude-code" })),
     }));
-    expect(screen.queryByRole("button", { name: "Stop turn…" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop turn" })).not.toBeInTheDocument();
   });
 
   it("allows Stop turn again when a new prompt starts a turn", async () => {
     const active = session([], { mode: "tui", activity: { state: "active", lastActivityAt: "2026-06-15T10:00:00Z" } });
     const { rerender, queryClient } = renderWithQuery(<SessionInspector session={active} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Stop turn…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Stop turn" }));
     await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Stop turn" }));
     expect(await screen.findByRole("button", { name: "Stop requested" })).toBeDisabled();
     rerender(
@@ -3679,7 +3756,7 @@ describe("SessionInspector PR section", () => {
         <TooltipProvider><SessionInspector session={{ ...active, lastUserMessageAt: "2026-06-15T10:01:00Z" }} /></TooltipProvider>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole("button", { name: "Stop turn…" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
   });
 
   it("persists the CI injection policy", async () => {
@@ -3880,8 +3957,8 @@ describe("SessionInspector Artifacts section", () => {
     );
 
     expect(screen.getByText("Artifacts (2)")).toBeInTheDocument();
-    expect(screen.getByText("notes.md")).toBeInTheDocument();
-    expect(screen.getByText("report.html")).toBeInTheDocument();
+    expect(screen.getByText("Notes")).toBeInTheDocument();
+    expect(screen.getByText("Report")).toBeInTheDocument();
     expect(
       screen.queryByText("No pull request opened yet."),
     ).not.toBeInTheDocument();
@@ -3907,7 +3984,7 @@ describe("SessionInspector Artifacts section", () => {
     expect(screen.getByText("Pull request")).toBeInTheDocument();
     expect(screen.getByText("Artifact")).toBeInTheDocument();
     expect(screen.getAllByText("PR #7").length).toBeGreaterThan(0);
-    expect(screen.getByText("notes.md")).toBeInTheDocument();
+    expect(screen.getByText("Notes")).toBeInTheDocument();
   });
 
   it("opens an html artifact in the Artifacts tab", async () => {
@@ -3929,7 +4006,7 @@ describe("SessionInspector Artifacts section", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("report.html"));
+    fireEvent.click(screen.getByText("Report"));
 
     expect(onOpenArtifact).toHaveBeenCalledWith({ path: "report.html" });
     expect(postMock).not.toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/preview", expect.anything());
@@ -3956,7 +4033,7 @@ describe("SessionInspector Artifacts section", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("report.html"));
+    fireEvent.click(screen.getByText("Report"));
 
     expect(onOpenArtifact).toHaveBeenCalledWith({ path: "report.html" });
     expect(postMock).not.toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/preview", expect.anything());
@@ -3974,7 +4051,7 @@ describe("SessionInspector Artifacts section", () => {
       />,
     );
 
-    fireEvent.click(screen.getByText("notes.md"));
+    fireEvent.click(screen.getByText("Notes"));
 
     expect(onOpenArtifact).toHaveBeenCalledWith({ path: "notes.md" });
     expect(postMock).not.toHaveBeenCalledWith(
@@ -5841,7 +5918,7 @@ describe("SessionInspector summary reviews", () => {
   });
 
   it("shows an empty Comments list for a PR nobody has reviewed", async () => {
-    mockCommonGets([], "", [reviewState(3, "needs_review", "abc123")]);
+    serveProviderPR(prSummary(3, "open", { detailsObservedAt: "2026-06-15T12:00:00Z" }), [reviewState(3, "needs_review", "abc123")]);
 
     renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
     await openReviewsSection();
@@ -8185,7 +8262,7 @@ describe("SessionInspector summary reviews", () => {
     expect(screen.queryByText(/Reviewing #3/)).not.toBeInTheDocument();
   });
 
-  it("opens a PR's comments by default and keeps a PR with none to one row", async () => {
+  it("opens a PR's comments by default and keeps a PR awaiting details to one loading row", async () => {
     serveProviderPR(
       prSummary(3, "open", { threads: [mayaThread("t1", "src/search.ts", 12, "Rename this.")] }),
       [reviewState(3, "needs_review", "sha-a"), reviewState(4, "needs_review", "sha-b")],
@@ -8195,10 +8272,23 @@ describe("SessionInspector summary reviews", () => {
     await openPanel("reviews");
 
     await waitFor(() => expect(screen.getAllByTestId("review-pr-row")[0]).toHaveAttribute("aria-expanded", "true"));
-    const [withComments, empty] = screen.getAllByTestId("review-pr-row");
+    const [withComments, pending] = screen.getAllByTestId("review-pr-row");
     expect(withComments).not.toHaveTextContent("No comments yet");
-    expect(empty).toHaveTextContent("No comments yet");
-    expect(empty).not.toHaveAttribute("aria-expanded");
+    expect(pending).toHaveTextContent("#4 · Loading reviews...");
+    expect(pending).not.toHaveAttribute("aria-expanded");
+  });
+
+  it("keeps Stop available without timing a pass waiting behind another turn", async () => {
+    mockCommonGets([], "reviewer-pane", [{
+      ...reviewState(3, "running"),
+      latestRun: { ...approvedReview, status: "running", waitingForReviewer: true, verdict: "" },
+    }], "active");
+
+    renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+    await openReviewsSection();
+
+    expect(screen.getByRole("status").textContent).toBe("Waiting for the reviewer to finish its last task");
+    expect(screen.getByRole("button", { name: "Stop review" })).toBeEnabled();
   });
 
   it("locks the reviewer choice while one is running", async () => {
@@ -8220,6 +8310,7 @@ describe("SessionInspector summary reviews", () => {
     // AO runs one reviewer per worker, so a second harness cannot start
     // alongside it. Say so rather than silently ignoring the choice.
     expect(await screen.findByText("Reviewing #3")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/\d+:\d{2}/);
     expect(
       screen.getByRole("button", { name: /Select reviewer agent/ }),
     ).toBeDisabled();
@@ -8465,6 +8556,7 @@ describe("SessionInspector summary reviews", () => {
       triggerSource: "auto",
       body: "",
       failureReason: "preflight_failed",
+      launchingAt: approvedReview.createdAt,
     };
     mockCommonGets([], "", [
       {
@@ -8480,7 +8572,7 @@ describe("SessionInspector summary reviews", () => {
     );
     await openReviewsSection();
 
-    expect(screen.getByRole("status")).toHaveTextContent("Last review failed.");
+    expect(screen.getByRole("status")).toHaveTextContent("Last review failed. The reviewer agent is not ready.");
     expect(screen.getByRole("button", { name: "Retry review" })).toBeEnabled();
   });
 
@@ -8499,12 +8591,28 @@ describe("SessionInspector summary reviews", () => {
     expect(screen.queryByText("Last review failed.")).not.toBeInTheDocument();
   });
 
+  it.each(["preflight_failed", "launch_failed", "turn_ended_without_submit", "unknown"])(
+    "keeps an unverified %s failure generic",
+    async (failureReason) => {
+      mockCommonGets([], "", [{
+        ...reviewState(3, "needs_review", "abc123"),
+        latestRun: { ...failedReview, failureReason },
+      }]);
+      renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+      await openReviewsSection();
+
+      expect(screen.getByRole("status").textContent).toBe("Last review failed.");
+    },
+  );
+
   it("surfaces a failed manual review", async () => {
     const failedManualReview = {
       ...failedReview,
       triggerSource: "manual",
       body: "",
       failureReason: "turn_ended_without_submit",
+      startedAt: approvedReview.createdAt,
+      firstActivityAt: approvedReview.createdAt,
     };
     mockCommonGets([], "", [
       {
@@ -8516,8 +8624,7 @@ describe("SessionInspector summary reviews", () => {
     renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
     await openReviewsSection();
 
-    // The reason code is for diagnostics; people get one message and a retry.
-    expect(screen.getByRole("status")).toHaveTextContent("Last review failed.");
+    expect(screen.getByRole("status")).toHaveTextContent("Last review failed. The reviewer stopped without giving a result.");
     expect(screen.getByRole("button", { name: "Retry review" })).toBeEnabled();
     expect(screen.getByRole("status")).not.toHaveTextContent("turn_ended_without_submit");
   });
@@ -10641,14 +10748,17 @@ describe("SessionInspector modular sidebar", () => {
     expect(screen.getByRole("tab", { name: "Summary" })).toHaveAttribute("aria-selected", "true");
   });
 
-  it("opens a PR from a closed V2 sidebar without a Files tab, and still opens on Files by itself", () => {
+  it("opens a PR from a closed V2 sidebar without a Files tab, and still opens on Files by itself", async () => {
     const key = sessionUiKey("sess-1");
     const row = pr(7, "open");
     function Host() {
       const state = useUiStore((ui) => ui.inspectorSessions[key]);
+      // Closed, the panel stays visible while it slides shut.
+      const [shown, setShown] = useState(false);
+      if (state?.isOpen && !shown) setShown(true);
       return (
         <SessionInspector
-          isInspectorVisible={state?.isOpen ?? false}
+          isInspectorVisible={shown}
           onViewChange={(view) => useUiStore.getState().setInspectorView(key, view)}
           session={session([row], { outputType: "pr" })}
           view={state?.view ?? "summary"}
@@ -10657,11 +10767,47 @@ describe("SessionInspector modular sidebar", () => {
     }
     const show = () => renderWithQuery(<Host />, undefined, (client) => client.setQueryData(settingsQueryKey, { orchestratorMode: "v2" }));
     const openTabs = () => useUiStore.getState().inspectorSessions[key]?.openTabs ?? [];
+    let listed: SessionPRSummary[] = [];
+    let held = Promise.resolve();
+    const respond = commonGetsResponder();
+    getMock.mockImplementation((path: string) => {
+      const prs = listed;
+      if (path === "/api/v1/sessions/{sessionId}/pr") return held.then(() => ({ data: { prs, linkedPrs: [] } }));
+      return path === "/api/v1/settings" ? Promise.resolve({ data: { orchestratorMode: "v2" } }) : respond(path);
+    });
 
     const first = show();
     act(() => openPR(key, row.url));
     expect(openTabs()).toEqual([`pr:${row.url}`]);
+
+    // Closing that last tab leaves no Files tab for the next PR to join.
+    await userEvent.click(screen.getByRole("button", { name: /^Close Pull request #7,/ }));
+    expect(useUiStore.getState().inspectorSessions[key]?.isOpen).toBe(false);
+    act(() => openPR(key, row.url));
+    expect(openTabs()).toEqual([`pr:${row.url}`]);
     first.unmount();
+
+    // A PR newer than the list this page last read, or is reading, is looked up, not swapped for Files.
+    useUiStore.setState({ inspectorSessions: {} });
+    const late = { ...prSummary(15, "open"), url: "https://github.com/acme/repo/pull/15" };
+    let queries: QueryClient | undefined;
+    const second = renderWithQuery(<Host />, undefined, (client) => {
+      queries = client;
+      client.setQueryData(settingsQueryKey, { orchestratorMode: "v2" });
+      seedPRSummaries(client, []);
+    });
+    await act(async () => {});
+    let answer = () => {};
+    held = new Promise<void>((resolve) => { answer = resolve; });
+    await act(async () => { void queries?.invalidateQueries({ queryKey: sessionScmSummaryQueryKey("sess-1") }); });
+    listed = [late];
+    act(() => openPR(key, late.url));
+    expect(screen.getByRole("tab", { name: "Loading pull request…" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("pr-tab-pane")).toHaveTextContent("Loading pull request…");
+    answer();
+    expect(await screen.findByRole("tab", { name: /^Pull request #15,/ })).toHaveAttribute("aria-selected", "true");
+    expect(openTabs()).toEqual([`pr:${late.url}`]);
+    second.unmount();
 
     useUiStore.setState({ inspectorSessions: {} });
     show();
@@ -10696,6 +10842,36 @@ describe("SessionInspector modular sidebar", () => {
     act(() => useUiStore.getState().toggleInspector(key));
     expect(scrolled.mock.contexts.map((element) => (element as Element).textContent)).toEqual([expect.stringContaining("Artifacts")]);
     scrolled.mockRestore();
+  });
+
+  it.each(["behind", "in front"] as const)("keeps the front tab in view when a side panel tab is added %s", (place) => {
+    const key = `ao-scroll-add-${place}`;
+    const s = session([], { id: key });
+    function Host() {
+      const currentView = useUiStore((ui) => ui.inspectorSessions[key]?.view ?? "summary");
+      return <SessionInspector isInspectorVisible session={s} view={place === "behind" ? "summary" : currentView} />;
+    }
+    renderWithQuery(<Host />);
+    const strip = document.querySelector(".session-inspector__tablist") as HTMLElement;
+    const scrollTo = vi.fn();
+    Object.defineProperties(strip, {
+      scrollLeft: { configurable: true, value: 0 },
+      scrollTo: { configurable: true, value: scrollTo },
+      scrollWidth: { configurable: true, value: 400 },
+    });
+    const scrolled = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      act(() => {
+        useUiStore.getState().openInspectorTab(key, "files");
+        if (place === "in front") useUiStore.getState().setInspectorView(key, "files");
+      });
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(scrollTo).not.toHaveBeenCalled();
+      const target = place === "behind" ? "Summary" : "Files";
+      expect((scrolled.mock.contexts.at(-1) as Element | undefined)?.textContent).toContain(target);
+    } finally {
+      scrolled.mockRestore();
+    }
   });
 
   it("names an orchestrator's Summary after its bot, in the tab and the + menu, with the bot's details on top", async () => {
@@ -11241,7 +11417,10 @@ describe("SessionInspector modular sidebar", () => {
     useUiStore.getState().setInspectorOpen(key, true);
     useUiStore.getState().setInspectorView(key, "browser");
 
+    let setActivity!: (activity: BrowserViewProp["agentBrowserActivity"]) => void;
     function Controlled() {
+      const [activity, setActivityState] = useState<BrowserViewProp["agentBrowserActivity"]>(null);
+      setActivity = setActivityState;
       const view = useUiStore((state) => state.inspectorSessions[key]?.view ?? "summary");
       const [browserTabs, setBrowserTabs] = useState(initialTabs);
       const [activeId, setActiveId] = useState("t1");
@@ -11268,7 +11447,7 @@ describe("SessionInspector modular sidebar", () => {
       return (
         <SessionInspector
           browserAnnotationQueue={annotationQueue}
-          browserView={makeBrowserView(browserTabs, activeId)}
+          browserView={{ ...makeBrowserView(browserTabs, activeId), agentBrowserActivity: activity }}
           isInspectorVisible
           onViewChange={(next) => useUiStore.getState().setInspectorView(key, next)}
           session={session([], { outputType: "pr" })}
@@ -11319,6 +11498,18 @@ describe("SessionInspector modular sidebar", () => {
       "Sign in - Google",
       "Docs",
     ]);
+
+    // The agent's tab is ringed: turning while a command runs, steady between commands, gone after the turn.
+    const rings = () => [...document.querySelectorAll(".browser-panel__tab-agent-ring")].map((ring) => [
+      ring.closest("[data-testid]")?.getAttribute("data-testid"),
+      ring.classList.contains("browser-panel__tab-agent-ring--steady"),
+    ]);
+    act(() => setActivity({ startObserved: true, viewId: "view-1", active: true, action: "run", tabId: "t2", turnTabId: "t1" }));
+    expect(rings()).toEqual([["inspector-tab-browser:t2", false]]);
+    act(() => setActivity({ startObserved: true, viewId: "view-1", active: false, action: "run", turnTabId: "t2" }));
+    expect(rings()).toEqual([["inspector-tab-browser:t2", true]]);
+    act(() => setActivity({ startObserved: true, viewId: "view-1", active: false, action: "turn" }));
+    expect(rings()).toEqual([]);
 
     // Switching away to Summary and back to a browser tab does not steal focus back to the URL input.
     await userEvent.click(screen.getByRole("tab", { name: "Summary" }));

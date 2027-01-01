@@ -160,7 +160,7 @@ describe("SwarmPanel", () => {
 
 	it("waits for workers before the first one", () => {
 		draw(swarm({ workers: [] }));
-		expect(screen.getByText("Waiting for workers…")).toBeInTheDocument();
+		expect(screen.getByText("Waiting for workers")).toBeInTheDocument();
 	});
 
 	it("draws no agent's mark for a worker the record names no agent for", () => {
@@ -324,9 +324,9 @@ describe("SwarmPanel", () => {
 				await client.refetchQueries({ queryKey: ["swarm-session"] });
 				await waitFor(() => expect(client.isFetching()).toBe(0));
 			};
-			const drawn = async (page: unknown = retry) => {
+			const drawn = async (page: unknown = retry, delivered = [report("w1", "turn-queued"), report("w1", "turn-report")]) => {
 				load(session("w1"), session("orch", { kind: "orchestrator", status: "needs_input" }));
-				reports.current!.reports = [report("w1", "turn-queued"), report("w1", "turn-report")];
+				reports.current!.reports = delivered;
 				pages.current = { orch: page };
 				const { client } = draw(swarm());
 				await waitFor(() => expect(client.isFetching()).toBe(0));
@@ -348,6 +348,54 @@ describe("SwarmPanel", () => {
 				await polled(client);
 				expect(screen.getAllByRole("status").map((status) => status.textContent)).toEqual(["Needs you", "Needs you"]);
 				expect(lookBack.asked).toEqual([900, 700]);
+			});
+
+			it.each([
+				{ id: "turn-first", withReport: false },
+				{ id: "turn-again", withReport: false },
+				{ id: "turn-first", withReport: true },
+				{ id: "turn-again", withReport: true },
+			])("finds the goal in an older personal batch for $id (report $withReport)", async ({ id, withReport }) => {
+				const first = { id: "turn-first", hasHumanPrompt: true };
+				const typed = { ...lead, origin: "human" };
+				const again = id === "turn-again";
+				const latest = {
+					...question(id),
+					turns: [again ? { id, retryOfTurnId: first.id, hasHumanPrompt: true } : first],
+					messages: again ? [{ ...typed, turnId: id }] : [{ turnId: id, role: "assistant" }],
+					hasMoreBefore: true,
+					oldestSequence: 900,
+				};
+				lookBack.pages = {
+					900: { ...between(700), turns: [first], messages: [{ ...lead, role: "assistant" }] },
+					700: {
+						...firstTry,
+						turns: [first],
+						messages: [typed, { ...typed, turnId: "turn-1" }, ...(withReport ? [{ ...lead, turnId: "turn-queued" }] : [])],
+						batchedDeliveries: [{ turnId: "turn-1", deliveredWithTurnId: first.id }, ...(withReport ? firstTry.batchedDeliveries : [])],
+					},
+				};
+				const client = await drawn(latest, withReport ? [report("w1", "turn-queued")] : []);
+				await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Needs you"));
+				expect(screen.getByRole("button", { name: "Yes, start it" })).toBeVisible();
+				expect(lookBack.asked).toEqual([900, 700]);
+				await polled(client);
+				expect(lookBack.asked).toEqual([900, 700]);
+			});
+
+			it("stops at the first prompt and leaves a personal retry with an unrelated report in chat", async () => {
+				lookBack.pages = { 900: firstTry };
+				const client = await drawn({ ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-first", hasHumanPrompt: true }] });
+				expect(lookBack.asked).toEqual([900]);
+				await polled(client);
+				expect(lookBack.asked).toEqual([900]);
+				expect(screen.getByRole("status")).toHaveTextContent("In progress");
+				expect(screen.queryByRole("button", { name: "Yes, start it" })).not.toBeInTheDocument();
+			});
+
+			it("skips older history for an automated retry without reports", async () => {
+				await polled(await drawn(retry, []));
+				expect(lookBack.asked).toEqual([]);
 			});
 
 			it("stays in progress when a person's message was in the first try", async () => {
@@ -403,7 +451,7 @@ describe("SwarmPanel", () => {
 			it("reads nothing older when the page settles it", async () => {
 				const settled = {
 					"the first try took the report itself": { ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-report" }] },
-					"the retry is of a person's message": { ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-first", hasHumanPrompt: true }] },
+					"the retry is of the goal itself": { ...retry, turns: [{ id: "turn-again", retryOfTurnId: "turn-1", hasHumanPrompt: true }] },
 					"the first try is on the page": { ...retry, turns: [...retry.turns, { id: "turn-first" }], messages: [own, lead] },
 					"the page is the whole chat": { ...retry, hasMoreBefore: false },
 				};
@@ -523,7 +571,7 @@ describe("SwarmPanel", () => {
 		draw(swarm({ state: "failed", reasonCode: "goal_session_deleted", workers: [] }));
 		expect(screen.getByText("Failed")).toBeInTheDocument();
 		expect(screen.getByText("Session deleted")).toBeInTheDocument();
-		expect(screen.queryByText("Waiting for workers…")).not.toBeInTheDocument();
+		expect(screen.queryByText("Waiting for workers")).not.toBeInTheDocument();
 	});
 
 	it("names the worker that stopped responding, and says it again on its row without the name", () => {

@@ -122,6 +122,9 @@ type LaunchSpec struct {
 	// prompt. The engine uses this while replacing a live reviewer so the old
 	// process can be stopped before the replacement receives executable work.
 	DeferInitialMessage bool
+	// ChangesChatModel moves a Chat that goes on to AgentConfig before it gets the pass.
+	ChangesChatModel bool
+	activeRuns       func(context.Context, domain.SessionID) ([]domain.ReviewRun, error)
 }
 
 // LaunchResult is the terminal/runtime state created by a reviewer launch.
@@ -147,7 +150,6 @@ type ReviewerChatStart struct {
 	DataDir                string
 	WorkspacePath          string
 	Env                    map[string]string
-	Prompt                 string
 	SystemPrompt           string
 	ProviderConversationID string
 	ReconnectOnly          bool
@@ -158,12 +160,15 @@ type ReviewerChatStart struct {
 type ReviewerChatController interface {
 	SupportsReviewChat(domain.AgentHarness) bool
 	PreflightReviewChat(context.Context, domain.AgentHarness, string) error
-	StartReviewChat(context.Context, ReviewerChatStart) (string, error)
 	RestoreReviewChat(context.Context, ReviewerChatStart) (string, error)
 	SendReviewChat(context.Context, string, string, string) error
 	ReviewChatAlive(string) bool
 	InterruptReviewChat(context.Context, string) error
 	StopReviewChat(context.Context, string) error
+	// EndReviewChat stops the reviewer because its worker ends.
+	EndReviewChat(context.Context, string) error
+	// SetReviewChatModel changes the Chat's model and effort, and returns the previous ones.
+	SetReviewChatModel(context.Context, string, domain.AgentConfig) (domain.AgentConfig, error)
 }
 
 const reviewerChatHandlePrefix = domain.ReviewerChatHandlePrefix
@@ -590,18 +595,19 @@ func (l *agentLauncher) startReviewerChat(ctx context.Context, spec LaunchSpec, 
 	if providerID == "" {
 		providerID = strings.TrimSpace(spec.AgentSessionID)
 	}
-	prompt := inv.Prompt
-	if spec.DeferInitialMessage {
-		prompt = ""
+	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), SystemPrompt: string(systemPrompt), ProviderConversationID: providerID, ReconnectOnly: spec.ReconnectOnly}
+	if ok, err := spec.stillLaunching(ctx); err != nil || !ok {
+		return LaunchResult{}, err
 	}
-	start := ReviewerChatStart{BatchID: spec.BatchID, ReviewID: spec.ReviewSessionID, WorkerID: spec.WorkerID, ProjectID: spec.ProjectID, Harness: profile.ReviewChatHarness(), Model: spec.AgentConfig.Model, Effort: spec.AgentConfig.Effort, DataDir: l.dataDir, WorkspacePath: spec.WorkspacePath, Env: l.runtimeEnv(ctx, spec, nil, nil, inv.EndpointEnv), Prompt: prompt, SystemPrompt: string(systemPrompt), ProviderConversationID: providerID, ReconnectOnly: spec.ReconnectOnly}
-	if restore {
-		providerID, err = l.chat.RestoreReviewChat(ctx, start)
-	} else {
-		providerID, err = l.chat.StartReviewChat(ctx, start)
-	}
+	providerID, err = l.chat.RestoreReviewChat(ctx, start)
 	if err != nil {
 		return LaunchResult{}, agentlaunch.RedactError(err, spec.ProjectEnv)
+	}
+	if !restore && !spec.DeferInitialMessage && strings.TrimSpace(inv.Prompt) != "" {
+		if err := l.sendReviewChat(ctx, spec, start.ReviewID, inv.Prompt); err != nil {
+			_ = l.chat.StopReviewChat(context.WithoutCancel(ctx), start.ReviewID)
+			return LaunchResult{}, agentlaunch.RedactError(err, spec.ProjectEnv)
+		}
 	}
 	return LaunchResult{HandleID: reviewerChatHandlePrefix + spec.ReviewSessionID, LaunchID: strings.TrimSpace(spec.LaunchID), AgentSessionID: providerID}, nil
 }
@@ -1315,7 +1321,7 @@ func (l *agentLauncher) Notify(ctx context.Context, handleID string, spec Launch
 		return errors.Errorf("reviewer message: %w", err)
 	}
 	if reviewID, ok := reviewerChatID(handleID); ok && l.chat != nil {
-		return l.chat.SendReviewChat(ctx, reviewID, msg, spec.BatchID)
+		return l.sendReviewChat(ctx, spec, reviewID, msg)
 	}
 	// A reviewer still starting would run the task before its configuration
 	// loads; the pending delivery types it, behind any earlier run's task,

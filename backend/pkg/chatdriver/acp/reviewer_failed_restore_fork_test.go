@@ -32,15 +32,11 @@ func (r reviewerChats) PreflightReviewChat(context.Context, domain.AgentHarness,
 	return nil
 }
 
-func (r reviewerChats) StartReviewChat(ctx context.Context, start review.ReviewerChatStart) (string, error) {
-	provider, err := r.RestoreReviewChat(ctx, start)
-	if err != nil {
-		return "", err
-	}
-	_, err = r.chat.svc.SendForOwner(ctx, domain.ReviewConversationOwner(start.ReviewID), ports.ChatUserMessage{
-		Text: start.Prompt, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(start.BatchID),
+func (r reviewerChats) SendReviewChat(ctx context.Context, id, message, batchID string) error {
+	_, err := r.chat.svc.SendForOwner(ctx, domain.ReviewConversationOwner(id), ports.ChatUserMessage{
+		Text: message, Origin: domain.MessageOriginDaemon, ClientMessageID: review.BatchMessageID(batchID),
 	})
-	return provider, err
+	return err
 }
 
 func (r reviewerChats) InterruptReviewChat(ctx context.Context, id string) error {
@@ -55,6 +51,7 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 	started, err := r.chat.svc.StartChat(ctx, chatsvc.StartConfig{
 		Owner: domain.ReviewConversationOwner(start.ReviewID), SessionID: start.WorkerID, ProjectID: start.ProjectID,
 		Kind: domain.KindWorker, Harness: start.Harness, DataDir: start.DataDir, WorkspacePath: start.WorkspacePath,
+		Model: start.Model, Effort: start.Effort,
 		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID, ReconnectOnly: start.ReconnectOnly,
 	})
 	if err != nil {
@@ -67,8 +64,16 @@ func (r reviewerChats) ReviewChatAlive(id string) bool {
 	return r.chat.svc.HasLiveControllerForOwner(domain.ReviewConversationOwner(id))
 }
 
+func (r reviewerChats) EndReviewChat(ctx context.Context, id string) error {
+	return r.chat.svc.EndReviewChat(ctx, id)
+}
+
 func (r reviewerChats) StopReviewChat(ctx context.Context, id string) error {
 	return r.chat.svc.StopForOwner(ctx, domain.ReviewConversationOwner(id))
+}
+
+func (r reviewerChats) SetReviewChatModel(ctx context.Context, id string, choice domain.AgentConfig) (domain.AgentConfig, error) {
+	return r.chat.svc.SetReviewChatModel(ctx, id, choice)
 }
 
 func (r reviewerChats) StopIdleReviewChat(ctx context.Context, review domain.Review, cutoff, runSettledAt time.Time) error {
@@ -225,8 +230,8 @@ func TestEndingAWorkerStopsAReviewerThatWasNotRestored(t *testing.T) {
 				if answers {
 					return
 				}
-				// The host acts on the stop once it goes on. Only the reviewer's
-				// next start closes what stayed open.
+				// The host acts on the stop once it goes on. The reviewer's next
+				// start closes what stayed open, when no later look has yet.
 				chat.signal(syscall.SIGCONT)
 				eventually(t, "the host never acted on the stop", func() bool { return chat.hostGone(chat.reviewer.session) })
 				chat.expectReview("once its host was gone", state, "The change", command)

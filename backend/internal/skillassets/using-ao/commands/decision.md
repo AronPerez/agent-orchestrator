@@ -1,6 +1,6 @@
 # ao decision
 
-Ask the human to choose between options, and look up what they have already decided.
+Look up prior answers and route questions that need the human through the decision ledger.
 
 ## Syntax
 
@@ -33,13 +33,18 @@ ao decision sync [<machine>]
 
 ## When to raise a call
 
-Raise a call when work needs a choice between options that only the human can
-make. A blocker that is not a choice, such as missing access, belongs in
-`ao report --needs-input`. Do not raise a call when an earlier decision that
-still applies already covers the question. If a new or existing call blocks all
-remaining work, also send one needs-input status report with the call link and
-ask the orchestrator to resume the blocked session after it is answered. That
-report carries status, not a second question.
+Use the ledger for every question needing the human, including clarification
+and diagnostics. Reuse their current answer or an open call. Never answer for
+them or ask again in chat. Keep technical coordination between sessions
+internal. Permission and approval checks still apply.
+
+For a free-text answer, the human can write a note under “Something else”.
+Offer real next steps, such as supplying details or deferring the affected work.
+Never invent a symptom, an answer or a call to fill required fields.
+
+If a call blocks all remaining work, send the status report your role specifies
+with the call link and ask the orchestrator to resume the blocked session after it is answered.
+That report carries status, not a second question.
 
 ## Search first
 
@@ -59,8 +64,9 @@ that machine, so check it with `ao decision show <call-link>` when you resume,
 and report it as blocking with the call link.
 
 Before ending a turn blocked by a new or existing call, make it visible. A
-worker whose prompt names an active project orchestrator sends a needs-input
-status report with the call link, but must not rely on the report alone because
+worker whose prompt names an active project orchestrator sends a status
+report with the call link (`ao report --blocked` for V2 workers reporting directly
+to their orchestrator, otherwise `ao report --needs-input`), but must not rely on the report alone because
 its recipient may have ended since the prompt was built. Every session—including
 a standalone worker, a project worker without an active orchestrator, an
 orchestrator, and a worker whose prompt names one—must explicitly tell the human

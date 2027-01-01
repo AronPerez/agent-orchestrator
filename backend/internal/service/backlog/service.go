@@ -122,7 +122,8 @@ type EnqueueInput struct {
 	CreatedBy string
 	// StartIfAvailable tries one launch if this task is at the head and has a slot.
 	StartIfAvailable bool
-	// OriginTurnID is the caller's running turn, or empty when unclear.
+	// OriginTurnID is the caller's running turn or, after a wake, the turn
+	// that ran its last message. It is empty when unclear.
 	OriginTurnID string
 	// ClientRequestID, when set, makes the same request in the same project
 	// name one task.

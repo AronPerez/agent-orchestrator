@@ -258,7 +258,7 @@ func (c *Controller) sendQueuedRetryLocked(ctx context.Context, sourceID string,
 		return retry, err
 	}
 	msg.AuthoredByUser = queued[at].AuthoredByUser
-	sent, err := c.dispatch(ctx, retry.ID, msg, c.now(), false, nil, nil)
+	sent, err := c.dispatch(ctx, retry.ID, msg, c.now(), false, nil, nil, nil)
 	if err == nil {
 		c.reportLimitResolved(source, LimitResolvedRetried)
 	}

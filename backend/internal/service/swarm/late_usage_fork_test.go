@@ -106,7 +106,7 @@ func TestUsageRecordedAfterTheSwarmEndedIsCounted(t *testing.T) {
 }
 
 // switched records a switch of the worker's interface that ended in this phase.
-func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, phase domain.SessionInterfaceTransitionPhase, asked, done time.Time) {
+func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, phase domain.SessionInterfaceTransitionPhase, asked, done time.Time) string {
 	w.t.Helper()
 	id := string(from) + "-" + string(to) + "-" + string(phase)
 	_, _, err := w.store.CreateSessionInterfaceTransition(w.ctx, domain.SessionInterfaceTransition{
@@ -119,6 +119,7 @@ func (w *world) switched(worker domain.SessionID, from, to domain.SessionMode, p
 	if !moved {
 		w.t.Fatalf("switch %s did not finish", id)
 	}
+	return id
 }
 
 func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
@@ -152,6 +153,38 @@ func TestTerminalWorkAfterTheSwarmEndedIsNotCounted(t *testing.T) {
 			wantUsage(t, "after the session's delete", w.opened(builder).Usage, 12, 3, "model-a")
 		})
 	}
+}
+
+func TestOnlyAnInterruptedSwitchThatEndsTheCountMakesItPartial(t *testing.T) {
+	for _, phase := range []domain.SessionInterfaceTransitionPhase{domain.SessionInterfaceTransitionFailed, domain.SessionInterfaceTransitionRecovery} {
+		t.Run(string(phase), func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			active := domain.SessionInterfaceTransitionSourceStopped
+			id := w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, active, finished.Add(500*time.Millisecond), finished.Add(700*time.Millisecond))
+			wantUsage(t, "in progress", w.opened(builder).Usage, 5, 2, "model-a")
+
+			moved, err := w.store.AdvanceSessionInterfaceTransition(w.ctx, id, active, phase, "", "", "", finished.Add(2*time.Second))
+			w.must(err)
+			if !moved {
+				t.Fatal("switch did not settle")
+			}
+			var reasons []domain.SwarmInexactReason
+			if phase == domain.SessionInterfaceTransitionRecovery {
+				w.used(builder, finished.Add(time.Second), spent("model-a", 7, 1e9))
+				reasons = []domain.SwarmInexactReason{domain.SwarmInexactMissingCounts}
+			}
+			w.restart()
+			wantUsage(t, "after restart", w.opened(builder).Usage, 5, 2, "model-a", reasons...)
+			wantUsage(t, "saved", w.kept(builder).Usage, 5, 2, "model-a", reasons...)
+		})
+	}
+
+	w, _, builder, finished := endedSwarm(t)
+	w.used(builder, finished.Add(time.Second), spent("model-a", 12, 3e9))
+	next := w.again(builder)
+	w.switched(builder, domain.SessionModeChat, domain.SessionModeTUI, domain.SessionInterfaceTransitionRecovery, next.Add(time.Second), next.Add(2*time.Second))
+	wantUsage(t, "earlier turn", w.opened(builder).Usage, 12, 3, "model-a")
 }
 
 func TestASavedCountIsNeverLowered(t *testing.T) {
@@ -338,12 +371,16 @@ func (d databaseUsage) SwarmUsageBefore(ctx context.Context, id domain.SessionID
 func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 	begins := time.Date(2026, 1, 2, 4, 0, 0, 200_000_000, time.UTC)
 	for name, test := range map[string]struct {
-		harness domain.AgentHarness
-		kind    domain.UsageSourceKind
-		shown   time.Time
+		harness    domain.AgentHarness
+		kind       domain.UsageSourceKind
+		shown      time.Time
+		lateOutput *int64
+		wantOutput int64
 	}{
-		"Goose, in the second later work began": {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second)},
-		"a reply with no time":                  {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}},
+		"Goose, in the second later work began": {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second), new(int64(10)), 500},
+		"a reply with no time":                  {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}, new(int64(10)), 500},
+		"Goose, both counts rise":               {domain.HarnessGoose, domain.UsageSourceGooseLedger, begins.Truncate(time.Second), new(int64(600)), 600},
+		"no time, output missing":               {domain.HarnessClaudeCode, domain.UsageSourceClaudeMain, time.Time{}, nil, 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w, _, builder, finished := endedSwarm(t)
@@ -353,12 +390,12 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 			source, err := w.store.InsertUsageSource(w.ctx, domain.UsageSourceRecord{BindingID: binding.ID, Kind: test.kind, NativeSessionID: "native", ArtifactPath: "/tmp/usage", FileIdentity: "one", State: domain.UsageSourcePending, UpdatedAt: finished})
 			w.must(err)
 			offset := int64(0)
-			replied := func(model string, at time.Time, input, output, nanos int64) {
+			replied := func(model string, at time.Time, input int64, output *int64, nanos int64) {
 				t.Helper()
 				none := int64(0)
 				w.must(w.store.ApplyUsageChunk(w.ctx, source.ID, offset, finished, domain.SourceCursorState{ByteOffset: offset + 1, State: domain.UsageSourceActive, UpdatedAt: finished}, []domain.ModelUsageEvent{{
 					ProviderID: domain.UsageProviderAnthropic, ModelID: model, MeasurementKind: domain.UsageMeasurementNativeReported, SourceEventKey: model, CreatedAt: at,
-					Tokens: domain.UsageTokenMetrics{InputTokens: &input, CachedInputTokens: &none, UncachedInputTokens: &input, OutputTokens: &output},
+					Tokens: domain.UsageTokenMetrics{InputTokens: &input, CachedInputTokens: &none, UncachedInputTokens: &input, OutputTokens: output},
 					Costs:  domain.UsageEventCosts{EstimatedCostNanos: &nanos, PricingVersion: "test"},
 				}}))
 				offset++
@@ -371,7 +408,7 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 					t.Fatalf("%s: usage = %+v, want %d input tokens", why, got, input)
 				}
 			}
-			replied("model-a", test.shown, 10, 500, 2e9)
+			replied("model-a", test.shown, 10, new(int64(500)), 2e9)
 			shows("before later work", 10, 500, 2, "model-a")
 
 			w.clock = begins.Add(-time.Minute - 2*time.Second)
@@ -379,10 +416,10 @@ func TestNoShownCountDropsWhenAnotherRises(t *testing.T) {
 				t.Fatalf("later work began at %s, want %s", next, begins)
 			}
 			shows("once later work began", 10, 500, 2, "model-a", domain.SwarmInexactMissingCounts)
-			replied("model-b", finished.Add(-time.Second), 5000, 10, 1e9)
-			shows("with a late reply", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+			replied("model-b", finished.Add(-time.Second), 5000, test.lateOutput, 1e9)
+			shows("with a late reply", 5000, test.wantOutput, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
 			w.remove(builder)
-			shows("after the session's delete", 5000, 500, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
+			shows("after the session's delete", 5000, test.wantOutput, 2, "model-a, model-b", domain.SwarmInexactMissingCounts)
 		})
 	}
 }
@@ -433,6 +470,28 @@ func TestSubagentsOfLaterWorkDoNotMakeTheCountPartial(t *testing.T) {
 			w.drop(helper)
 			w.used(builder, finished.Add(-time.Second), spent("model-a", 7, 1e9))
 			wantUsage(t, "once it was deleted", w.opened(builder).Usage, 12, 3, "model-a", test.reasons...)
+		})
+	}
+}
+
+func TestSubagentDeletedBeforeFirstUsageRead(t *testing.T) {
+	for name, test := range map[string]struct {
+		offset  time.Duration
+		reasons []domain.SwarmInexactReason
+	}{
+		"before later work": {-time.Millisecond, []domain.SwarmInexactReason{domain.SwarmInexactSubagents}},
+		"at later work":     {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, _, builder, finished := endedSwarm(t)
+			w.serve(databaseSubagents{w.store})
+			w.clock = w.again(builder).Add(test.offset - time.Second)
+			helper := w.spawn("shop", domain.KindSubagent, "helper", builder)
+			w.remove(helper)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 5, 2e9))
+			wantUsage(t, "first read after deletion", w.opened(builder).Usage, 5, 2, "model-a", test.reasons...)
+			w.used(builder, finished.Add(-time.Second), spent("model-a", 7, 1e9))
+			wantUsage(t, "late usage", w.opened(builder).Usage, 12, 3, "model-a", test.reasons...)
 		})
 	}
 }

@@ -1,3 +1,4 @@
+import { notifyManager } from "@tanstack/react-query";
 import { uiUsage, useTelemetrySurface } from "../../lib/ui-usage-telemetry";
 import { CloudErrorDetails } from "../CloudErrorDetails";
 import type { SendInput } from "../../lib/ui-usage-registry";
@@ -86,7 +87,7 @@ import { LaunchCheckContext } from "./LaunchCheckContext";
 import { noteSwarmGoal, stopSuggesting } from "../swarm/worker-suggestions";
 import { ArtifactMenuEntry, ArtifactMenuLoading, type ArtifactFileReader } from "./ComposerArtifactEntry";
 import { LazyChunkBoundary } from "../LazyChunkBoundary";
-import type { ArtifactRow } from "../../lib/artifacts";
+import { artifactTitle, type ArtifactRow } from "../../lib/artifacts";
 import { Button, GHOST_PILL_CLASS } from "../ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { fileReferenceLabel, formatCapturedFileReferences, type ChatFileReference } from "../../../shared/chat-file-reference";
@@ -113,7 +114,8 @@ import {
 import { AoError } from "../../../../../packages/shared/telemetry/ao-error";
 import { messageTokenScope, recordSentComposerTokens, sessionTokenScope } from "./sentComposerTokens";
 import { composerModelPicker, openComposerModelPicker } from "../../lib/composer-shortcuts";
-import { MAX_SUGGESTIONS, moveHighlight, rankFiles, withReferences, type ComposerReferenceSource, type MenuLevel, type Suggestion } from "./composerSuggest";
+import { ComposerSessionSource, type ComposerChatPlace } from "./ComposerSessionSource";
+import { MAX_SUGGESTIONS, moveHighlight, rankFiles, rankSessions, withReferences, type ComposerReferenceSource, type ComposerSessionCandidate, type MenuLevel, type Suggestion } from "./composerSuggest";
 import { composerFeatures } from "./composerFeatures";
 import {
 	FILES_GROUP,
@@ -130,7 +132,7 @@ import { useTranslation } from "react-i18next";
 import { MAX_MENTIONS, isPathQuery, uniqueMentions, type ComposerMention } from "../../lib/cloud-mentions";
 import type { CloudCpMentionPerson, CloudCpMentionTeam } from "../../lib/cloud-cp/types";
 import { mentionSuggestions } from "./mentionSuggestions";
-import { botSuggestions, type ComposerBot } from "./botMentions";
+import { botKey, botSuggestions, type ComposerBot } from "./botMentions";
 import { readDraftMentions, writeDraftMentions } from "../../lib/chat-draft-mentions";
 import {
 	attachmentPayload,
@@ -164,6 +166,8 @@ import {
 	markChatComposerDeliveryAccepted,
 	isParkableChatComposerDelivery,
 	parkChatComposerDelivery,
+	heldPictureKey,
+	newTaskBoxText,
 	prepareChatComposerDelivery,
 	readChatSessionDraft,
 	chatDraftCanvasCommentIds,
@@ -173,6 +177,7 @@ import {
 	writeChatAttachments,
 	writeChatComposerContent,
 	writeChatExcerptReferences,
+	withoutHeldPictures,
 	writeChatComposerText,
 	writeChatComposerResetContext,
 	type ChatDraftMutationToken,
@@ -185,7 +190,7 @@ import {
 	type DraftClearResult,
 } from "../../lib/chat-drafts";
 import { canUseStagedIn, heldFileSaved, noteStagedIn, pruneHeldFiles, readHeldFiles, releaseLostReturn, saveHeldFiles } from "../../lib/held-files";
-import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, withAttachmentReferences } from "./messageAttachments";
+import { attachmentPreviewKind, attachmentURL, IMAGE_ATTACHMENT_PATH, isInlineImagePath, proseBesideImages, removeInlineImagePath, spawnAttachmentPaths, splitInlineImagePaths, withAttachmentReferences } from "./messageAttachments";
 import { CanvasCommentTile, ComposerArtifactTile, ComposerAttachmentTile, ComposerPendingTile, ComposerFileReader, type ComposerFileSource, ComposerTileRemove } from "./ComposerAttachmentTile";
 import { MediaGalleryProvider } from "../MediaViewer";
 import { canvasCommentTile, formatCanvasCommentsWithMessage } from "../../lib/canvas-comments";
@@ -194,9 +199,10 @@ import { AttachmentStrip } from "./StagedAttachmentItems";
 import { rememberAttachmentName } from "../../lib/chat-attachment-names";
 import { noteComposerDropTargetFocus, registerComposerDropTarget, type ComposerDropTarget } from "../../lib/composer-drop-targets";
 import type { DraggedReference } from "../../lib/reference-drag";
-import { artifactLink, parseSessionLink } from "../../lib/session-links";
+import { artifactLink, CLOUD_LINK_HOST, parseSessionLink, sessionLink } from "../../lib/session-links";
 import { ComposerChipSourcesContext } from "./ComposerChip";
 import { workspaceQueryKey } from "../../hooks/useWorkspaceQuery";
+import { machineIdQueryOptions } from "../../hooks/useHostMove";
 import type { WorkspaceSummary } from "../../types/workspace";
 import { rememberSentAttachments } from "../../lib/sent-attachment-previews";
 import { isCloudAttachmentReference } from "../../lib/cloud-attachment-reference";
@@ -228,6 +234,10 @@ const DEFINITIVE_SEND_REJECTIONS = new Set<string>(SEND_REJECTION_CODES);
 const SEND_CONCEAL_MS = 3000;
 const DRAFT_PERSIST_DEBOUNCE_MS = 600;
 const EMPTY_MENTIONS: ComposerMention[] = [];
+const NO_SESSIONS: readonly ComposerSessionCandidate[] = [];
+const NO_PULL_REQUESTS: ComposerReferenceSource["pullRequests"] = [];
+/** Names have a few words; past this an `@` query is prose, and nothing is looked up for it. */
+const MAX_LOOKUP_WORDS = 3;
 const MENU_NAV_KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Escape"]);
 const pendingDraftFlushes = new Map<string, Set<() => void>>();
 
@@ -575,6 +585,7 @@ export const ChatComposer = memo(function ChatComposer({
 	artifactProjectId,
 	approval,
 	elicitation,
+	skippedQuestion,
 	requestAnnouncement,
 	requestAnnouncementId,
 	skills = [],
@@ -655,6 +666,7 @@ export const ChatComposer = memo(function ChatComposer({
 	mentions: mentionSource,
 	bots,
 	references,
+	sessionMentions,
 }: {
 	freshSessionEnabled?: boolean;
 	onSelectAnnotation?: (annotation: { text: string; messageId?: string; revision?: number }) => void;
@@ -686,6 +698,8 @@ export const ChatComposer = memo(function ChatComposer({
 	bots?: readonly ComposerBot[];
 	/** Sessions, pull requests and changed files in the `@` menu of a local session. */
 	references?: ComposerReferenceSource;
+	/** This chat's place, where `@` offers every active session. */
+	sessionMentions?: ComposerChatPlace;
 	settings?: ReactNode;
 	/** Mode rows for the add menu. With them the plus button opens a menu instead of the file picker. */
 	addMenuItems?: ReactNode;
@@ -702,6 +716,7 @@ export const ChatComposer = memo(function ChatComposer({
 	approval?: ReactNode;
 	/** A provider question, docked above the composer until it is answered. */
 	elicitation?: ReactNode;
+	skippedQuestion?: "service" | "timeline";
 	/** What the pending approval or question asks, read out as it arrives; its card may not take focus. */
 	requestAnnouncement?: string;
 	/** Reads the same words out again for a new request. */
@@ -835,7 +850,7 @@ export const ChatComposer = memo(function ChatComposer({
 	/** Called when the draft turns empty or non-empty, including after a restore. */
 	onDraftEmptyChange?: (empty: boolean) => void;
 	/** Every edit of the draft text or move of its caret, with the text and caret after it. */
-	onDraftInput?: (text: string, caret?: number) => void;
+	onDraftInput?: (text: string, caret?: number, hadText?: boolean) => void;
 	/** Text pasted into the draft, before the draft reports it. */
 	onDraftPaste?: (text: string) => void;
 	/** The box emptied itself: its message was sent or put away. */
@@ -1026,7 +1041,7 @@ export const ChatComposer = memo(function ChatComposer({
 	// While Swarm is on, the box's text is the goal that workers are suggested for.
 	const swarmGoalBox = useRef<string | undefined>(undefined);
 	const noteGoal = useCallback(() => {
-		if (swarmGoalBox.current) noteSwarmGoal(swarmGoalBox.current, textRef.current);
+		if (swarmGoalBox.current) noteSwarmGoal(swarmGoalBox.current, withoutHeldPictures(textRef.current));
 	}, []);
 	// A box taken away, as for a queued message's edit, has no Stop, so its run ends.
 	// Read as it leaves, so that it names the draft the box last showed.
@@ -1079,8 +1094,8 @@ export const ChatComposer = memo(function ChatComposer({
 	useEffect(() => {
 		if (typingLocked) detachDictation();
 	}, [detachDictation, typingLocked]);
-	// Dictation records on this machine, so a session on another host never offers it.
-	const canDictate = useUiStore((state) => state.dictation) && !remoteHost;
+	const canDictate = useUiStore((state) => state.dictation);
+	const chatRunsElsewhere = Boolean(sessionMentions?.hostId || sessionMentions?.cloud);
 	// A model download carries on in the background: the mic button shows how far along it is.
 	const dictationInstall = useDictationInstall();
 	useEffect(() => {
@@ -1279,11 +1294,11 @@ export const ChatComposer = memo(function ChatComposer({
 			const baseRevision = updateRefs
 				? composerRevision.current
 				: Math.max(0, result.draft.composer.revision - 1);
-			rememberFailedInactiveDraftWrite(scopeKey, scope, text, baseRevision);
+			rememberFailedInactiveDraftWrite(scopeKey, scope, withoutHeldPictures(text), baseRevision);
 		}
 		if (!updateRefs) return;
 		if (result.ok) composerRevision.current = result.draft.composer.revision;
-		unsavedText.current = result.ok ? undefined : { text, revision: composerRevision.current };
+		unsavedText.current = result.ok ? undefined : { text: withoutHeldPictures(text), revision: composerRevision.current };
 		if (!result.ok || !result.draft.composer.delivery) {
 			const nextError = result.ok ? null : "chat.draft.saveFailed";
 			if (updateState) {
@@ -1689,6 +1704,12 @@ export const ChatComposer = memo(function ChatComposer({
 	// Artifacts being read to attach, and the one held over this chat in a drag: shown as their tiles before they land.
 	const [readingArtifacts, setReadingArtifacts] = useState<readonly ArtifactRow[]>(NO_DROPPED_ARTIFACTS);
 	const [previewedArtifact, setPreviewedArtifact] = useState<ArtifactRow>();
+	const [everySession, setEverySession] = useState(NO_SESSIONS);
+	const listedSessions = useMemo(() => {
+		if (!offeredBots?.length) return everySession;
+		const bots = new Set(offeredBots.map((bot) => botKey(bot.id, bot.hostId)));
+		return everySession.filter((session) => !session.bot || !bots.has(session.bot));
+	}, [everySession, offeredBots]);
 	// Which level of the tree a bare `/` or `@` shows, for the trigger it was opened in.
 	const [menuLevel, setMenuLevel] = useState<{ key: string; level: MenuLevel }>();
 	const menuLevelRef = useRef(menuLevel);
@@ -1732,7 +1753,7 @@ export const ChatComposer = memo(function ChatComposer({
 			return mentionTree(
 				{
 					filePaths,
-					sessions: references?.sessions ?? [],
+					sessions: listedSessions,
 					pullRequests: references?.pullRequests ?? [],
 					artifacts: artifactCandidates,
 					bots: botRows,
@@ -1767,21 +1788,14 @@ export const ChatComposer = memo(function ChatComposer({
 		const files = rankFiles(rankedFilePaths, currentTrigger.query, changed ? { paths: changed, badge: t("mention.changed") } : undefined);
 		const artifacts = matchArtifacts(artifactCandidates, currentTrigger.query, TYPED_ARTIFACT_ROWS);
 		// A path query (a slash or a dot) is about files and folders, and an
-		// artifact named with its extension: everything else hides, except a bot whose name matches.
-		if (isPathQuery(currentTrigger.query)) return [...botRows, ...files, ...artifacts];
-		if (!mentionsOffered) {
-			return [
-				...botRows,
-				...(references
-					? withReferences(files, references, currentTrigger.query, {
-						files: t("mention.section.files"),
-						sessions: t("mention.section.sessions"),
-						pullRequests: t("mention.section.pullRequests"),
-					})
-					: files),
-				...artifacts,
-			];
-		}
+		// artifact named with its extension: everything else hides, except a bot or session whose name matches.
+		if (isPathQuery(currentTrigger.query)) return [...botRows, ...files, ...rankSessions(listedSessions, currentTrigger.query), ...artifacts];
+		const filesAndReferences = withReferences(files, { sessions: listedSessions, pullRequests: references?.pullRequests ?? NO_PULL_REQUESTS }, currentTrigger.query, {
+			files: t("mention.section.files"),
+			sessions: t("mention.section.sessions"),
+			pullRequests: t("mention.section.pullRequests"),
+		});
+		if (!mentionsOffered) return [...botRows, ...filesAndReferences, ...artifacts];
 		return [
 			...mentionSuggestions(mentionCandidates, currentTrigger.query, mentionSelf, {
 				inSession: t("mention.section.inSession"),
@@ -1789,10 +1803,10 @@ export const ChatComposer = memo(function ChatComposer({
 				workspace: mentionWorkspaceName ? t("mention.section.workspace", { name: mentionWorkspaceName }) : t("mention.section.workspaceUnnamed"),
 				hereNow: t("mention.hereNow"),
 			}),
-			...files.map((file) => ({ ...file, section: t("mention.section.files") })),
+			...filesAndReferences.map((row) => ({ ...row, section: row.section ?? t("mention.section.files") })),
 			...artifacts,
 		].slice(0, MAX_SUGGESTIONS);
-	}, [slashCommands, ownCommandNames, features, levelFor, artifactCandidates, filePaths, rankedFilePaths, filePathsTruncated, offersModelCommand, modelMenuUsable, mentionsOffered, mentionCandidates, mentionSelf, mentionWorkspaceName, references, changedPaths, offeredBots, t]);
+	}, [slashCommands, ownCommandNames, features, levelFor, artifactCandidates, filePaths, rankedFilePaths, filePathsTruncated, offersModelCommand, modelMenuUsable, mentionsOffered, mentionCandidates, mentionSelf, mentionWorkspaceName, references, listedSessions, changedPaths, offeredBots, t]);
 
 	const suggestions: Suggestion[] = useMemo(
 		() => suggestionsFor(trigger),
@@ -1831,22 +1845,23 @@ export const ChatComposer = memo(function ChatComposer({
 		}
 	}, [menuLevel, suggestions, trigger]);
 	const fileQuery = trigger?.kind === "file" ? trigger.query : undefined;
+	const looksUp = fileQuery !== undefined && fileQuery.trim().split(/\s+/).length <= MAX_LOOKUP_WORDS;
 	// The folder a bare `@` has open under Files, so a searched workspace can list it.
 	const openFolder = trigger?.kind === "file" && menuLevel?.key === trigger.key && menuLevel.level[0] === FILES_GROUP
 		? menuLevel.level[1]
 		: undefined;
 	useEffect(() => {
-		if (fileQuery === undefined) return;
+		if (fileQuery === undefined || !looksUp) return;
 		if (fileQuery === "" && openFolder) onFileQuery?.(fileQuery, openFolder);
 		else onFileQuery?.(fileQuery);
-	}, [fileQuery, openFolder, onFileQuery]);
+	}, [fileQuery, looksUp, openFolder, onFileQuery]);
 	const atOpen = fileQuery !== undefined;
 	const onReferenceQuery = references?.onQuery;
 	useEffect(() => {
 		if (atOpen) onReferenceQuery?.();
 		else changedAtOpen.current = undefined;
 	}, [atOpen, onReferenceQuery]);
-	const mentionQuery = mentionsOffered && fileQuery !== undefined && !isPathQuery(fileQuery) ? fileQuery : undefined;
+	const mentionQuery = mentionsOffered && looksUp && !isPathQuery(fileQuery) ? fileQuery : undefined;
 	const onMentionQuery = mentionSource?.onQuery;
 	useEffect(() => {
 		onMentionQuery?.(mentionQuery);
@@ -1856,7 +1871,7 @@ export const ChatComposer = memo(function ChatComposer({
 	// Drawn even with nothing to pick while the skills are on their way, so `/` is
 	// never answered with silence. Keyboard handling still follows `menuOpen`.
 	const skillsNote = (skillsLoading || skillsFailed) && trigger?.kind === "skill" && trigger.key !== dismissedKey;
-	const filesNote = filePathsLoading && trigger?.kind === "file" && trigger.key !== dismissedKey;
+	const filesNote = filePathsLoading && trigger?.kind === "file" && !/\s/.test(trigger.query) && trigger.key !== dismissedKey;
 	const menuShown = menuOpen || skillsNote || filesNote;
 	const dismissTrigger = useCallback((key: string | null) => {
 		dismissedKeyRef.current = key;
@@ -1933,9 +1948,11 @@ export const ChatComposer = memo(function ChatComposer({
 			// A file the app can show previews from the staged copy once the picked file is gone.
 			const mediaUrl = path && previewSessionId && !isCloudAttachmentReference(path) && assetOrigin !== undefined && (attachmentPreviewKind(file.name) ?? attachmentPreviewKind(path))
 				? attachmentURL(assetOrigin, previewSessionId, path) : undefined;
-			return { file, path, preview, mediaUrl };
+			// A held picture has no path yet; its name in the box stands for it.
+			const imagePath = path ?? (heldScope && "mimeType" in file && isSupportedImageAttachment(file.mimeType) ? heldPictureKey(file.id) : undefined);
+			return { file, path, preview, mediaUrl, imagePath };
 		}),
-		[assetOrigin, fileAttachments.attachments, stripConcealed, previewSessionId, visibleRetainedAttachments],
+		[assetOrigin, fileAttachments.attachments, heldScope, stripConcealed, previewSessionId, visibleRetainedAttachments],
 	);
 	// An attached artifact opens where the chat opens its own: in this session's panel,
 	// or, from another session, by its link, as an artifact link in a message does.
@@ -1953,7 +1970,7 @@ export const ChatComposer = memo(function ChatComposer({
 	const landedArtifacts = new Set([...pendingAttachments, ...stripAttachments.map(({ file }) => file)].flatMap((file) => artifactAttachmentRows.get(file.id) ?? []));
 	const artifactPreviews = [...droppedArtifacts, ...readingArtifacts, ...(previewedArtifact ? [previewedArtifact] : [])].filter((row) => !landedArtifacts.has(row));
 	const composerImages = useMemo<ComposerImage[]>(() => {
-		const images = stripAttachments.flatMap(({ file, path, preview }) =>
+		const images = stripAttachments.flatMap(({ file, imagePath: path, preview }) =>
 			path && IMAGE_ATTACHMENT_PATH.test(path) ? [{ path, name: file.name, src: preview }] : []);
 		return images.length > 0 ? images : NO_COMPOSER_IMAGES;
 	}, [stripAttachments]);
@@ -2161,7 +2178,7 @@ export const ChatComposer = memo(function ChatComposer({
 	// (the focus handle).
 	const takesFocus = useContext(ComposerTakesFocusContext);
 	const autoFocusEditor = useCallback(() => {
-		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm], [data-slot='command-dialog-content']")) return;
+		if (!takesFocus || asideReplyBoxHasFocus() || document.activeElement?.closest("[data-swarm], [data-slot='command-dialog-content'], [data-session-inline-editor]")) return;
 		focusEditor();
 	}, [focusEditor, takesFocus]);
 
@@ -2494,7 +2511,7 @@ export const ChatComposer = memo(function ChatComposer({
 		const committedSeedText =
 			draftSeed?.text ??
 			(committedDraft
-				? committedDraft.composer.text || (!getChatComposerMutation(draftScope ?? "").pending
+				? (heldScope ? newTaskBoxText(committedDraft.composer) : committedDraft.composer.text) || (!getChatComposerMutation(draftScope ?? "").pending
 					? sentDraft?.text ?? ""
 					: "")
 				: draftSeedText);
@@ -2510,7 +2527,9 @@ export const ChatComposer = memo(function ChatComposer({
 		setHasText(hasTextRef.current);
 		if (editor.current?.getSnapshot().text !== committedSeedText) {
 			historyBrowse.current = null;
-			editor.current?.setText(committedSeedText);
+			// The strip does not hold the pictures yet, so name them for the box.
+			const attached = heldScope && !draftSeed ? (sentDraft ?? committedDraft?.composer)?.attachments.map(({ id, path }) => path || heldPictureKey(id)) : undefined;
+			editor.current?.setText(committedSeedText, undefined, undefined, { attached });
 			dismissedKeyRef.current = null;
 			setDismissedKey(null);
 			highlightedRef.current = 0;
@@ -2971,6 +2990,12 @@ export const ChatComposer = memo(function ChatComposer({
 		const chipKey = chips.map((chip) => `${chip.kind}:${chip.id}:${chip.at ?? ""}`).join();
 		// Picking a mention can turn typed text into a chip without changing the text.
 		const chipsChanged = chipKey !== draftChipsRef.current;
+		// Undo can bring back a held picture whose tile was removed: no file, no picture.
+		if (heldScope && withoutHeldPictures(snapshot.text) !== snapshot.text) {
+			const held = fileAttachmentsRef.current.getAttachments().map(({ id }) => heldPictureKey(id));
+			const known = splitInlineImagePaths(snapshot.text).flatMap(({ path }) => path && (held.includes(path) || withoutHeldPictures(path)) ? [path] : []);
+			if (editor.current?.pruneImages(known)) return;
+		}
 		draftChipsRef.current = chipKey;
 		const mentionsBot = chips.some((chip) => chip.kind === "bot");
 		if (!mountedRef.current || draftScopeKey !== activeDraftScopeKeyRef.current) {
@@ -3010,7 +3035,7 @@ export const ChatComposer = memo(function ChatComposer({
 		}
 		if (snapshot.text !== previousText || snapshot.caret !== draftCaretRef.current) {
 			draftCaretRef.current = snapshot.caret;
-			onDraftInput?.(snapshot.text, snapshot.caret);
+			onDraftInput?.(withoutHeldPictures(snapshot.text), snapshot.caret, previousText !== "");
 		}
 		if (hasTextRef.current !== snapshot.hasText) {
 			hasTextRef.current = snapshot.hasText;
@@ -3035,7 +3060,7 @@ export const ChatComposer = memo(function ChatComposer({
 			dismissedKeyRef.current = null;
 			setDismissedKey(null);
 		}
-	}, [draftScopeKey, noteGoal, onDraftInput, onQueuedDraftChange, optimisticSend, scheduleDraftPersist]);
+	}, [draftScopeKey, heldScope, noteGoal, onDraftInput, onQueuedDraftChange, optimisticSend, scheduleDraftPersist]);
 	// A walk holds one branch's prompts. Once another branch or conversation is
 	// active they are abandoned history, so put the user's own draft back.
 	const walkedScope = useRef(sentMessagesScope);
@@ -3356,6 +3381,8 @@ export const ChatComposer = memo(function ChatComposer({
 		if (offersClearCommand && textRef.current.trim() === "/clear") {
 			clearEditorView();
 			persistComposerText("");
+			draftCaretRef.current = 0;
+			onDraftInput?.("", 0);
 			stageReset();
 			return Promise.resolve();
 		}
@@ -3563,20 +3590,26 @@ export const ChatComposer = memo(function ChatComposer({
 
 		const textPastes = [...pendingTextPastes.current];
 		const desktopAnnotations = [...pendingDesktopAnnotations.current];
+		const showPreparedSend = (files: PreparedSend["files"]) => {
+			if (preparedSend.current || !onPrepareSend || !draftScope || recoveringDelivery || savingQueuedEdit || contextReferences.length > 0) return;
+			const id = crypto.randomUUID();
+			// The box empties in the commit that draws the message, never a frame before it.
+			notifyManager.batch(() => {
+				const drop = onPrepareSend(id, { text: body, files, mentions: sendMentions, steer: Boolean(forceSteer) });
+				if (!drop) return;
+				preparedSend.current = { id, drop };
+				notifyManager.schedule(() => {
+					if (preparedSend.current?.id === id) setPreparingSend(true);
+				});
+			});
+		};
 		// Artifacts still being read attach first, then settle with the other files.
 		// One that could not be read stops the send and keeps the draft, as a file
 		// that fails to stage does; its error says which.
 		if (pendingArtifactReads.current.size > 0 && (await Promise.all([...pendingArtifactReads.current])).includes(false)) return;
 		if (fileAttachments.hasPendingWork()) {
 			const files = [...fileAttachments.attachments, ...fileAttachments.pendingAttachments];
-			if (onPrepareSend && draftScope && !recoveringDelivery && !savingQueuedEdit && contextReferences.length === 0) {
-				const id = crypto.randomUUID();
-				const drop = onPrepareSend(id, { text: body, files, mentions: sendMentions, steer: Boolean(forceSteer) });
-				if (drop) {
-					preparedSend.current = { id, drop };
-					setPreparingSend(true);
-				}
-			}
+			showPreparedSend(files);
 			await fileAttachments.toSettledPayload();
 			if (preparedSend.current && fileAttachments.getAttachments().length < files.length) return;
 		}
@@ -3594,10 +3627,18 @@ export const ChatComposer = memo(function ChatComposer({
 		// Staging that just settled has filled its inline chips, so read the text the
 		// user sees now. First drop chips whose image is gone (an undo can restore
 		// one); typed paths are the user's text and stay.
-		if (editor.current?.pruneImages(attachedPaths)) await Promise.resolve();
+		const heldFiles = heldScope ? settledAttachments.filter((file) => !file.stagedPath) : [];
+		const pictures = [...attachedPaths, ...heldFiles.map((file) => heldPictureKey(file.id))];
+		if (editor.current?.pruneImages(pictures)) await Promise.resolve();
 		flushPendingDraftPersist();
-		currentText = textRef.current;
-		body = proseBesideImages(currentText.trim(), attachedPaths);
+		body = proseBesideImages(textRef.current.trim(), pictures);
+		if (heldFiles.length > 0) {
+			// Only a task on a daemon gets its files under these names; Cloud keeps their own.
+			const paths = cloudAttachments ? [] : spawnAttachmentPaths(heldFiles.map((file) => file.mimeType));
+			body = withoutHeldPictures(splitInlineImagePaths(body).map(({ text, path }) =>
+				text ?? paths[heldFiles.findIndex((file) => heldPictureKey(file.id) === path)] ?? path).join("")).trim();
+		}
+		currentText = withoutHeldPictures(textRef.current);
 		// The message carries only each chip's text; remember the chips so its bubble
 		// can draw them again. A first message sent before its session exists is
 		// found by its text.
@@ -3653,6 +3694,7 @@ export const ChatComposer = memo(function ChatComposer({
 		// so the send is not refused, and retried, for a file that no longer exists.
 		const renewPaths = settledPaths.filter((path) => !isCloudAttachmentReference(path));
 		if (onUpdateAttachmentLeases && renewPaths.length > 0 && !recoveringDelivery) {
+			showPreparedSend(settledAttachments);
 			const missing = await onUpdateAttachmentLeases([], renewPaths).catch(() => [] as string[]);
 			if (missing.length > 0) {
 				const gone = new Set(missing);
@@ -3910,8 +3952,8 @@ export const ChatComposer = memo(function ChatComposer({
 		let mutationFinished = false;
 		setSubmitting(true);
 		try {
-				if ((!canSendDraft || recoveringDelivery) && needsRestoreNativePayloads && !await restoreNativePayloads()) return;
-			if (!isChatComposerMutationCurrent(draftScope, mutationToken)) return;
+			if ((!canSendDraft || recoveringDelivery) && needsRestoreNativePayloads && !await restoreNativePayloads()) { dropPreview?.(); return; }
+			if (!isChatComposerMutationCurrent(draftScope, mutationToken)) { dropPreview?.(); return; }
 			if (delivery.kind === "steer") {
 				if (!onSteer) throw new Error("Steering is unavailable");
 				const steerAttachments = prepared.recovered || nativePayloads.length === 0 ? undefined : nativePayloads;
@@ -4177,7 +4219,7 @@ export const ChatComposer = memo(function ChatComposer({
 			}
 		}
 		// The skills note closes the same way a menu does.
-		if (event.key === "Escape" && liveTrigger && (((skillsLoading || skillsFailed) && liveTrigger.kind === "skill") || (filePathsLoading && liveTrigger.kind === "file")) && liveTrigger.key !== dismissedKeyRef.current) {
+		if (event.key === "Escape" && liveTrigger && (((skillsLoading || skillsFailed) && liveTrigger.kind === "skill") || (filePathsLoading && liveTrigger.kind === "file" && !/\s/.test(liveTrigger.query))) && liveTrigger.key !== dismissedKeyRef.current) {
 			event.preventDefault();
 			event.stopPropagation();
 			dismissTrigger(liveTrigger.key);
@@ -4360,7 +4402,7 @@ export const ChatComposer = memo(function ChatComposer({
 		const notePaste = () => { if (typeof clipboard?.getData === "function") onDraftPaste?.(clipboard.getData("text/plain")); };
 		if (!acceptsFiles()) return notePaste();
 		const files = clipboardFiles(clipboard);
-		const text = typeof clipboard?.getData === "function" ? clipboard.getData("text/plain") : "";
+		const text = typeof clipboard?.getData === "function" ? withoutHeldPictures(clipboard.getData("text/plain")) : "";
 		const taken = [...visibleRetainedAttachments, ...fileAttachments.attachments, ...pendingAttachments, ...files].map((file) => file.name);
 		const textAsFile = !asText && !holdAttachments && !historyBrowse.current && !heldSubmitRef.current && !heldDuringSubmit.current && text.length >= PASTED_TEXT_ATTACHMENT_CHARS && taken.length < MAX_ATTACHMENTS;
 		if (textAsFile) files.push(new globalThis.File([text], pastedTextFileName(text, taken), { type: "text/plain" }));
@@ -4418,7 +4460,14 @@ export const ChatComposer = memo(function ChatComposer({
 		// An approval in the composer's place has no draft to put it in.
 		if (editorDisabled || approval) return false;
 		if (reference.kind === "artifact") return Boolean(artifactPicker) && acceptsFiles();
-		if (reference.kind === "session") return !artifactSessionId || parseSessionLink(reference.href)?.sessionId !== artifactSessionId;
+		if (reference.kind === "session") {
+			if (reference.local && chatRunsElsewhere) return thisMachineId() !== undefined;
+			const target = parseSessionLink(reference.href);
+			if (!artifactSessionId || target?.sessionId !== artifactSessionId) return true;
+			if (!target.hostId) return false;
+			const chatPlace = sessionMentions?.cloud ? CLOUD_LINK_HOST : sessionMentions?.hostId ?? thisMachineId();
+			return chatPlace !== undefined && target.hostId !== chatPlace;
+		}
 		if (reference.kind === "bot") return droppedBot(reference) !== undefined;
 		return true;
 	}
@@ -4447,9 +4496,23 @@ export const ChatComposer = memo(function ChatComposer({
 			const bot = droppedBot(reference);
 			if (bot) editor.current?.insertChip({ kind: "bot", ...bot });
 		} else {
-			editor.current?.insertChip(reference.kind === "session" ? withListedSession(reference) : reference);
+			editor.current?.insertChip(reference.kind === "session" ? withMachine(withListedSession(reference)) : reference);
 		}
 		editor.current?.focus();
+	}
+
+	// Read only once a drag needs it: a chat that runs elsewhere asks this computer for nothing on its own.
+	function thisMachineId(): string | undefined {
+		const state = queryClient.getQueryState(machineIdQueryOptions.queryKey);
+		// A drag asks on every move, so a failed read waits a second before the next.
+		if (!state?.data && state?.fetchStatus !== "fetching" && Date.now() - (state?.errorUpdatedAt ?? 0) > 1_000) void queryClient.prefetchQuery(machineIdQueryOptions);
+		return state?.data;
+	}
+
+	// In a chat that runs elsewhere, a session of this computer names it, as the `@` menu does.
+	function withMachine(reference: Extract<DraggedReference, { kind: "session" }>): Extract<DraggedReference, { kind: "session" }> {
+		const target = reference.local && chatRunsElsewhere ? parseSessionLink(reference.href) : undefined;
+		return target ? { ...reference, href: sessionLink(target.projectId, target.sessionId, thisMachineId()) } : reference;
 	}
 
 	// A session link dragged out of a message knows its words, not its agent:
@@ -4457,7 +4520,7 @@ export const ChatComposer = memo(function ChatComposer({
 	function withListedSession(reference: Extract<DraggedReference, { kind: "session" }>): Extract<DraggedReference, { kind: "session" }> {
 		if (reference.provider && reference.title && reference.title !== reference.href) return reference;
 		const target = parseSessionLink(reference.href);
-		const listed = target
+		const listed = target && !target.hostId
 			? queryClient.getQueryData<WorkspaceSummary[]>(workspaceQueryKey)?.find((workspace) => workspace.id === target.projectId)?.sessions.find((session) => session.id === target.sessionId)
 			: undefined;
 		if (!listed) return reference;
@@ -4590,6 +4653,12 @@ export const ChatComposer = memo(function ChatComposer({
 			placement.style.removeProperty("--composer-float-height");
 		};
 	}, []);
+	const sendSkipsQuestion = swarmSends ? swarm?.sendsHere && skippedQuestion === "service" : Boolean(skippedQuestion);
+	const questionWarning = sendSkipsQuestion ? (
+		<p role="status" className="min-w-0 self-center px-1.5 text-xs leading-snug text-warning">
+			{t("chat.request.sendSkipsQuestion")}
+		</p>
+	) : null;
 	const withQueueStack = (form: ReactElement<ComponentProps<"form">>) =>
 		(
 			<div className="relative mx-auto flex w-full max-w-3xl flex-col" data-chat-composer-stack="">
@@ -4721,6 +4790,9 @@ export const ChatComposer = memo(function ChatComposer({
 						} : undefined}
 					/>
 				) : null}
+				{sessionMentions && trigger?.kind === "file" && trigger.key !== dismissedKey ? (
+					<ComposerSessionSource chat={sessionMentions} onSessions={setEverySession} />
+				) : null}
 				{artifactPicker && trigger?.kind === "file" && trigger.key !== dismissedKey ? (
 					<LazyChunkBoundary>
 						<Suspense fallback={null}>
@@ -4758,7 +4830,7 @@ export const ChatComposer = memo(function ChatComposer({
 							type="button"
 							variant="quiet"
 							size="xs"
-							disabled={controlsDisabled || queuedEditRecovery}
+							disabled={submitting || queuedEditRecovery}
 							onClick={onCancelQueuedEdit}
 						>
 							Cancel edit
@@ -4805,7 +4877,7 @@ export const ChatComposer = memo(function ChatComposer({
 						{(staged && !stripConcealed) || pendingAttachments.length > 0 || artifactPreviews.length > 0 ? (
 							<MediaGalleryProvider>
 								<ul className="contents" aria-label="Attached files">
-								{stripAttachments.map(({ file, path, preview, mediaUrl }) => {
+								{stripAttachments.map(({ file, path, imagePath, preview, mediaUrl }) => {
 									const bytes = "bytes" in file ? file.bytes : undefined;
 									const removeLabel = `Remove ${file.name}`;
 									const removeDisabled = controlsDisabled || queuedEditRecovery || draftMutationPending;
@@ -4814,9 +4886,9 @@ export const ChatComposer = memo(function ChatComposer({
 									const removeBusy = fileAttachments.preparing;
 									const onRemove = () => {
 										if (submitInFlight.current) return;
-										if (path) {
-											editor.current?.removeImage(path);
-											removeImageFromSavedDraft(path);
+										if (imagePath) {
+											editor.current?.removeImage(imagePath);
+											removeImageFromSavedDraft(imagePath);
 										}
 										dropStripFiles([{ file, path }]);
 										editor.current?.focus();
@@ -4824,7 +4896,7 @@ export const ChatComposer = memo(function ChatComposer({
 									const artifact = artifactAttachmentRows.get(file.id);
 									if (artifact) {
 										return (
-											<ComposerArtifactTile key={file.id} row={artifact} name={file.name} bytes={bytes} onOpen={artifactOpener(artifact)}>
+											<ComposerArtifactTile key={file.id} row={artifact} name={artifactTitle(file.name)} bytes={bytes} onOpen={artifactOpener(artifact)}>
 												<ComposerTileRemove label={removeLabel} disabled={removeDisabled} busy={removeBusy} onRemove={onRemove} />
 											</ComposerArtifactTile>
 										);
@@ -4860,7 +4932,7 @@ export const ChatComposer = memo(function ChatComposer({
 									const artifact = artifactAttachmentRows.get(file.id);
 									if (artifact) {
 										return (
-											<ComposerArtifactTile key={file.id} row={artifact} name={file.name} status={statusLabel}>
+											<ComposerArtifactTile key={file.id} row={artifact} name={artifactTitle(file.name)} status={statusLabel}>
 												<ComposerTileRemove label={cancelLabel} onRemove={onCancel} />
 											</ComposerArtifactTile>
 										);
@@ -4926,7 +4998,7 @@ export const ChatComposer = memo(function ChatComposer({
 				<ComposerEditor
 					ref={editor}
 					dictating={dictating}
-					finishing={dictation.phase === "finishing"}
+					dictationStage={dictation.stage}
 					images={composerImages}
 					onImagesRemoved={dropImagesWithoutChips}
 					promptSuggestion={nextMessageQueues || starting || editingQueuedTurnId || resetContext || durableDelivery?.resetContext ? undefined : promptSuggestion}
@@ -4996,6 +5068,7 @@ export const ChatComposer = memo(function ChatComposer({
 				) : null}
 
 				{fields}
+				{swarmOn ? null : questionWarning}
 				<div className="flex min-h-7 flex-wrap items-end gap-1" data-composer-footer="">
 					<SwarmModeContext.Provider value={swarmMode}>
 					<div role="group" aria-label="Message tools" className="flex min-w-0 grow basis-20 items-end gap-1">
@@ -5139,7 +5212,7 @@ export const ChatComposer = memo(function ChatComposer({
 							</Button>
 						</span>
 						) : null}
-						{swarmOn ? null : settings}
+						{swarmOn ? questionWarning : settings}
 					</div>
 					</SwarmModeContext.Provider>
 
@@ -5216,7 +5289,7 @@ export const ChatComposer = memo(function ChatComposer({
 										>
 											{dictating ? (
 												<>
-													<DictationMeter listening={dictation.phase === "listening"} working={dictation.phase !== "listening"} />
+													<DictationMeter listening={dictation.phase === "listening"} working={dictation.phase === "finishing"} />
 													{/* The whole pill stops dictation; the square shows where. */}
 													<span aria-hidden="true" className="flex size-5 shrink-0 items-center justify-center rounded-sm bg-current/10">
 														<span className="size-2 rounded-(--radius-swatch) bg-current" />

@@ -4,8 +4,12 @@ package sqlite
 
 import (
 	"fmt"
+	"math"
+	"os"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
 )
 
 func statUpdateCopyFile(path string) (updateCopyFile, error) {
@@ -21,5 +25,26 @@ func statUpdateCopyFile(path string) (updateCopyFile, error) {
 		Modified: stat.Mtim.Nano(), Changed: stat.Ctim.Nano(),
 	}, nil
 }
+
+func updateCopyFreeSpace(path string) (int64, error) {
+	var stat unix.Statfs_t
+	if err := unix.Statfs(path, &stat); err != nil {
+		return 0, err
+	}
+	return updateCopyAvailableBytes(stat.Bavail, stat.Bsize)
+}
+
+func updateCopyAvailableBytes[T ~int32 | ~int64 | ~uint32](available uint64, blockSize T) (int64, error) {
+	if available > math.MaxInt64 {
+		return 0, errors.New("available filesystem block count exceeds the supported range")
+	}
+	blocks, size := int64(available), int64(blockSize)
+	if size <= 0 || blocks > math.MaxInt64/size {
+		return 0, errors.New("available filesystem byte count exceeds the supported range")
+	}
+	return blocks * size, nil
+}
+
+func removeUpdateCopyFile(path string, _ updateCopyFile) error { return os.Remove(path) }
 
 const updateCopyIdentitySupported = true

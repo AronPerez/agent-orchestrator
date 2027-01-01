@@ -39,6 +39,7 @@ export type SwarmBox = {
 	/** The draft it belongs to: any other message box near by is left alone. */
 	draftSessionId: string;
 	on: boolean;
+	sendsHere: boolean;
 	/** A goal is out or unanswered: Send does nothing. */
 	blocked: boolean;
 	send: () => void;

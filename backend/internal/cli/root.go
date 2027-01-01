@@ -335,7 +335,7 @@ func (d Deps) withDefaults() Deps {
 
 var hostCommands = map[string]bool{
 	"agent": true, "task": true, "spawn": true, "session": true, "subagent": true, "project": true, "send": true, "orchestrator": true,
-	"pr": true, "review": true, "automation": true, "search": true, "artifact": true, "call": true, "actions": true,
+	"pr": true, "review": true, "automation": true, "search": true, "artifact": true, "folder": true, "call": true, "actions": true,
 }
 
 // NewRootCommand builds a testable root command.
@@ -456,6 +456,7 @@ func newRootCommand(deps Deps) (*cobra.Command, *commandContext) {
 	root.AddCommand(newServeCommand(ctx))
 	root.AddCommand(newServiceCommand(ctx))
 	root.AddCommand(newUpdateCommand(ctx))
+	root.AddCommand(newHostUpdateCommand(ctx))
 	root.AddCommand(newSetupCommand(ctx))
 	root.AddCommand(newLoginCommand(ctx))
 	root.AddCommand(newLogoutCommand(ctx))

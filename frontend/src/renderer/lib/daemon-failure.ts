@@ -1,10 +1,14 @@
 import type { DaemonStatus } from "../../shared/daemon-status";
+import { isSlowDaemonStartupStatus, startupProgressMessage } from "../../shared/daemon-startup-status";
 import type { TFunction } from "i18next";
 import { appI18n } from "../i18n";
 
 export function daemonFailureMessage(status: DaemonStatus, t: TFunction = appI18n.t): string {
 	if (status.exitReason === "schema_newer") return t("daemon.message.schemaNewer");
 	if (status.exitReason === "update_copy_failed") return t("daemon.message.updateCopyFailed");
+	if (isSlowDaemonStartupStatus(status) && status.startupPhase) {
+		return startupProgressMessage({ phase: status.startupPhase, percent: status.startupPercent ?? null });
+	}
 	// Prefer the daemon-provided English diagnostic when present.
 	if (status.message) return status.message;
 	if (status.state === "starting") return t("daemon.message.starting");
@@ -34,6 +38,7 @@ export function daemonFailureTitle(status: DaemonStatus, t: TFunction = appI18n.
 }
 
 export function daemonFailureHint(status: DaemonStatus, t: TFunction = appI18n.t): string {
+	if (status.exitReason === "update_recovery_failed") return "";
 	switch (status.code) {
 		case "binary_missing":
 			return t("daemon.hint.binaryMissing");

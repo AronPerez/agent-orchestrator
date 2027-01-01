@@ -44,3 +44,24 @@ type TaskStatus struct {
 	Harness    string
 	Turns      []string
 }
+
+type taskCompletionsKey struct{}
+
+// WithTaskCompletions collects exact turn finish times for one in-process task read.
+func WithTaskCompletions(ctx context.Context) (context.Context, map[string]*time.Time) {
+	completed := make(map[string]*time.Time)
+	return context.WithValue(ctx, taskCompletionsKey{}, completed), completed
+}
+
+// RecordTaskCompletions keeps the newest page's value, including an unfinished turn.
+func RecordTaskCompletions(ctx context.Context, turns []ConversationTurn) {
+	completed, _ := ctx.Value(taskCompletionsKey{}).(map[string]*time.Time)
+	if completed == nil {
+		return
+	}
+	for _, turn := range turns {
+		if _, seen := completed[turn.ID]; !seen {
+			completed[turn.ID] = turn.CompletedAt
+		}
+	}
+}

@@ -50,6 +50,72 @@ func TestPendingInteractionsFindsAnOrchestratorsQuestion(t *testing.T) {
 	}
 }
 
+func TestPendingApprovalDoesNotOverrideAnotherWait(t *testing.T) {
+	ctx := t.Context()
+	s := newTestStore(t)
+	seedProject(t, s, "asks")
+	for _, mode := range []domain.SessionMode{domain.SessionModeTUI, domain.SessionModeChat} {
+		rec := sampleRecord("asks")
+		rec.Mode = mode
+		rec.Activity.State = domain.ActivityWaitingInput
+		session, err := s.CreateSession(ctx, rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conversation, err := s.CreateConversation(ctx, string(mode), domain.ConversationScopeSession, session.ProjectID, session.ID, testNow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+			ID: "approval-" + conversation.ID, Kind: domain.ActivityKindApproval, Status: domain.ActivityStatusPending,
+			Summary: "Proceed?", RequestID: "request", ProviderItemID: "item",
+		}, testNow); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.ListSessionsAwaitingUser(ctx, []domain.SessionID{session.ID})
+		if err != nil || got[session.ID] != (mode == domain.SessionModeChat) {
+			t.Fatalf("%s approval = %v, %v", mode, got, err)
+		}
+		if mode == domain.SessionModeChat {
+			if err := s.RecordAccount(ctx, conversation.ID, domain.ConversationAccount{ReauthRequiredAt: &testNow}, testNow); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ListSessionsAwaitingUser(ctx, []domain.SessionID{session.ID}); err != nil || got[session.ID] {
+				t.Fatalf("the approval overrides sign-in: %v, %v", got, err)
+			}
+		}
+	}
+}
+
+// Only a decision card can be answered without the agent.
+func TestAwaitingDecisionFindsOnlyDecisionCards(t *testing.T) {
+	ctx := t.Context()
+	s, session, conversation := seededChatConversation(t)
+	ask := func(kind domain.ActivityKind, requestID string) {
+		t.Helper()
+		if err := s.UpsertActivity(ctx, conversation.ID, "", domain.ConversationActivity{
+			ID: requestID, Kind: kind, Status: domain.ActivityStatusPending, Summary: "?", RequestID: requestID, ProviderItemID: requestID,
+		}, testNow); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want bool) {
+		t.Helper()
+		ids := []domain.SessionID{session.ID}
+		if got, err := s.ListSessionsAwaitingUser(ctx, ids); err != nil || !got[session.ID] {
+			t.Errorf("awaiting the user = %v, %v, want it", got, err)
+		}
+		if got, err := s.ListSessionsAwaitingDecision(ctx, ids); err != nil || got[session.ID] != want {
+			t.Errorf("awaiting a decision = %v, %v, want %v", got, err, want)
+		}
+	}
+	ask(domain.ActivityKindUserInput, "question")
+	ask(domain.ActivityKindApproval, "approval")
+	check(false)
+	ask(domain.ActivityKindUserInput, domain.DecisionCardRequestID("dec_1"))
+	check(true)
+}
+
 func TestRollingBackAnOpenQuestionsTurnIsASessionChange(t *testing.T) {
 	ctx := t.Context()
 	s, session, conversation := seededChatConversation(t)

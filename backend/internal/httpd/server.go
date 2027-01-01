@@ -40,6 +40,8 @@ type Server struct {
 	shutdownRequested chan struct{}
 	shutdownOnce      sync.Once
 	stopAgents        atomic.Bool
+	forceStopWorkers  atomic.Bool
+	explicitStop      atomic.Bool
 }
 
 // NewWithDeps constructs a Server with API dependencies supplied by the daemon
@@ -81,6 +83,9 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 	srv.router = NewRouterWithControl(cfg, log, termMgr, deps, ControlDeps{
 		RequestShutdown:      srv.requestShutdown,
 		RequestAgentShutdown: srv.requestAgentShutdown,
+		RequestForceStop:     srv.requestForceStop,
+		RequestExplicitStop:  srv.requestExplicitStop,
+		ActiveWorkers:        deps.ActiveWorkers,
 		IPv6Loopback:         srv.listen6 != nil,
 	})
 	srv.http = &http.Server{
@@ -89,6 +94,9 @@ func NewWithDeps(cfg config.Config, log *slog.Logger, termMgr *terminal.Manager,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	primary := srv.router
+	if chat, ok := deps.Conversations.(interface{ StopChatWakes() }); ok {
+		srv.http.RegisterOnShutdown(chat.StopChatWakes)
+	}
 	if cfg.Pprof && cfg.Host == config.LoopbackHost {
 		profileCtx, cancelProfiles := context.WithCancel(context.Background())
 		srv.http.RegisterOnShutdown(cancelProfiles)
@@ -181,18 +189,24 @@ func (s *Server) Handler() http.Handler { return s.router }
 // running.json before serving and removes it on the way out. Run blocks until
 // shutdown is complete.
 func (s *Server) Run(ctx context.Context) error {
-	return s.run(ctx, nil)
+	return s.run(ctx, nil, nil)
 }
 
 // RunWithReady is Run with a callback invoked after the listener has been
 // published and its serving goroutine has started. The callback must return
 // promptly; it is intended for boot work that can safely continue while the
 // daemon serves read-only durable state.
-func (s *Server) RunWithReady(ctx context.Context, onReady func()) error {
-	return s.run(ctx, onReady)
+func (s *Server) RunWithReady(ctx context.Context, beforeServe func() error, onReady func()) error {
+	return s.run(ctx, beforeServe, onReady)
 }
 
-func (s *Server) run(ctx context.Context, onReady func()) error {
+func (s *Server) run(ctx context.Context, beforeServe func() error, onReady func()) error {
+	defer func() {
+		_ = s.listen.Close()
+		if s.listen6 != nil {
+			_ = s.listen6.Close()
+		}
+	}()
 	info := runfile.Info{
 		PID:                   os.Getpid(),
 		Port:                  s.boundPort(),
@@ -203,10 +217,6 @@ func (s *Server) run(ctx context.Context, onReady func()) error {
 		BrowserStreamAddress:  os.Getenv("AO_BROWSER_STREAM_ADDRESS"),
 	}
 	if err := runfile.Write(s.cfg.RunFilePath, info); err != nil {
-		_ = s.listen.Close()
-		if s.listen6 != nil {
-			_ = s.listen6.Close()
-		}
 		return errors.Errorf("write run-file: %w", err)
 	}
 	defer func() {
@@ -214,6 +224,11 @@ func (s *Server) run(ctx context.Context, onReady func()) error {
 			s.log.Warn("failed to remove run-file", "path", s.cfg.RunFilePath, "err", err)
 		}
 	}()
+	if beforeServe != nil {
+		if err := beforeServe(); err != nil {
+			return errors.Errorf("record host update readiness: %w", err)
+		}
+	}
 
 	serveErr := make(chan error, 1)
 	go func() {
@@ -300,3 +315,13 @@ func (s *Server) requestAgentShutdown(appRunID string) bool {
 
 // StopAgentsRequested records an explicit current-owner request to stop agents.
 func (s *Server) StopAgentsRequested() bool { return s.stopAgents.Load() }
+
+func (s *Server) requestForceStop() { s.forceStopWorkers.Store(true) }
+
+// ForceStopWorkersRequested reports whether forced worker termination was requested.
+func (s *Server) ForceStopWorkersRequested() bool { return s.forceStopWorkers.Load() }
+
+func (s *Server) requestExplicitStop() { s.explicitStop.Store(true) }
+
+// ExplicitStopRequested reports whether an explicit CLI daemon stop was requested.
+func (s *Server) ExplicitStopRequested() bool { return s.explicitStop.Load() }

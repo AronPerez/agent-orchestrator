@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
 )
 
@@ -26,6 +27,10 @@ func (conv *taskConversation) askedIn(msg taskMessage) (string, taskActivity) {
 		return "", taskActivity{}
 	}
 	question := conv.Activities[i]
+	return conv.questionTurn(question), question
+}
+
+func (conv *taskConversation) questionTurn(question taskActivity) string {
 	asked, askedStart := question.TurnID, time.Time{}
 	if asked == "" {
 		for _, turn := range conv.Turns {
@@ -34,7 +39,7 @@ func (conv *taskConversation) askedIn(msg taskMessage) (string, taskActivity) {
 			}
 		}
 	}
-	return asked, question
+	return asked
 }
 
 // isAnswer reports a message that answers a team request or a late question of
@@ -231,9 +236,16 @@ func (conv *taskConversation) standIn(sessionID string, latest int) (int, bool) 
 	return goal, true
 }
 
+func (act taskActivity) pendingRequest() bool {
+	if act.TurnID == "" && act.ActivityKind == "user_input" && domain.IsDecisionCardRequest(act.RequestID) {
+		return false
+	}
+	return (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending"
+}
+
 // waitsForUser reports a turn with an approval or question of its own still open.
 func (conv *taskConversation) waitsForUser(turnID string) bool {
 	return slices.ContainsFunc(conv.Activities, func(act taskActivity) bool {
-		return (act.ActivityKind == "approval" || act.ActivityKind == "user_input") && act.Status == "pending" && act.TurnID == turnID
+		return act.TurnID == turnID && act.pendingRequest()
 	})
 }

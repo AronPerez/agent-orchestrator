@@ -31,9 +31,54 @@ type lostReviewer struct {
 	next int
 	// stops counts the hosts the service asked to stop.
 	stops atomic.Int32
+	// stopErr is what those hosts answer, after onStop.
+	stopErr error
+	onStop  func()
+	// failedCommits counts the closes of the reviewer's work that still fail.
+	failedCommits atomic.Int32
+	onAppend      func(stored bool)
+	agent         func(*fakeConversation) ports.ChatConversation
+	ids           atomic.Uint64
+	// onReleasedList runs once the service has read which reviewers were given up.
+	onReleasedList func()
 }
 
-func newLostReviewer(t *testing.T) *lostReviewer {
+// errOnlyHostExited is a stop that found the host killed and its agent gone.
+var errOnlyHostExited = errors.New("the host was killed; its agent is gone")
+
+// failingCommits is the store with closes that fail when they are committed.
+type failingCommits struct {
+	*sqlite.Store
+	left *atomic.Int32
+	r    *lostReviewer
+}
+
+func (s failingCommits) ListReleasedReviewsWithOpenTurns(ctx context.Context) ([]string, error) {
+	ids, err := s.Store.ListReleasedReviewsWithOpenTurns(ctx)
+	if s.r.onReleasedList != nil {
+		s.r.onReleasedList()
+	}
+	return ids, err
+}
+
+func (s failingCommits) CleanupOwnedReviewControllerWork(ctx context.Context, reviewID, conversationID, generation string, now time.Time) (bool, error) {
+	if s.left.Add(-1) >= 0 {
+		return true, errors.New("the commit failed")
+	}
+	return s.Store.CleanupOwnedReviewControllerWork(ctx, reviewID, conversationID, generation, now)
+}
+
+func (s failingCommits) AppendReviewUserMessage(ctx context.Context, conversationID string, sessionID domain.SessionID, reviewID, generation string,
+	message domain.ConversationMessage, turnID string, now time.Time) (bool, error) {
+	if s.r.onAppend == nil {
+		return s.Store.AppendReviewUserMessage(ctx, conversationID, sessionID, reviewID, generation, message, turnID, now)
+	}
+	s.r.onAppend(false)
+	defer s.r.onAppend(true)
+	return s.Store.AppendReviewUserMessage(ctx, conversationID, sessionID, reviewID, generation, message, turnID, now)
+}
+
+func newLostReviewer(t *testing.T, options ...func(*lostReviewer)) *lostReviewer {
 	t.Helper()
 	r := &lostReviewer{t: t, st: openStore(t), log: &lockedLog{}}
 	now := time.Now().UTC()
@@ -41,31 +86,52 @@ func newLostReviewer(t *testing.T) *lostReviewer {
 		Harness: domain.ReviewerCodex, InterfaceMode: domain.ReviewerInterfaceChat, CreatedAt: now, UpdatedAt: now}); err != nil {
 		t.Fatal(err)
 	}
-	var ids atomic.Uint64
-	r.svc = chatsvc.New(chatsvc.Options{Store: r.st, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
-		NewID:            func() string { return fmt.Sprintf("lost-reviewer-%d", ids.Add(1)) },
-		StopProviderHost: func(context.Context, domain.SessionID) error { r.stops.Add(1); return nil },
-		Drivers: fakeRegistry{driver: fakeDriver{start: func(cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
-			if r.fail {
-				return nil, errors.New("the agent does not start")
-			}
-			conv := newFakeConversation()
-			conv.turnSeq = r.next
-			r.next += 10
-			conv.onSend = func(turn string) {
-				conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
-			}
-			if cfg.SessionID == testSession {
-				return detachingConversation{conv}, nil
-			}
-			r.conv = conv
-			return conv, nil
-		}}}})
+	for _, option := range options {
+		option(r)
+	}
+	r.serve()
 	t.Cleanup(func() { r.svc.StopAll(context.Background()) })
 	r.work(domain.SessionConversationOwner(testSession))
 	r.work(r.owner())
 	r.await(domain.TurnStateRunning)
 	return r
+}
+
+// serve starts a service over the reviewer's store.
+func (r *lostReviewer) serve() {
+	startAgent := func(host domain.SessionID) (ports.ChatConversation, error) {
+		if r.fail {
+			return nil, errors.New("the agent does not start")
+		}
+		conv := newFakeConversation()
+		conv.turnSeq = r.next
+		r.next += 10
+		conv.onSend = func(turn string) {
+			conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn})
+		}
+		if host == testSession {
+			return detachingConversation{conv}, nil
+		}
+		r.conv = conv
+		if r.agent != nil {
+			return r.agent(conv), nil
+		}
+		return conv, nil
+	}
+	r.svc = chatsvc.New(chatsvc.Options{Store: failingCommits{Store: r.st, left: &r.failedCommits, r: r}, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
+		NewID: func() string { return fmt.Sprintf("lost-reviewer-%d", r.ids.Add(1)) },
+		StopProviderHost: func(context.Context, domain.SessionID) error {
+			r.stops.Add(1)
+			if r.onStop != nil {
+				r.onStop()
+			}
+			return r.stopErr
+		},
+		OnlyHostExited: func(err error) bool { return errors.Is(err, errOnlyHostExited) },
+		Drivers: fakeRegistry{driver: fakeDriver{
+			start:  func(cfg ports.ChatStartConfig) (ports.ChatConversation, error) { return startAgent(cfg.SessionID) },
+			resume: func(cfg ports.ChatResumeConfig) (ports.ChatConversation, error) { return startAgent(cfg.SessionID) },
+		}}})
 }
 
 func (r *lostReviewer) owner() domain.ConversationOwner {

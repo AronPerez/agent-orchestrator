@@ -236,7 +236,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		intakeRepo: intake.repo ?? "",
 		intakeAssignee: intake.assignee ?? "",
 		intakeLabel: intake.label ?? "",
-		...(asOrchestrator ? { projectName: project.name, digestEnabled: config.digest?.enabled ?? false, workersMayStartWorkers: config.workersMayStartWorkers ?? false } : {}),
+		...(asOrchestrator ? { projectName: project.name, digestEnabled: config.digest?.enabled ?? false, workersMayStartWorkers: config.workersMayStartWorkers ?? false, reviewQuestion: !config.reviewQuestionOff } : {}),
 	};
 	const activeOrchestrator = newestActiveOrchestrator(workspace?.sessions ?? []);
 	const agentsQuery = useAgentReadinessQuery(true, hostId);
@@ -347,6 +347,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		if (asOrchestrator) {
 			next.digest = blankToUndefined({ ...config.digest, enabled: values.digestEnabled || undefined });
 			next.workersMayStartWorkers = values.workersMayStartWorkers || undefined;
+			next.reviewQuestionOff = values.reviewQuestion === false || undefined;
 		}
 		const selectionChanged = values.orchestratorAgent !== baseline.orchestratorAgent || values.orchestratorModel !== baseline.orchestratorModel;
 		if (selectionChanged && (hostId ? remoteProjectQuery.isPending || remoteProjectQuery.error : workspaceQuery.isPending || workspaceQuery.error)) {
@@ -453,7 +454,7 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
 		supportsExplicitReserved={supportsExplicitReserved}
-		look={asOrchestrator ? (nameField) => <OrchestratorLookSettings nameField={nameField} projectId={projectId} target={hostId ? { hostId } : {}} name={project.identity?.name ?? project.name} look={project.identity?.color} /> : undefined}
+		look={asOrchestrator ? (nameField) => <OrchestratorLookSettings nameField={nameField} projectId={projectId} target={hostId ? { hostId } : {}} look={project.identity?.color} /> : undefined}
 		objective={asOrchestrator ? <OrchestratorObjectiveSettings projectId={projectId} target={hostId ? { hostId } : {}} identity={project.identity} onSaved={() => void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) })} /> : undefined}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}
 		generalExtra={workspace && importableProject(workspace) ? <SettingsSection title={t("sessionImport.settingsTitle")} grouped>

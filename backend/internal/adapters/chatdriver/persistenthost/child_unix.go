@@ -36,24 +36,8 @@ func killProviderProcess(_ context.Context, cmd *exec.Cmd) error {
 
 // endProviderGroup ends a killed host's agent group and reports whether it is proven gone.
 func endProviderGroup(pid int, record string) bool {
-	boot, start, ok := strings.Cut(record, " ")
-	current, err := currentBootIdentity()
-	if !ok || err != nil {
-		return false
-	}
-	if priorBootIdentity(boot, current) {
-		return true // The reboot ended the group, and its numbers are in use again.
-	}
-	// kill(-1) would signal every process of the user.
-	if pid <= 1 {
-		return false
-	}
-	if providerGroupEmpty(pid) {
-		return true
-	}
-	if leader := processStartTime(pid); leader != start {
-		// Another start: a pid naming a group is never reused, so ours is empty. No leader: unprovable.
-		return leader != ""
+	if gone, leads := providerGroupGone(pid, record); gone || !leads {
+		return gone
 	}
 	if err := aoprocess.TerminateGroup(pid, 2*time.Second); err != nil {
 		return false
@@ -64,6 +48,29 @@ func endProviderGroup(pid int, record string) bool {
 		}
 	}
 	return true
+}
+
+// providerGroupGone reports, signalling nothing, whether the recorded agent group is proven gone, and
+// if not, whether its leader still runs.
+func providerGroupGone(pid int, record string) (gone, leads bool) {
+	boot, start, ok := strings.Cut(record, " ")
+	current, err := currentBootIdentity()
+	if !ok || err != nil {
+		return false, false
+	}
+	if priorBootIdentity(boot, current) {
+		return true, false // The reboot ended the group, and its numbers are in use again.
+	}
+	// kill(-1) would signal every process of the user.
+	if pid <= 1 {
+		return false, false
+	}
+	if providerGroupEmpty(pid) {
+		return true, false
+	}
+	leader := processStartTime(pid)
+	// Another start: a pid naming a group is never reused, so ours is empty. No leader: unprovable.
+	return leader != "" && leader != start, leader == start
 }
 
 // ownProcessGroup is this service's process group.

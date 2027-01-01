@@ -326,7 +326,7 @@ func (m *Manager) applyPRObservation(ctx context.Context, id domain.SessionID, o
 				if o.URL != "" && review.URL == "" {
 					msg += "\nPR: " + domain.SanitizeControlChars(o.URL)
 				}
-				nudges = append(nudges, pendingNudge{key: "review:" + o.URL + ":" + review.ID, sig: string(review.State), msg: msg, maxAttempts: reviewMaxNudge,
+				nudges = append(nudges, pendingNudge{key: reviewNudgeKey(o.URL, review.ID), sig: string(review.State), msg: msg, maxAttempts: reviewMaxNudge,
 					fb: base.with(deliverytelemetry.FeedbackChangesRequested, review.SubmittedAt)})
 			}
 		}
@@ -542,7 +542,15 @@ func (m *Manager) terminateCompletedSession(ctx context.Context, id domain.Sessi
 		return errors.Errorf("terminate completed session %s: session terminator is not configured", id)
 	}
 	before, live := m.liveBeforeEnd(ctx, id)
-	terminated, err := terminator.KillMerged(ctx, id, owner)
+	var (
+		terminated bool
+		err        error
+	)
+	if guarded, ok := terminator.(mergedKillGuard); ok {
+		terminated, err = guarded.KillMergedIf(ctx, id, owner, m.mergeArchiveAllowed)
+	} else {
+		terminated, err = terminator.KillMerged(ctx, id, owner)
+	}
 	// Cleanup can fail after the terminal write; the row decides whether the
 	// session ended (the report is claimed once per termination).
 	if terminated {
@@ -1393,6 +1401,7 @@ func (m *Manager) sendOnce(ctx context.Context, id domain.SessionID, prURL, key,
 		// An older queued notice must not bring this one back.
 		delete(m.react.owed, key)
 	}
+	m.react.recordToldLocked(key, id)
 	if strings.HasPrefix(key, "ci:") {
 		delete(m.react.ciResend, prURL)
 	}

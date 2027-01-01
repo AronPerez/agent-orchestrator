@@ -472,10 +472,11 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 		setLaunchRevision((revision) => revision + 1);
 	};
 	const chooseManager = (manager?: string) => void navigate({ to: pagePath, search: { project: projectId, host: hostId, manager }, replace: true });
-	// The text of a send goes back to the manager it was for, or to none. After it waited above a free box, a manager picked since stays.
-	const restoreManager = useLatestCallback((sent: SentWith, waited: boolean) => {
+	const restoreTarget = useLatestCallback((sent: SentWith, waited: boolean) => {
+		if (report || sent.projectId !== projectId) return;
+		if (sent.folder === null || typeof sent.folder === "string") folder.restore(sent.folder, waited);
 		const manager = waited ? managerId ?? sent.managerId : sent.managerId;
-		if (!report && sent.projectId === projectId && manager !== managerId) chooseManager(manager);
+		if (manager !== managerId) chooseManager(manager);
 	});
 	const { check: launchCheck, showStarted } = useLaunchCheck({
 		hostId,
@@ -493,7 +494,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 			resolveLaunch(clientMessageId);
 		},
 		clearGoal,
-		restoreManager,
+		restoreTarget,
 		onNeverStarted: (clientMessageId) => setLostSend((lost) => lost?.id === clientMessageId ? { ...lost, neverStarted: true } : lost),
 	});
 
@@ -698,7 +699,7 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 			}
 			if (!mounted.current || !taskRef.current.canSubmit) {
 				if (mounted.current && !saved && !live.terminal && !live.report && !taskRef.current.isCloudProject && targetRef.current.hostId === target.hostId) {
-					restoreManager(live, false);
+					restoreTarget(live, false);
 				}
 				// The composer shows this reason with the returned brief, so the notice below steps aside.
 				setReportedLoadError(taskRef.current.remoteLoadError);
@@ -1055,6 +1056,8 @@ export function NewChatPage({ projectId, hostId, report, managerId, home = false
 				assetBaseUrl={remoteBase}
 				assetSessionId={preparedId ?? ""}
 				remoteHostId={hostId}
+				startsInCloud={task.isCloudProject}
+				startsInProjectId={projectId}
 				// The pending launch below tracks its own unanswered send.
 				parkUnsentSends={false}
 				// The session is titled after its brief, so the tab already reads that way.
@@ -1450,7 +1453,7 @@ function NewChatProjectPicker({ orchestrators, projectId, hostId, disabled, onCh
 	const current = selected?.project ?? projects.find((project) => project.id === projectId && project.hostId === hostId);
 	const selectedProjectName = selected?.label ?? current?.name ?? t(orchestrators ? "newTask.selectOrchestrator" : "newTask.selectProject");
 	const machineLabel = (id: string) => labelForHost(id) ?? savedHost(id)?.label ?? id;
-	const hostLabel = hostId ? machineLabel(hostId) : undefined;
+	const hostLabel = hostId ? machineLabel(hostId) : savedHosts.length > 0 && selected?.machine === LOCAL_HOST ? t("remote.thisComputer") : undefined;
 	const requestCreateProject = useUiStore((state) => state.requestCreateProject);
 	const requestCreateProjectOn = useUiStore((state) => state.requestCreateProjectOn);
 	const projectAvatars = useProjectAvatars(orchestrators ? [] : projects);
@@ -1553,7 +1556,7 @@ const FOLDER_ID_SHAPE = /^fld_[0-9a-f]{12}$/u;
 
 function folderChoiceOf(request: string | undefined, folders: readonly ListedFolder[]): FolderChoice {
 	if (!request) return null;
-	return folders.some((folder) => folder.id === request) ? { id: request } : { name: request };
+	return FOLDER_ID_SHAPE.test(request) || folders.some((folder) => folder.id === request) ? { id: request } : { name: request };
 }
 
 /**
@@ -1566,26 +1569,31 @@ function useNewChatFolder(projectId: string, hostId: string | undefined, enabled
 	const remote = useRemoteWorkspaces().data;
 	const project = (hostId ? remote : local)?.find((workspace) => workspace.id === projectId && workspace.hostId === hostId);
 	const projectFound = Boolean(project);
-	const projectKind = project?.kind;
+	const { cloudOrgId, kind: projectKind, shared, standaloneAgent } = project ?? {};
 	const sidebarShowsFolders = useLeftSidebarV2Enabled() && enabled;
 	const scope = useMemo((): FolderScope | null => {
 		if (!sidebarShowsFolders) return null;
 		if (projectId === STANDALONE_WORKSPACE_ID) return { key: sessionUiKey(STANDALONE_WORKSPACE_ID, hostId), projectId: STANDALONE_WORKSPACE_ID, hostId };
 		if (!projectFound) return null;
-		return folderScope({ id: projectId, hostId, kind: projectKind });
-	}, [hostId, projectFound, projectId, projectKind, sidebarShowsFolders]);
+		return folderScope({ cloudOrgId, id: projectId, hostId, kind: projectKind, shared, standaloneAgent });
+	}, [cloudOrgId, hostId, projectFound, projectId, projectKind, shared, sidebarShowsFolders, standaloneAgent]);
 	const folders = useProjectFolders(scope);
 	const lastOpenSessionKey = useUiStore((state) => state.lastOpenSessionKey);
-	const [pick, setPick] = useState<{ scopeKey: string; choice: FolderChoice }>();
+	const [pick, setPick] = useState<{ scopeKey: string; choice: FolderChoice | string }>();
 	const [held, setHeld] = useState(false);
 	const suggested = lastOpenSessionKey ? folders?.find((each) => each.sessionKeys.includes(lastOpenSessionKey)) : undefined;
-	const picked: FolderChoice = scope && pick?.scopeKey === scope.key ? pick.choice : suggested && !held ? { id: suggested.id } : null;
+	const selected = scope && pick?.scopeKey === scope.key ? pick.choice : suggested && !held ? { id: suggested.id } : null;
+	const picked = typeof selected === "string" ? folderChoiceOf(selected, folders ?? []) : selected;
 	const pickedId = picked && "id" in picked ? picked.id : undefined;
 	const choice = pickedId && !folders?.some((each) => each.id === pickedId) ? null : picked;
 	return {
 		folders,
 		choice,
 		request: choice ? ("id" in choice ? choice.id : choice.name) : undefined,
+		restore: (request: string | null, waited: boolean) => {
+			const scopeKey = sessionUiKey(projectId, hostId);
+			setPick((current) => waited && current?.scopeKey === scopeKey ? current : { scopeKey, choice: request });
+		},
 		choose: (next: FolderChoice) => {
 			if (scope) setPick({ scopeKey: scope.key, choice: next });
 		},
@@ -1622,7 +1630,7 @@ function NewChatFolderPicker({ folders, choice, disabled, onChange }: { folders:
 				menuClassName="max-h-72 w-48"
 				triggerVariant="ghost"
 				// oxlint-disable-next-line shadcn/require-static-classes -- the tray's shared pill (TRIGGER_CLASS), as on the project picker beside it
-				triggerClassName={cn(TRIGGER_CLASS, "w-fit shrink-0")}
+				triggerClassName={cn(TRIGGER_CLASS, "max-w-fit grow basis-3/4")}
 				showCaret={false}
 				action={{
 					label: t("shell.newFolder"),

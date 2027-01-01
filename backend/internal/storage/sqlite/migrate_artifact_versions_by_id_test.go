@@ -3,10 +3,14 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -16,6 +20,7 @@ import (
 
 	"github.com/pressly/goose/v3"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/daemonmeta"
 	"github.com/aoagents/agent-orchestrator/backend/internal/datadirlock"
 	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
 )
@@ -387,7 +392,7 @@ func TestOpenUnderLockReclaimsPreviousBuildStaging(t *testing.T) {
 }
 
 func TestTrackedUpdateCopyExpiry(t *testing.T) {
-	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+	if !updateCopyIdentitySupported {
 		t.Skip("durable file identity unavailable on this platform")
 	}
 	const build = "fixture 1"
@@ -399,6 +404,8 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		otherBuild bool
 		olderLock  bool
 		replace    bool
+		managed    bool
+		unfinished bool
 		expires    bool
 	}{
 		{name: "just protected", age: 7*24*time.Hour - time.Second},
@@ -408,13 +415,45 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 		{name: "intervening build", age: 8 * 24 * time.Hour, otherBuild: true},
 		{name: "older build leaves SQLite unchanged", age: 8 * 24 * time.Hour, olderLock: true},
 		{name: "replacement copy", age: 8 * 24 * time.Hour, replace: true},
+		{name: "finished managed update", age: 8 * 24 * time.Hour, managed: true, expires: true},
+		{name: "unfinished managed update", age: 8 * 24 * time.Hour, managed: true, unfinished: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.managed && !tc.unfinished && !hostUpdateRestoreSupported {
+				t.Skip("managed updates cannot finish on this platform")
+			}
 			dataDir := t.TempDir()
 			db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
 			seedArtifactVersionsByPath(t, db)
 			if err := db.Close(); err != nil {
 				t.Fatal(err)
+			}
+			var update *HostUpdateStartup
+			if tc.managed {
+				data, err := filepath.EvalSymlinks(dataDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				release := filepath.Join(data, "releases", "20261231000000-1")
+				binary := releaseExecutable(release)
+				if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binary, []byte("fixture executable"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				stamp, err := statUpdateCopyFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				update = &HostUpdateStartup{
+					release: release,
+					record:  hostUpdateRecord{DataDir: data, Candidate: stamp},
+					state:   hostUpdateState{PID: os.Getpid()},
+				}
+				if err := writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), update.record, false); err != nil {
+					t.Fatal(err)
+				}
 			}
 			boot := func(build string, now time.Time, wantBytes int64, clean bool) {
 				t.Helper()
@@ -427,7 +466,7 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				store, err := Open(dataDir)
+				store, err := update.OpenStore(dataDir, false, lock)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -436,6 +475,11 @@ func TestTrackedUpdateCopyExpiry(t *testing.T) {
 						_ = store.Close()
 					}
 				}()
+				if !tc.unfinished {
+					if err := update.ReadyToServe(); err != nil {
+						t.Fatal(err)
+					}
+				}
 				bytes, err := startup.Healthy(now)
 				if err != nil || bytes != wantBytes {
 					t.Fatalf("healthy removed %d bytes, %v, want %d", bytes, err, wantBytes)
@@ -528,7 +572,7 @@ func TestProtectedUpdateCopyRollsBackWithConversationHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := Open(dataDir)
+		store, err := OpenWithDataDirLock(dataDir, false, lock)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -651,8 +695,820 @@ func TestOpenChangesNothingWhenTheDatabaseCopyFails(t *testing.T) {
 	}
 }
 
-func TestOpenMakesNoCopyWithoutArtifactVersions(t *testing.T) {
-	for name, version := range map[string]int64{"new database": 0, "before artifacts": 180, "no versions yet": artifactVersionsByIDMigration(t) - 1} {
+func TestHostUpdateRestoreKeepsConvertedDatabase(t *testing.T) {
+	if !hostUpdateRestoreSupported {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	dataDir := t.TempDir()
+	path := filepath.Join(dataDir, "ao.db")
+	db := openRawDatabase(t, path)
+	mustExec(t, db, `CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('before update')`)
+	backup, err := copyDatabase(t.Context(), db, databaseCopyPath(dataDir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, `UPDATE fixture SET value = 'after migration'`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	files, err := updateDatabaseFiles(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(t.TempDir(), "20260101000000-1")
+	if err := os.Mkdir(release, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	update := &HostUpdateStartup{
+		release: release, record: hostUpdateRecord{DataDir: dataDir},
+		state: hostUpdateState{Snapshot: updateCopyReceipt{Name: filepath.Base(backup)}, Ledger: "no-ledger", Failed: files},
+	}
+	if err := update.restoreDatabase(t.Context()); err != nil {
+		t.Fatalf("restore failed update: %v", err)
+	}
+	update.state.Restored = false
+	if err := update.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := &HostUpdateStartup{release: release, record: update.record}
+	if err := readHostUpdateFile(restarted.statePath(), &restarted.state); err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.restoreDatabase(t.Context()); err != nil {
+		t.Fatalf("resume after exchange before the restored marker: %v", err)
+	}
+	if !restarted.state.Restored {
+		t.Fatal("recovery did not complete its durable marker")
+	}
+	for file, want := range map[string]string{path: "before update", update.state.Converted: "after migration", backup: "before update"} {
+		uri := url.URL{Path: file}
+		reader, err := sql.Open("sqlite", "file:"+uri.EscapedPath()+"?mode=ro&immutable=1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = reader.Close() })
+		var got string
+		if err := reader.QueryRow(`SELECT value FROM fixture`).Scan(&got); err != nil || got != want {
+			t.Fatalf("%s: got %q, %v, want %q", file, got, err, want)
+		}
+	}
+}
+
+func TestManagedUpdateSnapshotRetention(t *testing.T) {
+	if !hostUpdateRestoreSupported {
+		t.Skip("durable file identity unavailable on this platform")
+	}
+	for _, scenario := range []string{"second ready", "second receipt fails", "second restored", "cleanup interrupted", "prior unresolved", "prior restore in progress"} {
+		t.Run(scenario, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			dataDir := filepath.Join(root, "data")
+			if err := os.Mkdir(dataDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			dbPath := filepath.Join(dataDir, "ao.db")
+			db := openRawDatabase(t, dbPath)
+			mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('before first')`)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Release() }()
+
+			newAttempt := func(name string) *HostUpdateStartup {
+				release := filepath.Join(root, "releases", name)
+				binary := releaseExecutable(release)
+				if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(binary, []byte("fixture executable"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				stamp, err := statUpdateCopyFile(binary)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return &HostUpdateStartup{
+					release: release,
+					record:  hostUpdateRecord{DataDir: dataDir, Candidate: stamp},
+					state:   hostUpdateState{PID: os.Getpid()},
+				}
+			}
+			first := newAttempt("20261230000000-1")
+			if err := writeHostUpdateFile(filepath.Join(first.release, hostUpdateRecordName), first.record, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := first.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "prior unresolved":
+			case "prior restore in progress":
+				first.state.Converted = "fixture restore in progress"
+				if err := first.saveState(); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				if err := first.ReadyToServe(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db = openRawDatabase(t, dbPath)
+			mustExec(t, db, `UPDATE fixture SET value = 'before second'`)
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			untracked := filepath.Join(filepath.Dir(first.snapshotPath()), "ao-before-update-untracked.db")
+			if err := os.WriteFile(untracked, []byte("untracked"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			second := newAttempt("20261231000000-2")
+			second.record.PreviousPath, second.record.Previous = first.release, first.record.Candidate
+			if scenario == "second receipt fails" {
+				if err := os.Mkdir(second.statePath(), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err == nil {
+					t.Fatal("published a tracking receipt despite failing to save the attempt")
+				}
+				current, err := readUpdateCopyReceipt(filepath.Dir(first.snapshotPath()))
+				if err != nil || !current.identifies(first.state.Snapshot) {
+					t.Fatalf("first receipt was replaced: %v", err)
+				}
+				if err := first.verifySnapshot(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err := second.snapshotBeforeOpeningWriter(t.Context(), dataDir, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := first.verifySnapshot(t.Context()); err != nil {
+				t.Fatalf("previous snapshot unavailable before second readiness: %v", err)
+			}
+			switch scenario {
+			case "second restored":
+				db = openRawDatabase(t, dbPath)
+				mustExec(t, db, `UPDATE fixture SET value = 'after second'`)
+				if err := db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.RecordFailure(); err != nil {
+					t.Fatal(err)
+				}
+				if err := second.restoreDatabase(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				var got string
+				if err := openRawDatabase(t, dbPath).QueryRow(`SELECT value FROM fixture`).Scan(&got); err != nil || got != "before second" {
+					t.Fatalf("restored wrong snapshot: %q, %v", got, err)
+				}
+			case "cleanup interrupted":
+				second.state.Ready = true
+				if err := second.saveState(); err != nil {
+					t.Fatal(err)
+				}
+				retry := &HostUpdateStartup{release: second.release, record: second.record}
+				if err := readHostUpdateFile(retry.statePath(), &retry.state); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					if err := retry.pruneSupersededCopy(); err != nil {
+						t.Fatal(err)
+					}
+				}
+			default:
+				if err := second.ReadyToServe(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = os.Lstat(first.snapshotPath())
+			if scenario == "second ready" || scenario == "cleanup interrupted" {
+				if !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("resolved previous snapshot was not removed: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("protected previous snapshot was removed: %v", err)
+			}
+			if err := second.verifySnapshot(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if content, err := os.ReadFile(untracked); err != nil || string(content) != "untracked" {
+				t.Fatalf("untracked snapshot changed: %v", err)
+			}
+		})
+	}
+}
+
+func TestCompletedHostUpdatePermitsOrdinaryStartup(t *testing.T) {
+	if !hostUpdateRestoreSupported {
+		t.Skip("requires host update file identity")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := filepath.Join(root, "releases", "20261231000000-1")
+	binary := releaseExecutable(release)
+	if err := os.MkdirAll(filepath.Dir(binary), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binary, []byte("changed executable"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record := hostUpdateRecord{DataDir: filepath.Join(root, "previous-data"), Build: "prior build"}
+	if err := writeHostUpdateFile(filepath.Join(release, hostUpdateRecordName), record, false); err != nil {
+		t.Fatal(err)
+	}
+	state := &HostUpdateStartup{release: release, state: hostUpdateState{Ready: true}}
+	if err := state.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if update, err := BeginHostUpdate(binary, root, nil); update != nil || err != nil {
+		t.Fatalf("completed attempt blocks ordinary startup: %v", err)
+	}
+	if _, err := loadHostUpdate(binary, root, false); err == nil {
+		t.Fatal("recovery accepted mismatched completed attempt")
+	}
+	state.state.Ready = false
+	if err := state.saveState(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BeginHostUpdate(binary, root, nil); err == nil {
+		t.Fatal("pending attempt accepted another data directory")
+	}
+}
+
+func TestHostUpdatePreviousProcessIdentity(t *testing.T) {
+	pid := os.Getpid()
+	start := hostUpdateProcessStart(pid)
+	if start.IsZero() {
+		t.Skip("current process birth time unavailable")
+	}
+	record := hostUpdateRecord{PreviousPID: pid, PreviousBorn: start}
+	if record.previousProcessExited() {
+		t.Fatal("verified live previous process was treated as exited")
+	}
+	record.PreviousBorn = start.Add(-time.Hour)
+	if !record.previousProcessExited() {
+		t.Fatal("reused PID blocked upgrade")
+	}
+}
+
+func TestHostUpdatePreWriterOnlyAllowsEmptyWAL(t *testing.T) {
+	if !hostUpdateRestoreSupported {
+		t.Skip("requires host update file identity")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ao.db")
+	if err := os.WriteFile(path, []byte("unchanged database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := &HostUpdateStartup{
+		record: hostUpdateRecord{DataDir: dir},
+		state:  hostUpdateState{BeforeWriter: true, Initial: initial},
+	}
+	write := func(wal string) {
+		t.Helper()
+		if err := os.WriteFile(path+"-wal", []byte(wal), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		files, err := updateDatabaseFiles(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		update.state.Failed = files
+	}
+	write("")
+	if !update.unchangedBeforeWriter() {
+		t.Fatal("an empty WAL prevented release-only recovery")
+	}
+	update.state.Failed = nil
+	if !update.unchangedBeforeWriter() {
+		t.Fatal("interruption before recording failure prevented release-only recovery")
+	}
+	update.state.BeforeWriter = false
+	if update.unchangedBeforeWriter() {
+		t.Fatal("possible writer startup allowed release-only recovery")
+	}
+	update.state.BeforeWriter = true
+	write("nonempty WAL")
+	if update.unchangedBeforeWriter() {
+		t.Fatal("an unverified WAL allowed release-only recovery")
+	}
+	update.state.Failed = nil
+	if update.unchangedBeforeWriter() {
+		t.Fatal("interruption with an unverified WAL allowed release-only recovery")
+	}
+}
+
+func TestHostUpdateExitBeforeStartupReceipt(t *testing.T) {
+	update := &HostUpdateStartup{state: hostUpdateState{PreparedOnly: true}}
+	if !update.candidateExited(0, true) {
+		t.Fatal("installer stopped its service before a startup receipt could be written")
+	}
+	if update.candidateExited(0, false) || update.candidateExited(os.Getpid(), false) {
+		t.Fatal("unverified desktop candidate exit allowed recovery")
+	}
+	update.state.PreparedOnly = false
+	if update.candidateExited(0, true) {
+		t.Fatal("an incomplete existing startup receipt allowed recovery")
+	}
+}
+
+func TestStoppedSelectedHostRecoversBeforeWriter(t *testing.T) {
+	if !hostUpdateRestoreSupported {
+		t.Skip("requires host update file identity")
+	}
+	if daemonmeta.BuildIdentity() == "" {
+		t.Skip("fixture requires an exact build stamp")
+	}
+	for _, scenario := range []string{"stopped predecessor", "missing candidate", "nonexecutable candidate"} {
+		t.Run(scenario, func(t *testing.T) {
+			testPreparedHostRecovery(t, scenario)
+		})
+	}
+}
+
+func testPreparedHostRecovery(t *testing.T, scenario string) {
+	t.Helper()
+	host, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	previous := filepath.Join(host, "releases", "20260101000000-101")
+	candidate := filepath.Join(host, "releases", "20260101000001-102")
+	for _, release := range []string{previous, candidate} {
+		exe := releaseExecutable(release)
+		if err := os.MkdirAll(filepath.Dir(exe), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exe, []byte("#!/bin/sh\nexit 19\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	current := filepath.Join(host, "current")
+	if err := os.Symlink(previous, current); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(host, ".install.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dataDir, "ao.db")
+	db := openRawDatabase(t, dbPath)
+	mustExec(t, db, `CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES ('old data')`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exe := releaseExecutable(candidate)
+	if unsupported, err := RecordHostUpdate(exe, dataDir, "", 0, true); err != nil || unsupported {
+		t.Fatalf("prepare with stopped previous release: unsupported=%t err=%v", unsupported, err)
+	}
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(candidate, current); err != nil {
+		t.Fatal(err)
+	}
+	runFile := filepath.Join(dataDir, "running.json")
+	var recovery HostUpdateRecovery
+	switch scenario {
+	case "stopped predecessor":
+		child := exec.CommandContext(t.Context(), exe)
+		if err := child.Run(); child.ProcessState == nil || child.ProcessState.ExitCode() != 19 {
+			t.Fatalf("candidate did not exit before writer startup: %v", err)
+		}
+		recovery, err = RestoreHostUpdate(t.Context(), exe, dataDir, runFile, child.Process.Pid, false)
+	default:
+		helper := filepath.Join(host, "packaged-ao")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 19\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if scenario == "missing candidate" {
+			if err := os.Remove(exe); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.Chmod(exe, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := RestorePreparedHostUpdate(t.Context(), helper, candidate, dataDir, runFile, os.Getpid(), false); err == nil {
+			t.Fatal("a live candidate was eligible for release-only recovery")
+		}
+		recovery, err = RestorePreparedHostUpdate(t.Context(), helper, candidate, dataDir, runFile, 0, false)
+	}
+	if err != nil || recovery.PreviousExecutable != releaseExecutable(previous) || recovery.ConvertedDatabase != "" {
+		t.Fatalf("release-only recovery: %+v, %v", recovery, err)
+	}
+	selected, err := filepath.EvalSymlinks(current)
+	if err != nil || selected != previous {
+		t.Fatalf("current release = %q, %v", selected, err)
+	}
+	after, err := os.ReadFile(dbPath)
+	if err != nil || !slices.Equal(before, after) {
+		t.Fatalf("release-only recovery touched the SQLite file: %v", err)
+	}
+}
+
+func TestHostUpdateRecoversAbruptWriterExit(t *testing.T) {
+	const fixtureEnv = "AO_TEST_ABRUPT_HOST_UPDATE_ROOT"
+	if root := os.Getenv(fixtureEnv); root != "" {
+		runAbruptHostWriter(t, root)
+		return
+	}
+	if !hostUpdateRestoreSupported {
+		t.Skip("requires host update file identity")
+	}
+	if daemonmeta.BuildIdentity() == "" {
+		t.Skip("fixture requires an exact build stamp")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := filepath.Join(root, "releases", "20260102000000-102")
+	previous := filepath.Join(root, "releases", "20260101000000-101")
+	for _, release := range []string{previous, candidate} {
+		if err := os.MkdirAll(filepath.Dir(releaseExecutable(release)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prior := releaseExecutable(previous)
+	if err := os.WriteFile(prior, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.Open(os.Args[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = source.Close() }()
+	exe := releaseExecutable(candidate)
+	binary, err := os.OpenFile(exe, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, copyErr := io.Copy(binary, source)
+	if err := errors.Join(copyErr, binary.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".install.lock"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "data")
+	if err := os.Mkdir(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db := openMigratedDatabaseCopyAt(t, dataDir, artifactVersionsByIDMigration(t)-1, pragmas)
+	mustExec(t, db, `CREATE TABLE recovery_fixture (value TEXT); INSERT INTO recovery_fixture VALUES ('before update')`)
+	oldLedger, err := migrationLedgerDigest(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	previousChild := exec.CommandContext(t.Context(), prior)
+	if err := previousChild.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if unsupported, err := RecordHostUpdate(exe, dataDir, prior, previousChild.Process.Pid, true); err != nil || unsupported {
+		t.Fatalf("prepare fixture update: unsupported=%t err=%v", unsupported, err)
+	}
+	current := filepath.Join(root, "current")
+	if err := os.Symlink(candidate, current); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var output strings.Builder
+	child := exec.CommandContext(ctx, exe, "-test.run=^TestHostUpdateRecoversAbruptWriterExit$")
+	child.Env = append(os.Environ(), fixtureEnv+"="+root)
+	child.Stdout, child.Stderr = &output, &output
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stdin.Close() }()
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if child.ProcessState == nil {
+			_ = child.Process.Kill()
+			_ = child.Wait()
+		}
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(root, "committed")); err == nil {
+			break
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+			_ = child.Wait()
+			t.Fatalf("candidate never committed before readiness: %v\n%s", ctx.Err(), output.String())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	runFile := filepath.Join(dataDir, "running.json")
+	if _, err := RestoreHostUpdate(t.Context(), exe, dataDir, runFile, child.Process.Pid, false); err == nil {
+		t.Fatal("recovery accepted the live candidate")
+	}
+	if err := child.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Wait(); err == nil || child.ProcessState.ExitCode() != -1 {
+		t.Fatalf("expected abrupt candidate death: %v", err)
+	}
+	var state hostUpdateState
+	if err := readHostUpdateFile(filepath.Join(candidate, hostUpdateStateName), &state); err != nil {
+		t.Fatal(err)
+	}
+	if state.BeforeWriter || state.Ready || len(state.Failed) != 0 || state.Snapshot.Name == "" || state.PID != child.Process.Pid {
+		t.Fatalf("fixture did not stop in the expected startup phase: %+v", state)
+	}
+	if _, err := RestorePreparedHostUpdate(t.Context(), source.Name(), candidate, dataDir, runFile, child.Process.Pid, false); err == nil {
+		t.Fatal("release-only recovery accepted a candidate that opened the writer")
+	}
+	recovery, err := RestoreHostUpdate(t.Context(), exe, dataDir, runFile, child.Process.Pid, false)
+	if err != nil || recovery.PreviousExecutable != prior || recovery.ConvertedDatabase == "" {
+		t.Fatalf("abrupt writer recovery: %+v, %v", recovery, err)
+	}
+	if selected, err := filepath.EvalSymlinks(current); err != nil || selected != previous {
+		t.Fatalf("prior release was not selected: %q, %v", selected, err)
+	}
+	db = openRawDatabase(t, filepath.Join(dataDir, "ao.db"))
+	if restored, err := migrationLedgerDigest(t.Context(), db); err != nil || restored != oldLedger {
+		t.Fatalf("prior migration ledger was not restored: %q, %v", restored, err)
+	}
+	converted, err := sql.Open("sqlite", "file:"+(&url.URL{Path: recovery.ConvertedDatabase}).EscapedPath()+"?mode=ro&immutable=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = converted.Close() }()
+	var value string
+	if err := converted.QueryRow(`SELECT value FROM recovery_fixture`).Scan(&value); err != nil || value != "committed by candidate" {
+		t.Fatalf("converted data was not retained: %q, %v", value, err)
+	}
+}
+
+func runAbruptHostWriter(t *testing.T, root string) {
+	t.Helper()
+	dataDir := filepath.Join(root, "data")
+	lock, err := datadirlock.Acquire(t.Context(), dataDir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Release() }()
+	update, err := BeginHostUpdate(os.Args[0], dataDir, lock)
+	if err != nil || update == nil {
+		t.Fatalf("begin update: %v", err)
+	}
+	store, err := update.OpenStore(dataDir, false, lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	db := openRawDatabase(t, filepath.Join(dataDir, "ao.db"))
+	mustExec(t, db, `UPDATE recovery_fixture SET value = 'committed by candidate'`)
+	if err := os.WriteFile(filepath.Join(root, "committed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+}
+
+func TestUnmanagedRetryReusesOnlyTheSameDatabaseGeneration(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	dir := t.TempDir()
+	db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
+	mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original')`)
+	files, err := updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := updateCopyReceipt{
+		SourceDB: files[""], RetryBuild: "fixture build", RetryLedger: "no-ledger", RetryWAL: committedCopyWAL(files["-wal"]),
+	}
+	path, err := copyDatabase(t.Context(), db, databaseCopyPath(dir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
+		t.Fatal(err)
+	}
+	original, exact := verifiedPendingCopy(t.Context(), dir, source)
+	if !exact {
+		t.Fatal("matching retry could not reuse its snapshot")
+	}
+	dirtySource, dirtyReceipt := source, original
+	dirtySource.RetryBuild += "-dirty"
+	dirtyReceipt.RetryBuild = dirtySource.RetryBuild
+	if err := writeUpdateCopyReceipt(filepath.Dir(path), dirtyReceipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, exact := verifiedPendingCopy(t.Context(), dir, dirtySource); !exact {
+		t.Fatal("matching dirty build could not reuse its exact snapshot")
+	}
+	mustExec(t, db, `UPDATE fixture SET value = 'changed'`)
+	files, err = updateDatabaseFiles(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.SourceDB, source.RetryWAL = files[""], committedCopyWAL(files["-wal"])
+	dirtySource.SourceDB, dirtySource.RetryWAL = source.SourceDB, source.RetryWAL
+	if receipt, exact := verifiedPendingCopy(t.Context(), dir, dirtySource); receipt.Name != "" || exact {
+		t.Fatalf("a dirty build accepted an older snapshot: %q, exact %t", receipt.Name, exact)
+	}
+	if err := writeUpdateCopyReceipt(filepath.Dir(path), original); err != nil {
+		t.Fatal(err)
+	}
+	receipt, exact := verifiedPendingCopy(t.Context(), dir, source)
+	if receipt.Name != filepath.Base(path) || exact {
+		t.Fatalf("changed database generation must keep only the original recovery point: %q, exact %t", receipt.Name, exact)
+	}
+	for _, control := range []struct {
+		name   string
+		change func(*updateCopyReceipt)
+	}{
+		{"ready", func(r *updateCopyReceipt) { r.CaptureReady = true }},
+		{"different build", func(r *updateCopyReceipt) { r.RetryBuild = "another build" }},
+		{"different database", func(r *updateCopyReceipt) { r.SourceDB.Inode++ }},
+		{"mismatched ledger", func(r *updateCopyReceipt) { r.RetryLedger = "different ledger" }},
+		{"mismatched copy", func(r *updateCopyReceipt) { r.Copy.Inode++ }},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			changed := receipt
+			control.change(&changed)
+			if err := writeUpdateCopyReceipt(filepath.Dir(path), changed); err != nil {
+				t.Fatal(err)
+			}
+			if verified, exact := verifiedPendingCopy(t.Context(), dir, source); verified.Name != "" || exact {
+				t.Fatalf("unverified retry was accepted: %q, exact %t", verified.Name, exact)
+			}
+		})
+	}
+}
+
+func TestUnmanagedFailedMigrationRetryKeepsOneSnapshot(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	if daemonmeta.BuildIdentity() == "" {
+		t.Skip("requires a stamped test binary for exact build identity")
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	db := openMigratedDatabaseCopyAt(t, dir, 20261224224125409, pragmas)
+	seedArtifactVersionsByPath(t, db)
+	mustExec(t, db, `CREATE TABLE idx_session_artifact_versions_sha_block (sha256 TEXT);
+DROP INDEX idx_session_artifact_versions_sha;
+CREATE INDEX idx_session_artifact_versions_sha ON idx_session_artifact_versions_sha_block (sha256)`)
+	columns, err := timestampColumns(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareTimestampProgress(ctx, db, columns); err != nil {
+		t.Fatal(err)
+	}
+	triggers, err := timestampProgressTriggerDefinitions(ctx, db)
+	if err != nil || len(triggers) == 0 {
+		t.Fatalf("fixture must have timestamp progress triggers: %d, %v", len(triggers), err)
+	}
+	originalLedger, err := migrationLedgerDigest(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	runFailedMigration := func() {
+		t.Helper()
+		if store, err := Open(dir); err == nil {
+			_ = store.Close()
+			t.Fatal("the migration succeeded despite the index collision")
+		} else if !strings.Contains(err.Error(), "index idx_session_artifact_versions_sha already exists") {
+			t.Fatalf("the open failed outside the migration fixture: %v", err)
+		}
+	}
+	runFailedMigration()
+	copyDir := filepath.Dir(databaseCopyPath(dir))
+	first, err := readUpdateCopyReceipt(copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RetryBuild != daemonmeta.BuildIdentity() || first.RetryLedger != originalLedger {
+		t.Fatalf("first snapshot was not bound to the original migration ledger: %+v", first)
+	}
+	currentLedger, err := snapshotLedger(ctx, filepath.Join(dir, "ao.db"))
+	if err != nil || currentLedger == originalLedger {
+		t.Fatalf("the first open must commit an earlier migration: ledger %q, %v", currentLedger, err)
+	}
+	for attempt := range 2 {
+		runFailedMigration()
+		copies, err := filepath.Glob(filepath.Join(copyDir, "ao-before-update*.db"))
+		if err != nil || len(copies) != 1 || filepath.Base(copies[0]) != first.Name {
+			t.Fatalf("retry %d did not retain exactly the original snapshot: %v, %v", attempt+1, copies, err)
+		}
+		current, err := readUpdateCopyReceipt(copyDir)
+		if err != nil || current != first {
+			t.Fatalf("retry %d changed the original snapshot receipt: %+v, %v", attempt+1, current, err)
+		}
+		stamp, err := quietUpdateCopyFile(copies[0])
+		if err != nil || stamp != first.Copy {
+			t.Fatalf("retry %d changed the original snapshot file: %+v, %v", attempt+1, stamp, err)
+		}
+	}
+}
+
+func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	for _, scenario := range []string{"healthy", "intermediate healthy", "intermediate only", "pending", "legacy", "replaced"} {
+		t.Run(scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
+			mustExec(t, db, `CREATE TABLE fixture(value TEXT); INSERT INTO fixture VALUES ('original')`)
+			capture := func(build string) string {
+				t.Helper()
+				files, err := updateDatabaseFiles(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				source := updateCopyReceipt{SourceDB: files[""], RetryBuild: build, RetryLedger: "no-ledger", RetryWAL: committedCopyWAL(files["-wal"])}
+				path, err := copyDatabase(t.Context(), db, databaseCopyPath(dir), false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := trackPendingCopy(t.Context(), dir, path, source); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			oldBuild := "old build"
+			if scenario == "legacy" {
+				oldBuild = ""
+			}
+			older := capture(oldBuild)
+			now := time.Now()
+			healthy := func(build string) {
+				t.Helper()
+				receipt, err := BeginUpdateCopyStartup(dir, build, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := receipt.Healthy(now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario != "pending" && scenario != "intermediate only" {
+				healthy("old build")
+			}
+			if scenario == "intermediate healthy" || scenario == "intermediate only" {
+				healthy("intermediate build")
+			}
+			newer := capture("new build")
+			if _, err := os.Stat(older); err != nil {
+				t.Fatalf("previous copy unavailable before readiness: %v", err)
+			}
+			if scenario == "replaced" {
+				if err := os.WriteFile(older, []byte("changed"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for range 2 {
+				healthy("new build")
+			}
+			_, err := os.Stat(older)
+			prunesOlder := scenario == "healthy" || scenario == "intermediate healthy"
+			if prunesOlder && !os.IsNotExist(err) || !prunesOlder && err != nil {
+				t.Fatalf("unexpected previous copy status after readiness: %v", err)
+			}
+			if _, err := os.Stat(newer); err != nil {
+				t.Fatalf("new snapshot unavailable: %v", err)
+			}
+		})
+	}
+}
+
+func TestOpenCopiesExistingDatabasesWithPendingMigrations(t *testing.T) {
+	for name, version := range map[string]int64{"new database": 0, "current database": embeddedHead(t), "before artifacts": 180, "no versions yet": artifactVersionsByIDMigration(t) - 1} {
 		t.Run(name, func(t *testing.T) {
 			dataDir := t.TempDir()
 			if version != 0 {
@@ -667,8 +1523,13 @@ func TestOpenMakesNoCopyWithoutArtifactVersions(t *testing.T) {
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := os.Stat(filepath.Dir(databaseCopyPath(dataDir))); !os.IsNotExist(err) {
-				t.Fatalf("a copy was made: %v", err)
+			_, err = os.Stat(databaseCopyPath(dataDir))
+			if version == 0 || version == embeddedHead(t) {
+				if !os.IsNotExist(err) {
+					t.Fatalf("unexpected database copy: %v", err)
+				}
+			} else if err != nil {
+				t.Fatalf("missing database copy: %v", err)
 			}
 		})
 	}

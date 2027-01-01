@@ -7,6 +7,7 @@ package processalive
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strconv"
 	"syscall"
 
@@ -29,6 +30,14 @@ func Alive(pid int) bool {
 }
 
 func isZombie(pid int) bool {
+	// Linux has this in /proc, and small containers have no ps. The program name may
+	// hold any character, so count from its closing parenthesis: the state comes first,
+	// the thread count 17 fields later. The state is that of the main thread alone, so
+	// the process is over only when no other thread is left.
+	if stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+		fields := bytes.Fields(stat[bytes.LastIndexByte(stat, ')')+1:])
+		return len(fields) > 17 && string(fields[0]) == "Z" && string(fields[17]) == "1"
+	}
 	out, err := aoprocess.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
 	if err != nil {
 		return false

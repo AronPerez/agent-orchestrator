@@ -2118,6 +2118,7 @@ for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager n
 			return JSON.stringify(last) === before;
 		}, { intervals: [150] }).toBe(true);
 		const [box, line, beside] = last;
+		if (folder) expect(await folderPicker.getByText(folder, { exact: true }).evaluate((label) => label.scrollWidth <= label.clientWidth)).toBe(true);
 		expect(box!.height).toBeLessThanOrEqual(24);
 		expect(Math.abs(box!.y + box!.height / 2 - (beside!.y + beside!.height / 2))).toBeLessThanOrEqual(2);
 		expect(box!.x).toBeGreaterThanOrEqual(beside!.x + beside!.width);
@@ -2130,6 +2131,36 @@ for (const folder of [undefined, "Invoices and refunds"]) test(`a long manager n
 			return row.scrollWidth - row.clientWidth;
 		})).toBe(0);
 		await picture(`start-for-manager-long-name${folder ? "-folder" : ""}-${width}`);
+	}
+});
+
+test("a long folder name leaves room for Phone connected in New task with and without a manager @T0", async ({ page }, testInfo) => {
+	const folder = "Invoices".repeat(10);
+	const manager = "Accounts".repeat(10);
+	await startsForManagers(page, () => false);
+	await showNewSidebar(page);
+	const { card } = await openTeams(page, testInfo, { accounts: manager });
+	await card(manager).click({ button: "right" });
+	await page.getByRole("menuitem", { name: "New task for this manager" }).click();
+	await startInNewFolder(page, folder);
+
+	const chip = page.getByRole("button", { name: `Manager: ${manager}. Clear manager`, exact: true });
+	const picker = page.getByRole("button", { name: `Folder: ${folder}`, exact: true });
+	const label = picker.getByText(folder, { exact: true });
+	const phone = page.getByRole("button", { name: "Phone connected" });
+	for (const withManager of [true, false]) {
+		if (!withManager) await chip.click();
+		await expect(chip).toHaveCount(withManager ? 1 : 0);
+		for (const width of [700, 1280]) {
+			await page.setViewportSize({ width, height: 800 });
+			await expect(phone).toBeInViewport({ ratio: 1 });
+			await expect(label).toHaveCSS("text-overflow", "ellipsis");
+			expect(await label.evaluate((name) => name.clientWidth > 0 && name.scrollWidth > name.clientWidth)).toBe(true);
+			expect(await phone.evaluate((button) => {
+				const row = button.closest(".chat-composer-tray")!;
+				return row.scrollWidth === row.clientWidth && button.getBoundingClientRect().right <= row.getBoundingClientRect().right;
+			})).toBe(true);
+		}
 	}
 });
 

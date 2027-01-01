@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aoagents/agent-orchestrator/backend/internal/processalive"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -360,7 +362,8 @@ func TestCancelledMoveHereLeavesNoAgentAfterDaemonSIGKILL(t *testing.T) {
 			}
 			restarted := startDaemon(t, dataDir)
 			restarted.mustCall("POST", "/sessions/move/cancel", http.StatusNoContent, map[string]any{"moveId": "move-1"}, nil)
-			if processAlive(pid) {
+			// An agent that exited may stay in the process table: no init collects it in a container.
+			if processalive.Alive(pid) {
 				t.Fatal("the cancelled move left its agent running")
 			}
 		})

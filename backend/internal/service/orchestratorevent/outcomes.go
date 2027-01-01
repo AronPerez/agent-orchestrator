@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ type OutcomeStore interface {
 	GetSession(ctx context.Context, id domain.SessionID) (domain.SessionRecord, bool, error)
 	ListSessions(ctx context.Context, project domain.ProjectID) ([]domain.SessionRecord, error)
 	GetProject(ctx context.Context, id string) (domain.ProjectRecord, bool, error)
+	ChatWork(ctx context.Context, id domain.SessionID) (domain.ChatWork, error)
 	GetLatestReportBySession(ctx context.Context, id domain.SessionID) (domain.ReportRecord, bool, error)
 	ListOrchestratorFollowUps(ctx context.Context, projectID domain.ProjectID) ([]domain.OrchestratorFollowUp, error)
 	ListOpenUserFollowUps(ctx context.Context) ([]domain.OrchestratorFollowUp, error)
@@ -189,9 +191,9 @@ func (o *Outcomes) ComposeWake(ctx context.Context, in reportsvc.WakeInput) (rep
 	}
 	var b strings.Builder
 	if !in.UserTurn {
-		fmt.Fprintf(&b, "Why you woke: %s\nWake key: %s\n\n", o.why(in), key)
+		fmt.Fprintf(&b, reportsvc.WakeWhyLead+"%s\nWake key: %s\n\n", o.why(in), key)
 	}
-	b.WriteString("What's new:")
+	b.WriteString(reportsvc.WakeNewsLead)
 	news := 0
 	if !in.UserTurn {
 		if orchestrator, ok := o.liveOrchestrator(ctx, in.ProjectID); ok {
@@ -320,6 +322,11 @@ func (o *Outcomes) status(ctx context.Context, projectID domain.ProjectID) strin
 		if latest, ok, err := o.d.Store.GetLatestReportBySession(ctx, rec.ID); err == nil && ok {
 			line += fmt.Sprintf("; last report %s %s ago", cmp.Or(string(latest.State), "information"), shortDuration(now.Sub(latest.CreatedAt)))
 		}
+		if rec.ParentSessionID != "" && !rec.StartedByUser {
+			if work, err := o.d.Store.ChatWork(ctx, rec.ID); err == nil && !work.UserWrote.IsZero() {
+				line += fmt.Sprintf("; the user wrote to it %s ago", shortDuration(now.Sub(work.UserWrote)))
+			}
+		}
 		lines = append(lines, line)
 	}
 	if workers > maxStatusWorkers {
@@ -405,7 +412,7 @@ func (o *Outcomes) WakeDelivered(ctx context.Context, w reportsvc.Wake, target d
 		if r.FilterReason != "" && !slices.Contains(wake.Reasons, r.FilterReason) {
 			wake.Reasons = append(wake.Reasons, r.FilterReason)
 		}
-		if r.FilterDecision == domain.ReportFilterRideAlong || r.FromSubagent {
+		if r.FilterDecision == domain.ReportFilterRideAlong || r.FromSubagent || isQuestionReport(r.ID) {
 			continue
 		}
 		note := cmp.Or(strings.TrimSpace(r.Note), strings.TrimSpace(r.Message))
@@ -587,7 +594,7 @@ func (o *Outcomes) tell(ctx context.Context, wake openWake, message string, res 
 		return nil
 	}
 	if res.Outcome == domain.WakeOutcomeDigest {
-		res.DigestItemID, err = o.queue(ctx, wake.ProjectID, wake.Key, message)
+		res.DigestItemID, err = o.queue(ctx, wake.ProjectID, wake.Key, saidOrResults(message, wake.RoutineResults))
 		return err
 	}
 	return o.sendTell(ctx, wake, message)
@@ -616,8 +623,19 @@ func (o *Outcomes) sendTell(ctx context.Context, wake openWake, message string) 
 	return o.notifyTell(ctx, wake, message)
 }
 
+// saidOrResults is what a tell says: the routine results it passes on when the message is only an ellipsis.
+func saidOrResults(message string, results []string) string {
+	if joined := strings.TrimSpace(strings.Join(results, "\n\n")); joined != "" && isPlaceholder(message) {
+		return joined
+	}
+	return message
+}
+
 // tellParts splits a tell into its headline and the rest, with the routine results the wake passes on.
 func tellParts(wake openWake, message string) (text, detail string) {
+	if said := saidOrResults(message, wake.RoutineResults); said != message {
+		return domain.SplitTell(said)
+	}
 	text, detail = domain.SplitTell(message)
 	return text, strings.TrimSpace(strings.Join(append([]string{detail}, wake.RoutineResults...), "\n\n"))
 }
@@ -653,9 +671,14 @@ func (o *Outcomes) tellNotification(ctx context.Context, wake openWake, message 
 	if err != nil {
 		return ports.NotificationIntent{}, false, err
 	}
+	message = domain.NameSessionLinks(ctx, message, o.d.Store.GetSession)
+	wake.RoutineResults = slices.Clone(wake.RoutineResults)
+	for i, result := range wake.RoutineResults {
+		wake.RoutineResults[i] = domain.NameSessionLinks(ctx, result, o.d.Store.GetSession)
+	}
 	key, name := "orchestrator_message:"+wake.Key, cmp.Or(project.DisplayName, "Orchestrator")
 	if wake.NeedsUser {
-		return ports.OrchestratorQuestion(wake.SessionID, wake.ProjectID, name, message, key), true, nil
+		return ports.OrchestratorQuestion(wake.SessionID, wake.ProjectID, name, saidOrResults(message, wake.RoutineResults), key), true, nil
 	}
 	text, detail := tellParts(wake, message)
 	return ports.NotificationIntent{
@@ -820,7 +843,7 @@ func (o *Outcomes) sendOrphanedHeld(ctx context.Context, items []domain.Orchestr
 		// A pause, as on a normal release, turns it into a digest line, or keeps it waiting when there is no digest.
 		if project.Config.Paused {
 			if project.Config.Digest.Enabled {
-				errs = append(errs, o.toDigestLine(ctx, item.ProjectID, item.WakeKey, item.Text, item.ID, now))
+				errs = append(errs, o.toDigestLine(ctx, item.ProjectID, item.WakeKey, saidOrResults(item.Text, []string{item.Detail}), item.ID, now))
 			}
 			continue
 		}
@@ -905,6 +928,22 @@ func (o *Outcomes) UserMessage(ctx context.Context, orchestrator domain.SessionR
 	}
 }
 
+// EditedMessage hears that the user edited a message and it went out again as turnID, with the notes in hidden.
+// A repo note among them that is owed counts as told, unless the repos changed since.
+func (o *Outcomes) EditedMessage(ctx context.Context, orchestrator domain.SessionRecord, turnID, hidden string) {
+	if !o.v2(ctx) || orchestrator.ProjectID == "" {
+		return
+	}
+	note, names := o.repoNote(ctx, orchestrator)
+	if note == "" || !strings.Contains(hidden, reposNow(names)) {
+		return
+	}
+	o.mu.Lock()
+	o.repos[orchestrator.ID] = toldRepos{names: names, turnID: turnID}
+	o.mu.Unlock()
+	o.forgetDroppedRepoNote(ctx, turnID)
+}
+
 // RepoNote says what changed in an orchestrator's repos since it was last told, or lists them when it has not
 // been told since the daemon started; "" when nothing changed. Repos can change while it works, and its prompt
 // only catches up on a restart, so its next message carries the change. The note counts as told by the wake wakeKey.
@@ -976,7 +1015,7 @@ func (o *Outcomes) repoNote(ctx context.Context, orchestrator domain.SessionReco
 	if known && slices.Equal(told.names, names) {
 		return "", names
 	}
-	current := "Your repos now: " + repoList(names) + ". REPOS.md lists them, and workers you start get a checkout of each."
+	current := reposNow(names)
 	if !known {
 		return current, names
 	}
@@ -1007,6 +1046,10 @@ func repoNames(repos []domain.WorkspaceRepoRecord) []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+func reposNow(names []string) string {
+	return "Your repos now: " + repoList(names) + ". REPOS.md lists them, and workers you start get a checkout of each."
 }
 
 func repoList(names []string) string {
@@ -1359,8 +1402,8 @@ func (o *Outcomes) readUser(ctx context.Context, w *openWake) error {
 	o.mu.Unlock()
 	w.userJoined = joined
 	w.answeredUser = slices.ContainsFunc(said, func(text string) bool {
-		tag, _ := splitTag(text)
-		return tag != DigestMarker && tag != orchestratorv2.SilentTag
+		tag, answer := splitTag(text)
+		return tag != DigestMarker && tag != orchestratorv2.SilentTag && !isPlaceholder(answer)
 	})
 	w.openQuestion, err = o.d.Store.OpenQuestionText(ctx, endedIn)
 	return err
@@ -1393,8 +1436,13 @@ const DigestMarker = orchestratorv2.DigestMarker
 // reason is logged with a tell.
 func (o *Outcomes) endWake(ctx context.Context, w openWake, reply, reason string) (wakeResult, error) {
 	res := wakeResult{Outcome: domain.WakeOutcomeSilent, Reason: "ended with no reply", DowngradedBy: domain.WakeDowngradeNone}
+	reply = withoutLeadingDots(reply)
 	tag, text := splitTag(reply)
 	switch {
+	case isPlaceholder(text) && (len(w.RoutineResults) == 0 || tag == orchestratorv2.SilentTag):
+		res.Reason = "ended with only an ellipsis"
+		o.log(w, res)
+		return res, nil
 	case tag == orchestratorv2.SilentTag && w.userJoined && !w.answeredUser && text != "":
 		return o.endUserWake(ctx, w, text, true)
 	case tag == orchestratorv2.SilentTag:
@@ -1410,6 +1458,10 @@ func (o *Outcomes) endWake(ctx context.Context, w openWake, reply, reason string
 		w.NeedsUser = tag == orchestratorv2.AskTag
 	}
 	line, digest := digestLine(reply)
+	if digest && isPlaceholder(text) {
+		// Kept, so the routine results take its place wherever it goes.
+		line = text
+	}
 	if digest && o.leaveToTurnReplied(w.TurnID) {
 		res.Reason = "digest reply already ended with its turn"
 		o.log(w, res)
@@ -1439,6 +1491,7 @@ func (o *Outcomes) endWake(ctx context.Context, w openWake, reply, reason string
 	if digest {
 		if line != "" {
 			var err error
+			line = saidOrResults(line, w.RoutineResults)
 			res = wakeResult{Outcome: domain.WakeOutcomeDigest, Reason: "digest marker", Message: line, DowngradedBy: domain.WakeDowngradeNone}
 			if res.DigestItemID, err = o.queue(ctx, w.ProjectID, w.Key, line); err != nil {
 				return res, err
@@ -1471,17 +1524,37 @@ func (o *Outcomes) endUserWake(ctx context.Context, w openWake, reply string, hi
 	return res, nil
 }
 
-func splitTag(reply string) (string, string) {
-	return orchestratorv2.SplitReplyTag(reply)
+func splitTag(reply string) (tag, text string) {
+	tag, text = orchestratorv2.SplitReplyTag(withoutLeadingDots(reply))
+	return tag, withoutLeadingDots(text)
 }
 
 func repeatsCard(text, card string) bool { return orchestratorv2.RepeatsCard(text, card) }
 
-// digestLine reports a reply that starts with DigestMarker and the text after it.
+// placeholder is a reply of only an ellipsis, with any emphasis around it.
+var placeholder = regexp.MustCompile(`^[\s*_]*(?:\.{3}|…)[.…]*[\s*_]*$`)
+
+var leadingDots = regexp.MustCompile(`^(?:\s*[*_]*(?:\.{3}|…)[.…]*[*_]*[ \t]*\r?\n(?:[ \t]*\r?\n)+)+`)
+
+// withoutLeadingDots is what a reply says after paragraphs of only an ellipsis, which an agent can write as a block of its own first.
+func withoutLeadingDots(reply string) string {
+	reply = strings.TrimSpace(domain.KeepDotsInCode(reply))
+	return strings.TrimSpace(leadingDots.ReplaceAllString(reply, ""))
+}
+
+// isPlaceholder reports text an agent writes to end a wake it has nothing to say in, though no tag says so.
+func isPlaceholder(text string) bool {
+	return placeholder.MatchString(text)
+}
+
+// digestLine reports a reply that starts with DigestMarker and the text after it, or "" for a placeholder.
 func digestLine(reply string) (string, bool) {
 	tag, text := splitTag(reply)
 	if tag != DigestMarker {
 		return "", false
+	}
+	if isPlaceholder(text) {
+		return "", true
 	}
 	return text, true
 }
@@ -1557,7 +1630,7 @@ func (o *Outcomes) heldTellWaits(ctx context.Context, h heldTell, pending map[st
 		o.d.Logger.Info("orchestrator held tell not sent: paused", "wakeKey", h.wake.Key)
 		if len(h.wake.RoutineResults) > 0 {
 			// The digest does not take a stand-in with routine results, so its headline joins it as a line.
-			*errs = append(*errs, o.toDigestLine(ctx, h.wake.ProjectID, h.wake.Key, h.message, h.digestID, now))
+			*errs = append(*errs, o.toDigestLine(ctx, h.wake.ProjectID, h.wake.Key, saidOrResults(h.message, h.wake.RoutineResults), h.digestID, now))
 		}
 		return true
 	}

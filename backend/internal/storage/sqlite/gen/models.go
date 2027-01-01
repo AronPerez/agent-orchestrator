@@ -203,6 +203,7 @@ type AppSetting struct {
 	OrchestratorNeedsYouNotifications bool
 	OrchestratorRoutineNotifications  bool
 	StandaloneDefault                 string
+	BrowserScripts                    bool
 	BackgroundCI                      bool
 }
 
@@ -664,6 +665,10 @@ type DeviceAgentAccountIdentity struct {
 	Color     sql.NullString
 }
 
+type FirstPromptLoss struct {
+	TurnID string
+}
+
 type KeptArtifact struct {
 	ID            string
 	SessionID     string
@@ -1057,6 +1062,7 @@ type Review struct {
 	ControllerError        string
 	IsArchived             bool
 	WorkspaceCheckoutRunID string
+	IdleStoppedAt          sql.NullTime
 }
 
 type ReviewRun struct {
@@ -1435,6 +1441,11 @@ type ShellTerminal struct {
 	EndedAt                   sql.NullTime
 	LastAgentHarness          string
 	AgentConversationID       string
+}
+
+type SwarmDeletedSubagentStart struct {
+	ParentSessionID string
+	CreatedAt       time.Time
 }
 
 type SwarmRequest struct {
