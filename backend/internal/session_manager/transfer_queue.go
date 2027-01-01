@@ -61,6 +61,9 @@ func (m *Manager) midTurnForMove(ctx context.Context, rec domain.SessionRecord) 
 	if rec.Activity.State == domain.ActivityActive || rec.Activity.State == domain.ActivityBlocked {
 		return true, nil
 	}
+	if m.StoppedAgentMayRun(rec) {
+		return true, nil // Nobody can tell whether that agent works.
+	}
 	if chat, ok := m.chat.(ChatMover); ok {
 		return chat.ChatMidTurn(ctx, rec.ID)
 	}

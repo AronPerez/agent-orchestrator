@@ -125,8 +125,8 @@ var (
 	// ErrWorkerStopUnconfirmed refuses to archive a worker whose agent could be
 	// neither stopped nor forced to end. Its folder and waiting messages stay.
 	ErrWorkerStopUnconfirmed = errors.New("session: the worker's agent could not be stopped")
-	// ErrRestartRequired marks a chat restore or resume that only a computer
-	// restart can unblock.
+	// ErrRestartRequired marks a chat restore, resume or stop that only a
+	// computer restart can unblock.
 	ErrRestartRequired = errors.New("session: a computer restart is required")
 	// ErrInterfaceHandoffUnsupported means the harness has not proven that its
 	// TUI resume identity and Chat protocol identity name the same conversation.
@@ -5901,7 +5901,7 @@ func (m *Manager) exitAgent(ctx context.Context, id domain.SessionID, stopTurn, 
 		return domain.SessionRecord{}, ErrTransferAgentBusy
 	}
 	if rec.Activity.State == domain.ActivityExited {
-		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, ErrAgentExited)
+		return m.exitStoppedAgent(ctx, rec, stopTurn, cancelRestart)
 	}
 	if cancelRestart {
 		if err := m.dropAccountMoveResume(ctx, id); err != nil {
@@ -5911,7 +5911,11 @@ func (m *Manager) exitAgent(ctx context.Context, id domain.SessionID, stopTurn, 
 	if err := m.releaseTerminalRuntime(ctx, rec); err != nil {
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, err)
 	}
-	if err := m.stopAgentController(ctx, rec); err != nil {
+	err = m.stopAgentController(ctx, rec)
+	if cancelRestart {
+		err = m.settleStopWithoutHost(ctx, rec, err)
+	}
+	if err != nil {
 		return domain.SessionRecord{}, errors.Errorf("exit agent %s: %w", id, err)
 	}
 	if err := m.recordAgentExited(ctx, rec); err != nil {

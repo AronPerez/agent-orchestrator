@@ -3048,8 +3048,8 @@ func mapSessionError(err error) error {
 		return apierr.Conflict("AGENT_STOP_UNCONFIRMED",
 			"The agent could not be stopped, so the session was not archived. Try again in a moment. If it keeps failing, restart this computer, then archive it.", nil)
 	case errors.Is(err, sessionmanager.ErrRestartRequired):
-		// Set by restore and resume only. The detail is in their "relaunch
-		// failed" log line.
+		// Set by restore, resume and a stop. The detail is in their "relaunch
+		// failed" or "not proven gone" log line.
 		return apierr.Conflict("CHAT_RECOVERY_INCONCLUSIVE",
 			"Restart this computer, then try again. This session's agent did not shut down cleanly.", nil)
 	case errors.Is(err, ports.ErrChatRecoveryInconclusive):
