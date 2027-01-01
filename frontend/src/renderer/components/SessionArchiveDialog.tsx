@@ -32,6 +32,8 @@ export function SessionArchiveDialog(props: {
 	session?: WorkspaceSession;
 	/** Omitted when a shortcut, not a visible control, opens the confirm. */
 	trigger?: ReactElement;
+	/** As in ConfirmDialog: "cancel" where a repeated Enter could archive by accident. */
+	initialFocus?: "cancel" | "confirm";
 }) {
 	// Defer mounting the modal + artifact queries until the confirm is actually
 	// opened; keep `trigger` at a stable tree position so its DOM node is never
@@ -51,11 +53,13 @@ function SessionArchiveDialogModal({
 	onOpenChange,
 	open,
 	session,
+	initialFocus,
 }: {
 	onConfirm: (choice: SessionArchiveChoice) => void;
 	onOpenChange: (open: boolean) => void;
 	open: boolean;
 	session?: WorkspaceSession;
+	initialFocus?: "cancel" | "confirm";
 }) {
 	const { t } = useTranslation();
 	const workerLabels = useWorkerLabels();
@@ -88,6 +92,7 @@ function SessionArchiveDialogModal({
 				confirmLabel={t("confirm.confirm")}
 				description={body}
 				destructive={deleting}
+				initialFocus={initialFocus}
 				onConfirm={() => onConfirm({ deleteArtifacts: deleting })}
 				onOpenChange={onOpenChange}
 				open={open}

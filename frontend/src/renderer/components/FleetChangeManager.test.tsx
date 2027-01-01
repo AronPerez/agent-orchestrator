@@ -55,7 +55,8 @@ const box: RemoteHost = { hostId: "box", label: "Build box", status: "connected"
 /** What the services have stored: a read answers with it. */
 let stored: Record<"here" | "box", WorkspaceSession[]>;
 const workspaceOf = (sessions: WorkspaceSession[], hostId?: string): WorkspaceSummary[] =>
-	sessions.length ? [{ id: "store", name: "Storefront", path: "/code/store", hostId, sessions: sessions.map((each) => ({ ...each })) }] : [];
+	[...new Map(sessions.map(({ workspaceId, workspaceName }) => [workspaceId, workspaceName]))].map(([id, name]) => (
+		{ id, name, path: `/code/${id}`, hostId, sessions: sessions.filter(({ workspaceId }) => workspaceId === id).map((each) => ({ ...each })) }));
 const give = (list: "here" | "box", sessionId: string, managerSessionId?: string) => {
 	stored[list] = stored[list].map((each) => each.id === sessionId ? { ...each, managerSessionId } : each);
 };
@@ -751,6 +752,19 @@ describe("Archive session", () => {
 		await waitFor(() => expect(screen.getAllByRole("treeitem")).toContain(document.activeElement));
 	});
 
+	it("starts on Cancel, so a repeated Enter archives nothing", async () => {
+		await show(changed("audit", { cloud: { orgId: "org" } }));
+		act(() => card("Audit the footer").focus());
+		fireEvent.keyDown(card("Audit the footer"), { key: "F10", shiftKey: true });
+		await waitFor(() => expect(entry(screen.getByRole("menu", { name: "Fleet options" }))).toHaveFocus());
+		await userEvent.keyboard("{Enter}");
+		expect(within(await question()).getByRole("button", { name: "Cancel" })).toHaveFocus();
+		await userEvent.keyboard("{Enter}");
+		await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+		expect(card("Audit the footer")).toHaveFocus();
+		expect(api.KILL).not.toHaveBeenCalled();
+	});
+
 	it("keeps the keyboard on a card that stays as Archived", async () => {
 		await show();
 		await showArchived();
@@ -792,6 +806,27 @@ describe("Archive session", () => {
 		expect(useUiStore.getState().globalToasts.map(({ title, body, tone }) => ({ title, body, tone }))).toEqual(archiveFailureToast
 			? [{ title: "Could not archive Audit the footer", body: "The service is shutting down.", tone: "error" }]
 			: []);
+	});
+
+	it.each([
+		["computer", "box", [lead, session("crumbs", "Sweep the crumbs", "oven", { parentHostId: "box" })], [session("oven", "Watch the oven")]],
+		["project", LOCAL_HOST, [session("oven", "Watch the oven"), session("crumbs", "Sweep the crumbs", "oven", { workspaceId: "docs", workspaceName: "Docs" })], []],
+	] as const)("that is refused says so on a project's board only for a session of another %s, which the board's own message leaves out", async (_, machineId, here, there) => {
+		api.KILL.mockResolvedValue({ error: { code: "INTERNAL", message: "The service is shutting down." }, response: { status: 500 } });
+		await show([...here], { remoteHosts: [box], scope: { projectId: "store", machineId } }, [...there]);
+		await archive("Sweep the crumbs");
+		await confirm();
+		await waitFor(() => expect(useUiStore.getState().globalToasts.map(({ title, body }) => ({ title, body }))).toEqual([
+			{ title: "Could not archive Sweep the crumbs", body: "The service is shutting down." },
+		]));
+
+		act(() => useUiStore.setState({ globalToasts: [] }));
+		await archive("Watch the oven");
+		await confirm();
+		await waitFor(() => expect(api.KILL).toHaveBeenCalledTimes(2));
+		await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+		expect(card("Watch the oven")).toBeInTheDocument();
+		expect(useUiStore.getState().globalToasts).toEqual([]);
 	});
 
 	it("asks no more once the session was archived elsewhere", async () => {

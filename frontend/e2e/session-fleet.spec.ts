@@ -75,11 +75,13 @@ test("project fleet shows hierarchy and a session's work @T0", async ({ page }, 
 	const card = page.getByRole("treeitem", { name: /^Resolve reviewer feedback on terminal polish, Worker/ });
 	await card.focus();
 	await page.keyboard.press("Shift+F10");
-	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
+	await expect(menu.getByRole("menuitem", { name: /^Archive session/ })).toBeFocused();
 	await page.keyboard.press("Escape");
 	await expect(menu).toHaveCount(0);
 	await expect(card).toBeFocused();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("ArrowDown");
 	await expect(menu.getByRole("menuitem", { name: /^Statuses/ })).toBeFocused();
 	await page.keyboard.press("ArrowRight");
@@ -1309,6 +1311,8 @@ test("closing the menu or search keeps the status list in place, or on the worke
 	const search = page.getByRole("searchbox", { name: "Search fleet" });
 	await worker.focus();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(search).toBeFocused();
 	await page.keyboard.type("listed-79");
@@ -1326,6 +1330,8 @@ test("closing the menu or search keeps the status list in place, or on the worke
 	await expect.poll(scrolled).toBe(60);
 	await expect(worker).not.toBeInViewport();
 	await page.keyboard.press("Shift+F10");
+	await page.keyboard.press("ArrowDown");
+	await expect(menu.getByRole("menuitem", { name: /^Search fleet/ })).toBeFocused();
 	await page.keyboard.press("Enter");
 	await expect(search).toBeFocused();
 	await page.keyboard.press("Escape");
@@ -2138,6 +2144,17 @@ test("Archive session in a card's menu archives it once confirmed, and the keybo
 	await expect(worker).toBeVisible();
 
 	refuses = false;
+	// Archive is this worker's first item, where Enter used to open search: pressing it again changes nothing.
+	await worker.focus();
+	await page.keyboard.press("Shift+F10");
+	await expect(page.getByRole("menuitem", { name: "Archive session" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(question).toHaveCount(0);
+	await expect(worker).toBeFocused();
+	expect(archived).toEqual([]);
+
 	await ask();
 	await confirm.click();
 	await expect(worker).toHaveCount(0);

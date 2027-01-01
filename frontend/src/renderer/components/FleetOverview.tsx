@@ -780,6 +780,8 @@ function FleetArchiveDialog({ session, failureToast, onClose }: { session: Works
 	};
 	return (
 		<SessionArchiveDialog
+			// Archive can be the menu's first item, where Enter used to open search.
+			initialFocus="cancel"
 			onConfirm={(choice) => void archive(choice)}
 			onOpenChange={(open) => { if (!open) onClose(); }}
 			open
@@ -1847,6 +1849,9 @@ export function FleetOverview({
 	const toArchive = menu?.archive ? archivableSession(menu.key) : undefined;
 	const menuSession = (changeRow ?? startRow)?.node.session ?? toArchive;
 	const archivingSession = archivableSession(archivingKey);
+	// A project's page reports only its own sessions, and its tree also draws workers they started elsewhere.
+	const startedElsewhere = scoped && archivingSession !== undefined
+		&& (archivingSession.workspaceId !== scopeProjectId || (archivingSession.hostId ?? LOCAL_HOST) !== scopeMachineId);
 	// Archived elsewhere or gone meanwhile.
 	if (archivingKey && !archivingSession) setArchivingKey(undefined);
 	const pickerRow = changeableRow(picking?.key);
@@ -2282,7 +2287,7 @@ export function FleetOverview({
 					}}
 				/>
 			) : null}
-			{archivingSession ? <FleetArchiveDialog failureToast={archiveFailureToast} onClose={() => setArchivingKey(undefined)} session={archivingSession} /> : null}
+			{archivingSession ? <FleetArchiveDialog failureToast={archiveFailureToast || startedElsewhere} onClose={() => setArchivingKey(undefined)} session={archivingSession} /> : null}
 			<span aria-live="polite" className="sr-only">{announcedCount.text}</span>
 		</section>
 	);
