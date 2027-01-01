@@ -179,5 +179,24 @@ WHERE turn.id IN (sqlc.slice(turn_ids)) AND turn.state IN ('failed', 'interrupte
       AND NOT (turn.state = 'interrupted' AND turn.started_at IS NULL AND turn.provider_delivery_state = 'none'
           AND session_id IN (SELECT id FROM sessions WHERE kind = 'subagent')));
 
+-- A move took this message out of the queue with its reports in the text. They
+-- stay claimed, still naming it, so that nothing sends them while it is away and
+-- the next start puts them back (RequeueClaimedReports).
+-- name: HoldReportsOfMovedTurn :exec
+UPDATE reports
+SET delivery_state = 'claimed', acknowledged_at = NULL, maybe_sent = 0,
+    claim_token = 'moved:' || (SELECT turn.handled_by_session_id FROM conversation_turns AS turn WHERE turn.id = sqlc.arg(turn_id)),
+    claimed_at = sqlc.arg(claimed_at),
+    available_at = CASE WHEN filter_reason = 'held: stopped' THEN created_at ELSE available_at END,
+    delivery_batch_id = delivery_batch_id || ':again:' || delivered_turn_id
+WHERE delivery_state IN ('pending', 'claimed', 'acknowledged') AND delivered_turn_id = sqlc.arg(turn_id);
+
+-- The message will not come back to a session that ended.
+-- name: ReleaseReportsOfEndedMove :execrows
+UPDATE reports
+SET delivery_state = 'pending', claim_token = '', claimed_at = NULL
+WHERE delivery_state = 'claimed' AND claim_token = 'moved:' || (
+    SELECT ended.id FROM sessions AS ended WHERE ended.id = sqlc.arg(session_id) AND ended.is_terminated = 1);
+
 -- name: ListReportsLeftWithTurn :many
 SELECT * FROM reports WHERE delivered_turn_id = sqlc.arg(turn_id) AND delivery_state <> 'pending';

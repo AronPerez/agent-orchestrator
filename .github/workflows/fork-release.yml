@@ -149,9 +149,10 @@ jobs:
           # A public OAuth client id, not a secret. Without the repository
           # variable, use the default the app already ships, so the daemon's
           # `ao remote-host link` signs in with the same client as the app.
+          # Found by its value, so a rename cannot break it; two matches are refused below.
           id="$VAR_CLIENT_ID"
           if [[ -z "$id" ]]; then
-            id="$(git show "$SHA:frontend/src/main/cloud-auth.ts" | sed -n 's/^const DEFAULT_WORKOS_CLIENT_ID = "\(client_[A-Za-z0-9]*\)";$/\1/p')"
+            id="$(git show "$SHA:frontend/src/main/cloud-auth.ts" | sed -n 's/^const [^ ]* = "\(client_[A-Za-z0-9]*\)";$/\1/p')"
           fi
           [[ "$id" =~ ^client_[A-Za-z0-9]+$ ]] || { echo "::error::Could not resolve a WorkOS client id."; exit 1; }
           echo "client-id=$id" >> "$GITHUB_OUTPUT"

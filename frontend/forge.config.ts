@@ -687,7 +687,6 @@ const config: ForgeConfig = {
 			build: [
 				{ entry: "src/main.ts", config: "vite.main.config.ts", target: "main" },
 				{ entry: "src/main/browser-host/browser-repl-worker.ts", config: "vite.main.config.ts", target: "main" },
-				{ entry: "src/main/wrapped-worker.ts", config: "vite.main.config.ts", target: "main" },
 				{ entry: "src/preload.ts", config: "vite.preload.config.ts", target: "preload" },
 				{ entry: "src/annotate-preload.ts", config: "vite.preload.config.ts", target: "preload" },
 				{ entry: "src/privacy-guide-preload.ts", config: "vite.preload.config.ts", target: "preload" },

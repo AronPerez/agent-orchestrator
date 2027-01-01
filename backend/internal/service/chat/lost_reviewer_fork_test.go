@@ -120,7 +120,10 @@ func (r *lostReviewer) serve() {
 	}
 	r.svc = chatsvc.New(chatsvc.Options{Store: failingCommits{Store: r.st, left: &r.failedCommits, r: r}, Sessions: r.st, Reader: fullSnapshotReader(r.st), Log: slog.New(slog.NewTextHandler(r.log, nil)),
 		NewID: func() string { return fmt.Sprintf("lost-reviewer-%d", r.ids.Add(1)) },
-		StopProviderHost: func(context.Context, domain.SessionID) error {
+		StopProviderHost: func(ctx context.Context, _ domain.SessionID) error {
+			if err := ctx.Err(); err != nil {
+				return err // Like the real one, which then sends the host nothing.
+			}
 			r.stops.Add(1)
 			if r.onStop != nil {
 				r.onStop()

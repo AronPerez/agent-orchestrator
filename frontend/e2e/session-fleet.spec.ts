@@ -345,6 +345,56 @@ for (const grouping of ["map", "status list"] as const) {
 	});
 }
 
+test("Escape steps back right after the empty map is dragged or clicked @T0", async ({ page }) => {
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await page.emulateMedia({ reducedMotion: "reduce" });
+	await installFakeAgent(page, { workers: [
+		{ id: "north", title: "North", parentSessionId: "fake-proj-orchestrator" },
+		{ id: "north-1", title: "North worker 1", parentSessionId: "north", status: "needs_input", activity: "waiting_input" as const },
+		{ id: "north-2", title: "North worker 2", parentSessionId: "north" },
+	] });
+	await page.goto("/#/fleet");
+	const tree = page.getByRole("tree", { name: "Session hierarchy" });
+	const worker = tree.getByRole("treeitem", { name: /^North worker 1,/ });
+	const details = page.getByRole("complementary", { name: "Session details" });
+	const filter = page.getByRole("button", { name: "Clear Needs you filter" });
+	const strongLines = tree.locator(".fleet-canvas-line-strong");
+	const pressEmptyMap = async (right: number) => {
+		const map = (await tree.boundingBox())!;
+		const pan = () => tree.evaluate((surface) => parseFloat(surface.style.getPropertyValue("--fleet-pan-x")));
+		const before = await pan();
+		await page.mouse.move(map.x + 12, map.y + map.height - 60);
+		await page.mouse.down();
+		if (right) await page.mouse.move(map.x + 12 + right, map.y + map.height - 60, { steps: 4 });
+		await page.mouse.up();
+		await expect.poll(async () => Math.round(await pan() - before)).toBe(right);
+	};
+
+	await pressEmptyMap(40);
+	await expect(strongLines).toHaveCount(0);
+	await expect(tree).toHaveCSS("outline-style", "none");
+	await tree.click({ button: "right", position: { x: 4, y: 4 } });
+	await page.getByRole("menuitem", { name: /^Statuses/ }).click();
+	await page.getByRole("menuitemradio", { name: /^Needs you/ }).click();
+	await expect(page.getByRole("menu")).toHaveCount(0);
+	// The menu gives the keyboard to a card, not back to the bare map.
+	await expect(tree.locator('[role="treeitem"]:focus')).toHaveCount(1);
+
+	for (const right of [40, 0]) {
+		await worker.click();
+		await expect(details).toBeVisible();
+		await pressEmptyMap(right);
+		await expect(details).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(details).toHaveCount(0);
+		await expect(worker).toBeFocused();
+	}
+	await pressEmptyMap(40);
+	await page.keyboard.press("Escape");
+	await expect(filter).toHaveCount(0);
+	await expect(worker).toBeFocused();
+});
+
 test("Fleet goals preserve list lines, including blank and Windows lines @T0", async ({ page }) => {
 	await installSessionGoals(page);
 	await page.goto("/#/projects/fake-proj");
@@ -693,6 +743,75 @@ const fiveTeams = ([["Delta", 8], ["Echo", 4], ["Foxtrot", 2], ["Golf", 1], ["Ho
 	{ id: name, title: `${name} team`, parentSessionId: "five-orchestrator" },
 	...Array.from({ length: count }, (_, index) => ({ id: `${name}-${index}`, title: `${name} worker ${index + 1}`, parentSessionId: name, status: "idle" as const, activity: "idle" as const })),
 ]);
+
+const fiftyTeams = Array.from({ length: 50 }, (_, team) => [
+	{ id: `team-${team}`, title: `Team ${team + 1}`, parentSessionId: "fifty-orchestrator" },
+	...Array.from({ length: 4 }, (_, index) => ({ id: `team-${team}-${index}`, title: `Team ${team + 1} worker ${index + 1}`, parentSessionId: `team-${team}`, status: "idle" as const, activity: "idle" as const })),
+]).flat();
+
+for (const { name, platform, userAgent } of [
+	{ name: "macOS", platform: "MacIntel", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+	{ name: "Linux", platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36" },
+]) test.describe(name, () => {
+	test.use({ userAgent });
+
+	test("Fit shows all of a very large fleet, and zooming by hand goes on from there @T0", async ({ page }, testInfo) => {
+		await page.setViewportSize({ width: 1280, height: 800 });
+		await page.emulateMedia({ reducedMotion: "reduce" });
+		await page.addInitScript((system) => {
+			Object.defineProperty(navigator, "userAgentData", { get: () => ({ platform: system }), configurable: true });
+		}, name);
+		await installFakeAgent(page, { platform, projectId: "fifty", workers: fiftyTeams });
+		await page.goto("/#/fleet");
+		const tree = page.getByRole("tree", { name: "Session hierarchy" });
+		const cards = tree.getByRole("treeitem");
+		const fit = page.getByRole("button", { name: "Fit to view" });
+		const zoomIn = page.getByRole("button", { name: "Zoom in" });
+		const zoomOut = page.getByRole("button", { name: "Zoom out" });
+		const zoom = async () => Number(await tree.getAttribute("data-zoom"));
+		const cutCards = async () => {
+			const [map, controls] = [(await tree.boundingBox())!, (await fit.locator("..").boundingBox())!];
+			return cards.evaluateAll((all, room) => all.map((card) => card.getBoundingClientRect())
+				.filter(({ left, right, top, bottom }) => left < room.left || right > room.right || top < room.top || bottom > room.bottom).length,
+			{ left: map.x, right: map.x + map.width, top: map.y, bottom: controls.y });
+		};
+		await expect(tree.getByRole("treeitem", { name: /^Team \d+/ })).toHaveCount(250);
+
+		await fit.click();
+		await expect.poll(cutCards).toBe(0);
+		const fitted = await zoom();
+		expect(fitted).toBeLessThan(0.1);
+		await page.screenshot({ path: testInfo.outputPath("fit-250.png") });
+
+		await zoomOut.click();
+		expect(await zoom()).toBe(fitted);
+		const map = (await tree.boundingBox())!;
+		await page.mouse.move(map.x + map.width / 2, map.y + map.height / 2);
+		await page.keyboard.down("Meta");
+		await page.mouse.wheel(0, 200);
+		await page.mouse.wheel(0, -50);
+		await page.keyboard.up("Meta");
+		await expect.poll(zoom).toBeCloseTo(fitted * 2 ** 0.1, 2);
+		await expect.poll(zoom).toBeGreaterThan(fitted);
+
+		await fit.click();
+		await expect.poll(zoom).toBe(fitted);
+		await zoomIn.click();
+		await expect.poll(zoom).toBeCloseTo(fitted * 1.2, 2);
+		await zoomIn.click();
+		await zoomOut.click();
+		await zoomOut.click();
+		await zoomOut.click();
+		await expect.poll(zoom).toBe(0.1);
+
+		await cards.first().focus();
+		await page.keyboard.press("0");
+		await expect.poll(zoom).toBe(fitted);
+		await page.setViewportSize({ width: 1280, height: 700 });
+		await expect.poll(zoom).toBeLessThan(fitted);
+		expect(await cutCards()).toBe(0);
+	});
+});
 
 // Off the Mac the map is 8px narrower, so at 1280 the teams stand in one column and another one is on the right.
 for (const { name, platform, userAgent, rightHandWorker } of [

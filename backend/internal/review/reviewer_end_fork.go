@@ -1,6 +1,12 @@
 package review
 
-import "context"
+import (
+	"context"
+
+	"github.com/aoagents/agent-orchestrator/backend/internal/domain"
+	"github.com/aoagents/agent-orchestrator/backend/internal/errors"
+	"github.com/aoagents/agent-orchestrator/backend/internal/ports"
+)
 
 type reviewChatEnder interface {
 	EndReviewChat(ctx context.Context, reviewID string) error
@@ -16,6 +22,16 @@ func (e *Engine) endReviewer(ctx context.Context, handle string) error {
 		return ender.EndReviewChat(ctx, reviewID)
 	}
 	return e.launcher.Destroy(ctx, handle)
+}
+
+// archiveReviewChat stops a chat reviewer for good and gives up its chat. A host that
+// hangs does not prevent that: the turn stays open and the reviewer is looked for.
+func (e *Engine) archiveReviewChat(ctx context.Context, review domain.Review) error {
+	err := e.launcher.Destroy(ctx, reviewerChatHandlePrefix+review.ID)
+	if err != nil && !errors.Is(err, ports.ErrReviewerNotProvenGone) {
+		return errors.Errorf("stop archived reviewer Chat: %w", err)
+	}
+	return e.store.ReleaseReviewChat(ctx, review.ID, e.clock())
 }
 
 func (l *agentLauncher) EndReviewChat(ctx context.Context, reviewID string) error {

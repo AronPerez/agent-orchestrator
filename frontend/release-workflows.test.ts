@@ -128,6 +128,58 @@ describe("desktop release workflows", () => {
     expect(contents).not.toMatch(/AO_PUBLISHED_BUILD|SENTRY|POSTHOG/);
   });
 
+  it("finds the sign-in client the app ships when the repository variable is not set", async () => {
+    const contents = await readFile(
+      path.join(workflowsDirectory, FORK_RELEASE_WORKFLOW),
+      "utf8",
+    );
+    const script = stepRunScript(contents, "Resolve WorkOS client");
+    const dir = await mkdtemp(path.join(tmpdir(), "fork-release-client-"));
+    try {
+      // A fake git: `git show <sha>:<path>` prints that file from this checkout, edited by $EDIT.
+      await writeFile(path.join(dir, "git"), '#!/bin/sh\nsed "$EDIT" "${2#*:}"\n');
+      await chmod(path.join(dir, "git"), 0o755);
+      const resolveWith = async (variable: string, edit = "") => {
+        const output = path.join(dir, "output");
+        await writeFile(output, "");
+        const { code, stdout } = await execFileAsync("bash", ["-c", script], {
+          cwd: repositoryRoot,
+          env: {
+            ...process.env,
+            PATH: `${dir}:${process.env.PATH}`,
+            EDIT: edit,
+            GITHUB_OUTPUT: output,
+            SHA: "HEAD",
+            VAR_CLIENT_ID: variable,
+          },
+        }).then(
+          (done) => ({ code: 0, stdout: done.stdout }),
+          (error: { code: number; stdout: string }) => error,
+        );
+        return { code, stdout, output: await readFile(output, "utf8") };
+      };
+
+      const shipped = await resolveWith("");
+      expect(shipped).toMatchObject({ code: 0, stdout: "" });
+      // The command line's own default signs in to the same environment as the app.
+      const login = await readFile(path.join(repositoryRoot, "backend/internal/cli/login.go"), "utf8");
+      expect(login).toContain(`"${shipped.output.replace(/^client-id=|\n$/g, "")}"`);
+
+      expect(await resolveWith("client_variable1")).toEqual({
+        code: 0,
+        stdout: "",
+        output: "client-id=client_variable1\n",
+      });
+
+      const refused = { code: 1, stdout: "::error::Could not resolve a WorkOS client id.\n", output: "" };
+      expect(await resolveWith("", 's/"client_/"other_/')).toEqual(refused);
+      // Two candidates: it must not pick one.
+      expect(await resolveWith("", '/"client_/p')).toEqual(refused);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("checks for an existing release or draft in the publish job, before creating one", async () => {
     const contents = await readFile(
       path.join(workflowsDirectory, FORK_RELEASE_WORKFLOW),

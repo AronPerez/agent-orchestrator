@@ -110,7 +110,7 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	if !reuseProof && s.providerHostGone == nil {
 		return true, nil
 	}
-	if !reuseProof && !s.providerHostGone(host) {
+	if !reuseProof && !s.reviewerHostGone(host) {
 		return false, nil
 	}
 	gate := s.controllerGate(owner)
@@ -119,7 +119,7 @@ func (s *Service) lookForReviewer(ctx context.Context, owner domain.Conversation
 	}
 	defer gate.unlock()
 	// Another agent can have started while this waited for the gate.
-	if !reuseProof && !s.providerHostGone(host) {
+	if !reuseProof && !s.reviewerHostGone(host) {
 		return false, nil
 	}
 	owned, err := s.store.CleanupOwnedReviewControllerWork(ctx, owner.ID, conversationID, current, s.now())

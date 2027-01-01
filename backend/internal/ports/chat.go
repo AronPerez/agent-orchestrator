@@ -662,6 +662,8 @@ type ChatUserMessage struct {
 	// ReportClaimToken is the claim of the worker reports this message carries
 	// (see ports.WithReportClaim).
 	ReportClaimToken string
+	// MovedFromTurnID is MessageDeliveryOptions.MovedFromTurnID.
+	MovedFromTurnID string
 	// Continuation marks the user's one-click "continue" after stopping a turn,
 	// so the timeline can show a marker instead of a message bubble.
 	Continuation bool
@@ -698,6 +700,9 @@ type MessageDeliveryOptions struct {
 	SenderName      string
 	SenderHost      domain.SenderHost
 	AuthoredByUser  bool
+	// MovedFromTurnID is the queued message a move took, when this is that message
+	// coming back to the same chat. The computer it moved to never sets it.
+	MovedFromTurnID string `json:"-"`
 }
 
 // MessageDeliveryState is what AO knows about a message it accepted for a

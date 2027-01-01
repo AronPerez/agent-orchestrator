@@ -154,6 +154,7 @@ type Store interface {
 	DropQueuedTurns(ctx context.Context, conversationID string, cutoff, now time.Time, by domain.QueueStop) (int64, error)
 	CancelAllQueuedTurns(ctx context.Context, conversationID string, now time.Time) (int, error)
 	CancelMovedQueuedTurns(ctx context.Context, conversationID string, now time.Time) error
+	SettleMovedReports(ctx context.Context, from, to string, now time.Time) error
 	FailRefusedBatch(ctx context.Context, turnID, errMessage string, followers []string, followerMessage string, giveBack []string, now time.Time) ([]string, error)
 	TurnGaveReportsBack(ctx context.Context, turnID string) (bool, error)
 	TurnsThatGaveReportsBack(ctx context.Context, turnIDs []string) ([]string, error)
@@ -2226,6 +2227,7 @@ func (c *Controller) sendLocked(
 		InteractionAt:       msg.InteractionAt,
 		ExpectedOwnerID:     msg.ExpectedOwnerID,
 		ReportClaimToken:    msg.ReportClaimToken,
+		MovedFromTurnID:     msg.MovedFromTurnID,
 	}
 	if waitsForSwitch {
 		record.ProviderSwitchJSON = msg.QueuedProviderSwitch
@@ -2288,7 +2290,7 @@ func (c *Controller) sendLocked(
 		providerMessage = c.fitAgentMessage(ctx, msg)
 	}
 	giveBack := followers
-	if msg.ReportClaimToken != "" {
+	if msg.ReportClaimToken != "" || msg.MovedFromTurnID != "" {
 		giveBack = append([]string{turnID}, followers...)
 		if ports.ReportClaimFromContext(ctx) != "" {
 			ctx = context.WithValue(ctx, reportWakeTurnKey{}, turnID)
@@ -4476,11 +4478,15 @@ func (c *Controller) notifyInterrupt() {
 // the provider. A turn that ended any other way is ErrNoActiveTurn: there is
 // nothing left to stop, and the client should show the turn's real outcome.
 func (c *Controller) stopTarget(ctx context.Context, turnID string) (domain.ConversationTurn, error) {
-	target, err := c.store.TurnByID(ctx, turnID)
+	return stopTargetIn(ctx, c.store, c.conversation.ID, turnID)
+}
+
+func stopTargetIn(ctx context.Context, store Store, conversationID, turnID string) (domain.ConversationTurn, error) {
+	target, err := store.TurnByID(ctx, turnID)
 	if err != nil {
 		return domain.ConversationTurn{}, err
 	}
-	if target.ConversationID != c.conversation.ID {
+	if target.ConversationID != conversationID {
 		return domain.ConversationTurn{}, domain.ErrNoConversationTurn
 	}
 	switch target.State {

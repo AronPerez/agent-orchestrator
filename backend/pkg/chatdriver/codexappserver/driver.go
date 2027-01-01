@@ -395,6 +395,10 @@ func installedCodexVersion(ctx context.Context, bin string) (string, error) {
 
 // Start opens a new Codex thread in the session worktree.
 func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.ChatConversation, error) {
+	if cfg.DisableTools {
+		cfg.Ephemeral = true
+		cfg.MCPServers = nil
+	}
 	if !cfg.ProviderIDsScoped {
 		cfg.ProviderScopeID = ""
 	}
@@ -425,7 +429,9 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 		}
 	}
 
-	d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
+	if !cfg.DisableTools {
+		d.addSkillRoots(ctx, conv, cfg.DataDir, ports.SkillsOf(cfg.SessionID, cfg.SkillSessionID))
+	}
 	policy, sandbox, reviewer := launchApprovalSettings(cfg.Permissions, cfg.ReadOnly, cfg.NoFileEdits)
 	conv.readOnly = cfg.ReadOnly
 	conv.noFileEdits = cfg.NoFileEdits
@@ -451,7 +457,12 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 	if config := conv.threadConfig(cfg.Effort, cfg.MCPServers); len(config) > 0 {
 		params["config"] = config
 	}
-	if cfg.SystemPrompt != "" {
+	if cfg.DisableTools {
+		params["isolatedDynamicTools"] = true
+		params["environments"] = []any{}
+		params["baseInstructions"] = ""
+	}
+	if cfg.SystemPrompt != "" || cfg.DisableTools {
 		params["developerInstructions"] = cfg.SystemPrompt
 	}
 
@@ -459,14 +470,19 @@ func (d *Driver) Start(ctx context.Context, cfg ports.ChatStartConfig) (ports.Ch
 		Thread struct {
 			ID string `json:"id"`
 		} `json:"thread"`
-		Model           string `json:"model"`
-		ReasoningEffort string `json:"reasoningEffort"`
+		Model                string `json:"model"`
+		ReasoningEffort      string `json:"reasoningEffort"`
+		IsolatedDynamicTools bool   `json:"isolatedDynamicTools"`
 	}
 	openCtx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
 	if err := conv.conn.request(openCtx, "thread/start", params, &resp); err != nil {
 		_ = conv.Terminate()
 		return nil, errors.Errorf("thread/start: %w", err)
+	}
+	if cfg.DisableTools && !resp.IsolatedDynamicTools {
+		_ = conv.Terminate()
+		return nil, errors.Errorf("%w: Codex did not confirm tool isolation", ports.ErrChatUnsupported)
 	}
 	if resp.Thread.ID == "" {
 		_ = conv.Terminate()

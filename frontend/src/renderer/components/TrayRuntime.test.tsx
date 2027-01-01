@@ -48,6 +48,7 @@ vi.mock("../lib/bridge", () => ({
 
 import { useUiStore } from "../stores/ui-store";
 import { TrayRuntime } from "./TrayRuntime";
+import { hiddenProjectKey, useSidebarOrderStore } from "../stores/sidebar-order-store";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 
 function worker(overrides: Partial<WorkspaceSession> & { id: string }): WorkspaceSession {
@@ -105,6 +106,24 @@ describe("TrayRuntime", () => {
 			],
 			orchestrators: [],
 		});
+	});
+
+	it("leaves out hidden V2 orchestrators, here and on another machine, and lists one again once shown", async () => {
+		h.mode = "v2";
+		h.workspaces = [];
+		const local = [botProject("meow", "amber"), botProject("rsrch", "teal")];
+		const remote = [botProject("meow", "green", "h1")];
+		useSidebarViewStore.setState({ orchestratorSort: "name", orchestratorProjectIds: null, pinnedOrchestratorIds: [], placeOrder: [] });
+		useSidebarOrderStore.setState({ hiddenProjectKeys: [hiddenProjectKey(local[0]!), hiddenProjectKey(remote[0]!)] });
+		const listed = () => h.setAttentionState.mock.lastCall?.[0].orchestrators.map((entry: { projectId: string; hostId?: string }) => [entry.projectId, entry.hostId]);
+		try {
+			render(<TrayRuntime workspaces={local} remoteWorkspaces={remote} remoteHosts={[{ hostId: "h1", label: "MacBook" } as never]} />);
+			await waitFor(() => expect(listed()).toEqual([["rsrch", undefined]]));
+			act(() => useSidebarOrderStore.getState().setProjectHidden(local[0]!, false));
+			await waitFor(() => expect(listed()).toEqual([["meow", undefined], ["rsrch", undefined]]));
+		} finally {
+			useSidebarOrderStore.setState({ hiddenProjectKeys: [] });
+		}
 	});
 
 	it("pushes V2 orchestrators in sidebar order with their mascots and machine names", async () => {
