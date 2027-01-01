@@ -4788,15 +4788,15 @@ func (c *Controller) Terminate(ctx context.Context) error {
 		return c.closeErr
 	case <-ctx.Done():
 		if c.closeErr != nil {
-			c.resumeAfterFailedClose()
+			c.reopenAfterFailedClose()
 			return errors.Join(c.closeErr, ctx.Err())
 		}
 		return ctx.Err()
 	}
 }
 
-// A timeout alone does not prove the agent stopped or refused to stop.
-func (c *Controller) resumeAfterFailedClose() {
+// Reopen after a failed close; later turns may release the queue, but this sends nothing.
+func (c *Controller) reopenAfterFailedClose() {
 	select {
 	case <-c.stopped:
 		return
