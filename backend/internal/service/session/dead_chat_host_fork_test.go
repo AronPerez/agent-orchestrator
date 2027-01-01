@@ -133,6 +133,8 @@ func (l *launchRecorder) Spawn(ctx context.Context, cfg ports.SpawnConfig) (doma
 	return domain.Session{SessionRecord: rec}, 0, 0, nil
 }
 
+func (*launchRecorder) StoppedAgentMayRun(domain.SessionRecord) bool { return false }
+
 // SendAutomationPrompt is never called: the automation does not continue a session.
 func (*launchRecorder) SendAutomationPrompt(context.Context, domain.SessionID, string, string, string, string) error {
 	return nil
