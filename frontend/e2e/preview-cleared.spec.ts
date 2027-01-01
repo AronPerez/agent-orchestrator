@@ -162,6 +162,22 @@ test("@P1 in a narrow window the cleared preview's tab is gone and the closed pa
 	await expect(tabRow(page).getByRole("tab")).toHaveCount(1);
 });
 
+test("@P1 a held preview clears back to Files in a narrow window", async ({ page }) => {
+	await openApp(page, 390);
+	await openPanel(page);
+	await page.getByTestId("inspector-add-tab").click();
+	await page.getByTestId("inspector-launcher-item-files").click();
+	await expect(tabRow(page).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+	await page.getByRole("button", { name: "Close inspector panel" }).click();
+
+	await setPreview(page, previewUrl);
+	await expect(page.getByTestId("inspector-unseen-indicator")).toBeVisible();
+	await setPreview(page, "");
+	await expect(page.getByTestId("inspector-unseen-indicator")).toHaveCount(0);
+	await openPanel(page);
+	await expect(tabRow(page).getByRole("tab", { name: "Files" })).toHaveAttribute("aria-selected", "true");
+});
+
 test("@P1 the person's own tab stays, and stays selected, when the preview behind it is cleared", async ({ page }) => {
 	await openApp(page, 1280);
 	await setPreview(page, previewUrl);

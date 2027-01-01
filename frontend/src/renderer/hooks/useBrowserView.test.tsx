@@ -2534,6 +2534,49 @@ describe("useBrowserView", () => {
 		expect(result.current.closedTabs).toHaveLength(0);
 	});
 
+	it.each([
+		{ earlier: false, ownTab: false, remote: false, expected: "files" },
+		{ earlier: false, ownTab: true, remote: false, expected: "files" },
+		{ earlier: true, ownTab: false, remote: false, expected: "artifacts" },
+		{ earlier: false, ownTab: false, remote: true, expected: "files" },
+	])("preserves a held view when its preview clears ($earlier, $ownTab, $remote)", async ({ earlier, ownTab, remote, expected }) => {
+		const bridge = setupBridge();
+		const sessionId = `${remote ? "remote:box-a:" : ""}preview-held-${earlier}-${ownTab}`;
+		const store = useUiStore.getState();
+		if (ownTab) store.setInspectorView(sessionId, "browser");
+		store.setInspectorView(sessionId, "files");
+		store.setInspectorOpen(sessionId, false);
+		const beforeTabs = useUiStore.getState().inspectorSessions[sessionId]?.openTabs;
+		if (earlier) store.holdAgentView(sessionId, "artifacts");
+		store.holdAgentView(sessionId, "browser");
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		const tabs = ownTab ? [{ ...tab, id: "t2", title: "My page" }] : [];
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: ownTab ? "t2" : "", tabs, change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		const panel = useUiStore.getState().inspectorSessions[sessionId];
+		expect(panel).toMatchObject({ isOpen: false, view: expected });
+		if (earlier) expect(panel?.agentViewsWaiting?.views).toEqual(["artifacts"]);
+		else {
+			expect(panel?.agentViewsWaiting).toBeUndefined();
+			expect(panel?.openTabs).toEqual(beforeTabs);
+		}
+	});
+
+	it("opens Summary when the person opened the panel on the held preview before its clear", async () => {
+		const bridge = setupBridge();
+		const sessionId = "preview-held-opened";
+		const store = useUiStore.getState();
+		store.setInspectorView(sessionId, "files");
+		store.holdAgentView(sessionId, "browser");
+		store.setInspectorOpen(sessionId, true);
+		const { result } = renderHook(() => useBrowserView({ sessionId, active: false, poppedOut: false }));
+		await waitFor(() => expect(result.current.viewId).toBe(`42:${sessionId}`));
+		const tab = { id: "t1", active: true, title: "Preview", url: "http://localhost:5173/" };
+		act(() => bridge.emitTabs({ viewId: `42:${sessionId}`, activeTabId: "", tabs: [], change: { kind: "preview-cleared", tabId: "t1", tab } }));
+		expect(useUiStore.getState().inspectorSessions[sessionId]).toMatchObject({ isOpen: true, view: "summary" });
+	});
+
 	it("leaves another selected tab alone when the preview behind it is cleared", async () => {
 		const bridge = setupBridge();
 		const sessionId = "preview-behind";

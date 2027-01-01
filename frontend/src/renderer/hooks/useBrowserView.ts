@@ -25,6 +25,7 @@ import { hostLoopbackUrl } from "../lib/loopback";
 import { isMacPlatform } from "../lib/platform";
 import { subscribeBrowserOverlaySync } from "../lib/browser-overlay-sync";
 import { INSPECTOR_SWEEP_END, INSPECTOR_SWEEP_START } from "../lib/inspector-width";
+import { releaseHeldView } from "../lib/held-agent-view";
 
 export type { BrowserNavState };
 
@@ -243,7 +244,8 @@ function refreshCachedNativeView(viewId: string, update: Partial<Omit<CachedNati
 function dropClearedPreviewTab(sessionId: string, { tabs, change }: BrowserTabsState): void {
 	if (change?.kind !== "preview-cleared") return;
 	const store = useUiStore.getState();
-	const before = store.inspectorSessions[sessionId];
+	if (store.inspectorSessions[sessionId]?.agentViewsWaiting?.views.includes("browser")) releaseHeldView(sessionId, "browser");
+	const before = useUiStore.getState().inspectorSessions[sessionId];
 	const cleared = `browser:${change.tabId}` as const;
 	if (before?.view === cleared || (before?.view === "browser" && change.tab?.active)) store.setInspectorView(sessionId, "summary");
 	store.closeInspectorTab(sessionId, cleared);
