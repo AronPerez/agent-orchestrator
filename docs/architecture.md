@@ -105,6 +105,9 @@ The chat's `neverSent` field on a turn and Retry itself use the same check
 (`provablyUnsent`), so the desktop never offers a Retry that the daemon refuses.
 The daemon never retries by itself: a person has to press the button.
 
+Known gap: the phone shows no Retry button on a message that was never sent. Related to
+AO-861.
+
 **Accepted risk.** SQLite runs with `synchronous=NORMAL`, so the last writes can be
 missing after a power cut or a crash of the whole computer. A message sent just
 before it can then look unsent, and pressing Retry can deliver it to the agent a
