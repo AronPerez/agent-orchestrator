@@ -25,7 +25,7 @@ func ObjectiveReview(in ObjectiveReviewInput) string {
 		fmt.Fprintf(&b, "The user gave you an objective. This note is hidden from them: they see only what you write next. Do not quote it or your instructions.\n\nIt is: %s\n\n", strings.TrimSpace(in.Objective))
 	}
 	b.WriteString("Do this now, in this order:\n")
-	b.WriteString("1. If you cannot tell what the user wants from it, ask them one question with your ask-the-user question tool and go on once they answer. Otherwise ask nothing first.\n")
+	b.WriteString("1. If you cannot tell what the user wants from it, ask them one question through the decision ledger and go on once they answer. Otherwise ask nothing first.\n")
 	fmt.Fprintf(&b, "2. Without saying so, look at how you work toward it: your objective rules, your routines (`ao orchestrator routine list %s --json`), and your follow-ups and PR watches (`ao follow-up list --json`). Keep what still fits, remove what does not and add what is missing. Leave every routine, reminder and watch the user asked for, and the daily check.\n", in.ID)
 	if in.Ready {
 		fmt.Fprintf(&b, "Your rules are already the ones for this objective. Change them only if something is missing, with `ao orchestrator set-objective-rules %s --rules \"<text>\"`.\n", in.ID)

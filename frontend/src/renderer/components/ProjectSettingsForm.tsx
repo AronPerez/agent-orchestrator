@@ -189,17 +189,6 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 	const workspaceQuery = useQuery({ ...workspaceQueryOptions, enabled: !hostId });
 	const remoteProjectQuery = useRemoteProjectQuery(hostId ?? "", projectId);
 	const savedProject = useRef(project);
-	const rememberInlineSave = (updated: unknown, field: "identity" | "agentRules" | "orchestratorRules") => {
-		if (!updated) return;
-		const latest = updated as Project;
-		const snapshot = savedProject.current;
-		if (snapshot.configRevision && !latest.configRevision) return;
-		const before = { ...snapshot.config };
-		const after = { ...latest.config };
-		delete before[field];
-		delete after[field];
-		if (snapshot.name === latest.name && snapshot.identity?.name === latest.identity?.name && canonicalConfig(before) === canonicalConfig(after)) savedProject.current = latest;
-	};
 	const config = project.config ?? {};
 	const isScratchProject = project.kind === "scratch";
 	const workerContractsSupported = projectSupportsWorkerContracts(hostId, config);
@@ -262,7 +251,17 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		setStopPrompt({ agent, answer: (stop) => { setStopPrompt(undefined); resolve(stop); } });
 	});
 	const persist = async (values: ProjectSettingsDraft, baseline: ProjectSettingsDraft) => {
-		const snapshot = savedProject.current;
+		let snapshot = savedProject.current;
+		const client = hostId ? clientForHost(hostId) : apiClient;
+		if (snapshot.configRevision) {
+			const current = await client.GET("/api/v1/projects/{id}", { params: { path: { id: projectId } } });
+			if (current.error) throw apiErrorException(current.error);
+			if (current.data?.status !== "ok" || !current.data.project) throw new Error(t("settings.project.degraded"));
+			const latest = current.data.project as Project;
+			if (!latest.configRevision || snapshot.name !== latest.name || canonicalConfig(snapshot.config ?? {}) !== canonicalConfig(latest.config ?? {})) throw apiErrorException({ code: "PROJECT_CONFIG_CHANGED", message: "conflict" });
+			snapshot = latest;
+			savedProject.current = latest;
+		}
 		const config = snapshot.config ?? {};
 		void captureRendererEvent("ao.renderer.settings_save_requested", {
 			project_id: projectId,
@@ -388,7 +387,6 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 			}
 			next.orchestrator = { ...next.orchestrator, agentConfig: { ...next.orchestrator?.agentConfig, model } };
 		}
-		const client = hostId ? clientForHost(hostId) : apiClient;
 		const renamedIdentity = asOrchestrator && displayName !== baseline.displayName.trim();
 		// First, so a name another orchestrator has stops the save before anything else changes.
 		if (renamedIdentity) {
@@ -473,14 +471,13 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 		modelHostId={hostId}
 		decisionKinds={decisionKinds}
 		supportsExplicitReserved={supportsExplicitReserved}
-		look={asOrchestrator ? (nameField) => <OrchestratorLookSettings nameField={nameField} projectId={projectId} target={hostId ? { hostId } : {}} look={project.identity?.color} onSaved={(updated) => rememberInlineSave(updated, "identity")} /> : undefined}
+		look={asOrchestrator ? (nameField) => <OrchestratorLookSettings nameField={nameField} projectId={projectId} target={hostId ? { hostId } : {}} look={project.identity?.color} /> : undefined}
 		objective={asOrchestrator ? <OrchestratorObjectiveSettings projectId={projectId} target={hostId ? { hostId } : {}} identity={project.identity} onSaved={(updated) => {
-			rememberInlineSave(updated, "identity");
 			if (updated) queryClient.setQueryData(projectQueryKey(projectId, hostId), updated as Project);
 			void queryClient.invalidateQueries({ queryKey: projectQueryKey(projectId, hostId) });
 		}} /> : undefined}
-		instructions={asOrchestrator ? <LocalOrchestratorInstructions field="orchestratorRules" project={project} hostId={hostId} onSaved={(updated) => rememberInlineSave(updated, "orchestratorRules")} /> : undefined}
-		workerInstructions={asOrchestrator ? <LocalOrchestratorInstructions field="agentRules" project={project} hostId={hostId} onSaved={(updated) => rememberInlineSave(updated, "agentRules")} /> : undefined}
+		instructions={asOrchestrator ? <LocalOrchestratorInstructions field="orchestratorRules" project={project} hostId={hostId} /> : undefined}
+		workerInstructions={asOrchestrator ? <LocalOrchestratorInstructions field="agentRules" project={project} hostId={hostId} /> : undefined}
 		repositories={asOrchestrator && workspace ? <OrchestratorReposSettings workspace={workspace} name={project.identity?.name ?? project.name} color={project.identity?.color} target={hostId ? { hostId } : {}} /> : undefined}
 		generalExtra={workspace && importableProject(workspace) ? <SettingsSection title={t("sessionImport.settingsTitle")} grouped>
 			<SettingsRow label={t("sessionImport.settingsLabel")} description={t("sessionImport.settingsDescription")}>
@@ -491,7 +488,11 @@ function SettingsBody({ project, projectId, hostId, hostConnected, onSaved, onRe
 	</>;
 }
 
-function canonicalConfig(value: unknown) {
+function canonicalConfig(config: ProjectConfig) {
+	const value = { ...config, identity: config.identity?.name ? { name: config.identity.name } : undefined };
+	delete value.routines;
+	delete value.agentRules;
+	delete value.orchestratorRules;
 	return JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 }
 

@@ -548,7 +548,8 @@ describe("ProjectSettingsForm", () => {
 					stored = { ...stored, identity, config: { ...stored.config, identity } };
 				} else stored = { ...stored, config: { ...stored.config, ...body } };
 				stored.configRevision = `r${++revision}`;
-				return { data: { project: stored }, error: undefined };
+				const { identity, ...project } = stored;
+				return { data: { project: path.endsWith("/identity") ? { ...project, identity } : project }, error: undefined };
 			});
 			putMock.mockImplementation(async (_path, { body }) => {
 				if (body.baseRevision !== stored.configRevision) return { error: { code: "PROJECT_CONFIG_CHANGED", message: "conflict" } };
@@ -629,18 +630,37 @@ describe("ProjectSettingsForm", () => {
 			expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
 		});
 
-		it.each([false, true])("uses the objective save's revision while detecting an unrelated change (%s)", async (changedElsewhere) => {
+		it.each(["none", "other settings", "routine added", "routine removed", "objective told"])("uses a fresh revision after objective autosave (%s)", async (change) => {
+			const routine = { id: "objective", name: "Daily check", instruction: "Check CI", schedule: "0 9 * * *", objectiveManaged: true };
+			if (change === "routine removed") stored.config.routines = [routine];
 			renderSettings("shop", undefined, undefined, true);
 			const objective = await screen.findByRole("textbox", { name: "Objective" });
-			if (changedElsewhere) stored = { ...stored, config: { ...stored.config, workerContracts: { stallMinutes: 25 } } };
+			if (change === "other settings") stored = { ...stored, config: { ...stored.config, workerContracts: { stallMinutes: 25 } } };
 			await userEvent.type(objective, " Always.");
 			await userEvent.click(document.body);
 			await waitFor(() => expect(stored.identity.objective).toBe("Keep CI green. Always."));
+			if (change === "routine added") stored = { ...stored, config: { ...stored.config, routines: [routine] }, configRevision: `r${++revision}` };
+			if (change === "routine removed") {
+				const config = { ...stored.config };
+				delete config.routines;
+				stored = { ...stored, config, configRevision: `r${++revision}` };
+			}
+			if (change === "objective told") {
+				const identity = { ...stored.identity, objectiveReview: { toldAt: "2027-01-01T15:00:00Z" } };
+				stored = { ...stored, identity, config: { ...stored.config, identity }, configRevision: `r${++revision}` };
+			}
+			const freshConfig = stored.config;
+			const freshRevision = stored.configRevision;
 			await userEvent.click(screen.getByRole("switch", { name: "Show background updates" }));
-			await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
-			expect(putMock.mock.calls[0][1].body.baseRevision).toBe(changedElsewhere ? "r0" : "r1");
-			if (changedElsewhere) expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
-			else await screen.findByText("Saved");
+			if (change === "other settings") {
+				expect((await screen.findAllByText(/settings changed elsewhere/i))[0]).toBeVisible();
+				expect(putMock).not.toHaveBeenCalled();
+			} else {
+				await waitFor(() => expect(putMock).toHaveBeenCalledTimes(1));
+				expect(putMock.mock.calls[0][1].body).toMatchObject({ baseRevision: freshRevision, config: { identity: freshConfig.identity } });
+				expect(putMock.mock.calls[0][1].body.config.routines).toEqual(freshConfig.routines);
+				await screen.findByText("Saved");
+			}
 		});
 
 		it("carries the stored instructions over, and a later settings save keeps an edit to them", async () => {
@@ -1760,7 +1780,11 @@ describe("ProjectSettingsForm", () => {
 	it("uses the accepted revision on the next save", async () => {
 		const project = { id: "proj-1", name: "Project One", kind: "single_repo", path: "/repo/project-one", repo: "", configRevision: "A", config: { worker: { agent: "codex" }, orchestrator: { agent: "claude-code" } } };
 		mockProject(project);
-		putMock.mockImplementation(async (_path, request) => ({ data: { project: { ...project, configRevision: "B", config: request.body.config } } }));
+		putMock.mockImplementation(async (_path, request) => {
+			const saved = { ...project, configRevision: "B", config: request.body.config };
+			mockProject(saved);
+			return { data: { project: saved } };
+		});
 		renderSettings("proj-1", undefined, "general");
 		const input = await beginEdit("Default branch");
 		await userEvent.type(input, "develop{Enter}");
