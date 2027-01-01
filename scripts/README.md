@@ -77,8 +77,10 @@ Each install takes about 1.3 GB. The store keeps the three that were used last,
 and the npm cache starts at about 0.3 GB and only grows. Keep the checkouts on the
 same drive, because a copy to another drive takes the full space again. You can
 delete the store at any time no install runs. The command below refuses while a
-lab runs, but it does not notice an install in a test home outside a lab. `end`
-and `clean` never delete the store: whoever ran the QA round does that afterwards.
+lab runs, but it does not notice an install in a test home outside a lab. It also
+refuses for a lab that cannot be verified: check that none of its programs runs,
+then move its folder out of the scratch root, and never remove it. `end` and
+`clean` never delete the store: whoever ran the QA round does that afterwards.
 
 ```sh
 python3 -I scripts/ao-lab-store.py           # shows the path and size, deletes nothing

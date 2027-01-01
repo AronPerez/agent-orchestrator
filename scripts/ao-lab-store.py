@@ -21,8 +21,10 @@ def refuse_running_labs():
     listing = subprocess.run(["/bin/bash", TOOL.with_suffix(".sh"), "list"], capture_output=True, text=True)
     labs = [*listing.stdout.splitlines()[1:], *listing.stderr.splitlines()]
     if listing.returncode or labs:
-        raise Refused("end these labs first, or remove the folders of labs that cannot be verified, "
-                      "after you checked that none of their programs runs:\n" + "\n".join(labs))
+        raise Refused("the store is not deleted. End running labs with scripts/ao-lab.sh end. For a lab "
+                      "that cannot be verified, check that none of its programs runs, then move its folder "
+                      "out of the scratch root (never remove it, the evidence is kept) and run delete again. "
+                      "The labs met:\n" + "\n".join(labs))
 
 
 def main(args):
