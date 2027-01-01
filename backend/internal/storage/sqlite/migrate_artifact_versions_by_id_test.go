@@ -5,6 +5,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -1419,14 +1421,21 @@ CREATE INDEX idx_session_artifact_versions_sha ON idx_session_artifact_versions_
 	if err != nil || currentLedger == originalLedger {
 		t.Fatalf("the first open must commit an earlier migration: ledger %q, %v", currentLedger, err)
 	}
-	for attempt := range 2 {
+	for attempt := range 3 {
 		runFailedMigration()
+		if strings.HasSuffix(daemonmeta.BuildIdentity(), "-dirty") {
+			current := requireRecordedCopies(t, copyDir, attempt+2)
+			if oldest := (updateCopyReference{Name: first.Name, Copy: first.Copy}); current.OlderCopies[0] != oldest {
+				t.Fatalf("dirty retry %d lost the original snapshot: %+v", attempt+1, current)
+			}
+			continue
+		}
 		copies, err := filepath.Glob(filepath.Join(copyDir, "ao-before-update*.db"))
 		if err != nil || len(copies) != 1 || filepath.Base(copies[0]) != first.Name {
 			t.Fatalf("retry %d did not retain exactly the original snapshot: %v, %v", attempt+1, copies, err)
 		}
 		current, err := readUpdateCopyReceipt(copyDir)
-		if err != nil || current != first {
+		if err != nil || !reflect.DeepEqual(current, first) {
 			t.Fatalf("retry %d changed the original snapshot receipt: %+v, %v", attempt+1, current, err)
 		}
 		stamp, err := quietUpdateCopyFile(copies[0])
@@ -1434,6 +1443,297 @@ CREATE INDEX idx_session_artifact_versions_sha ON idx_session_artifact_versions_
 			t.Fatalf("retry %d changed the original snapshot file: %+v, %v", attempt+1, stamp, err)
 		}
 	}
+}
+
+func requireRecordedCopies(t *testing.T, copyDir string, want int) updateCopyReceipt {
+	t.Helper()
+	copies, err := filepath.Glob(filepath.Join(copyDir, "ao-before-update*.db"))
+	if err != nil || len(copies) != want {
+		t.Fatalf("copies = %v, %v; want %d", copies, err, want)
+	}
+	receipt, err := readUpdateCopyReceipt(copyDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded := map[string]updateCopyFile{receipt.Name: receipt.Copy, receipt.Superseded.Name: receipt.Superseded.Copy}
+	for _, older := range receipt.OlderCopies {
+		recorded[older.Name] = older.Copy
+	}
+	for _, path := range copies {
+		if stamp, err := statUpdateCopyFile(path); err != nil || stamp != recorded[filepath.Base(path)] {
+			t.Fatalf("%s is not in the record %+v: %v", filepath.Base(path), receipt, err)
+		}
+	}
+	return receipt
+}
+
+type olderCopiesFixture struct {
+	dir, copyDir string
+	db           *sql.DB
+	handoff      string
+	start        time.Time
+}
+
+func newOlderCopiesFixture(t *testing.T) *olderCopiesFixture {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := openRawDatabase(t, filepath.Join(dir, "ao.db"))
+	mustExec(t, db, `CREATE TABLE fixture(value TEXT)`)
+	return &olderCopiesFixture{dir: dir, copyDir: filepath.Dir(databaseCopyPath(dir)), db: db, start: time.Now().UTC()}
+}
+
+func (f *olderCopiesFixture) update(t *testing.T, build string) string {
+	t.Helper()
+	mustExec(t, f.db, `INSERT INTO fixture VALUES ('changed')`)
+	files, err := updateDatabaseFiles(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := copyDatabase(t.Context(), f.db, databaseCopyPath(f.dir), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := trackPendingCopy(t.Context(), f.dir, path, updateCopyReceipt{
+		SourceDB: files[""], RetryBuild: build, RetryLedger: "no-ledger", RetryWAL: committedCopyWAL(files["-wal"]),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (f *olderCopiesFixture) healthy(t *testing.T, build string, after time.Duration) (int64, error) {
+	t.Helper()
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	startup, err := BeginUpdateCopyStartup(f.dir, build, f.handoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bytes, healthyErr := startup.Healthy(f.start.Add(after))
+	if err := startup.Closed(f.start.Add(after), func(token string) error { f.handoff = token; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return bytes, healthyErr
+}
+
+func TestOlderUpdateCopiesStayRecordedUntilTheWindowEnds(t *testing.T) {
+	if !updateCopyIdentitySupported {
+		t.Skip("requires host update file identity")
+	}
+	requireHealthy := func(t *testing.T, f *olderCopiesFixture, build string, after time.Duration) int64 {
+		t.Helper()
+		bytes, err := f.healthy(t, build, after)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes
+	}
+	requireExpired := func(t *testing.T, f *olderCopiesFixture, left ...string) {
+		t.Helper()
+		copies, err := filepath.Glob(filepath.Join(f.copyDir, "ao-before-update*.db"))
+		slices.Sort(copies)
+		slices.Sort(left)
+		if err != nil || !slices.Equal(copies, left) {
+			t.Fatalf("copies after the window = %v, %v; want %v", copies, err, left)
+		}
+		if _, err := readUpdateCopyReceipt(f.copyDir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("record after the window: %v", err)
+		}
+	}
+
+	t.Run("dirty retries", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		for copies := 1; copies <= 4; copies++ {
+			f.update(t, "one-dirty")
+			requireRecordedCopies(t, f.copyDir, copies)
+		}
+		requireHealthy(t, f, "clean", 0)
+		requireHealthy(t, f, "clean", updateCopyWindow-time.Second)
+		receipt := requireRecordedCopies(t, f.copyDir, 4)
+		want := receipt.Copy.Size
+		for _, older := range receipt.OlderCopies {
+			want += older.Copy.Size
+		}
+		if bytes := requireHealthy(t, f, "clean", updateCopyWindow); bytes != want {
+			t.Fatalf("removed %d bytes, want %d", bytes, want)
+		}
+		requireExpired(t, f)
+	})
+
+	t.Run("second dirty update retries", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		f.update(t, "one-dirty")
+		beforeSecond := f.update(t, "two-dirty")
+		f.update(t, "two-dirty")
+		receipt := requireRecordedCopies(t, f.copyDir, 3)
+		if !slices.ContainsFunc(receipt.OlderCopies, func(r updateCopyReference) bool { return r.Name == filepath.Base(beforeSecond) }) {
+			t.Fatalf("the copy from just before the second update is not listed: %+v", receipt)
+		}
+	})
+
+	t.Run("clean update after an unfinished one", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		f.update(t, "one")
+		f.update(t, "two")
+		requireHealthy(t, f, "two", 0)
+		requireRecordedCopies(t, f.copyDir, 2)
+		requireHealthy(t, f, "two", updateCopyWindow)
+		requireExpired(t, f)
+	})
+
+	t.Run("superseded copy of an update that never got ready", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		f.update(t, "one")
+		receipt, err := readUpdateCopyReceipt(f.copyDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		receipt.CaptureReady = true
+		if err := writeUpdateCopyReceipt(f.copyDir, receipt); err != nil {
+			t.Fatal(err)
+		}
+		f.update(t, "two-dirty")
+		if receipt = requireRecordedCopies(t, f.copyDir, 2); receipt.Superseded.Name == "" || receipt.OlderCopies != nil {
+			t.Fatalf("a ready copy belongs in superseded: %+v", receipt)
+		}
+		requireHealthy(t, f, "clean", 0)
+		requireHealthy(t, f, "clean", updateCopyWindow)
+		requireExpired(t, f)
+	})
+
+	t.Run("replaced file", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		replaced := f.update(t, "one-dirty")
+		f.update(t, "one-dirty")
+		if err := os.WriteFile(replaced+".fixture", []byte("another file"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(replaced+".fixture", replaced); err != nil {
+			t.Fatal(err)
+		}
+		requireHealthy(t, f, "clean", 0)
+		requireHealthy(t, f, "clean", updateCopyWindow)
+		requireExpired(t, f, replaced)
+		if body, err := os.ReadFile(replaced); err != nil || string(body) != "another file" {
+			t.Fatalf("replaced file = %q, %v", body, err)
+		}
+	})
+
+	t.Run("list dropped by an older version", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		first, second := f.update(t, "one-dirty"), f.update(t, "one-dirty")
+		f.update(t, "one-dirty")
+		body, err := os.ReadFile(updateCopyReceiptPath(f.copyDir))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal(body, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record["older_copies"] == nil {
+			t.Fatalf("record has no list: %s", body)
+		}
+		delete(record, "older_copies")
+		if body, err = json.Marshal(record); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(updateCopyReceiptPath(f.copyDir), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireHealthy(t, f, "clean", 0)
+		requireHealthy(t, f, "clean", updateCopyWindow)
+		requireExpired(t, f, first, second)
+	})
+
+	t.Run("failed removal", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		inUse := f.update(t, "one-dirty")
+		f.update(t, "one-dirty")
+		f.update(t, "one-dirty")
+		if err := os.WriteFile(inUse+"-wal", nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		requireHealthy(t, f, "clean", 0)
+		if bytes, err := f.healthy(t, "clean", updateCopyWindow); err == nil || bytes == 0 {
+			t.Fatalf("removed %d bytes, %v; want the free copy gone and an error for the other", bytes, err)
+		}
+		if receipt := requireRecordedCopies(t, f.copyDir, 2); len(receipt.OlderCopies) != 1 || receipt.OlderCopies[0].Name != filepath.Base(inUse) {
+			t.Fatalf("record does not name exactly what is left: %+v", receipt)
+		}
+		if err := os.Remove(inUse + "-wal"); err != nil {
+			t.Fatal(err)
+		}
+		requireHealthy(t, f, "clean", updateCopyWindow+time.Minute)
+		requireExpired(t, f)
+	})
+
+	t.Run("full record", func(t *testing.T) {
+		f := newOlderCopiesFixture(t)
+		logs := captureLogs(t)
+		const copies = 30
+		for range copies {
+			f.update(t, strings.Repeat("a", 40)+"-dirty")
+		}
+		requireHealthy(t, f, strings.Repeat("b", 40), 0)
+		info, err := os.Stat(updateCopyReceiptPath(f.copyDir))
+		if err != nil || info.Size() > updateCopyReceiptLimit {
+			t.Fatalf("record size = %v, %v", info, err)
+		}
+		receipt, err := readUpdateCopyReceipt(f.copyDir)
+		if err != nil || receipt.Handoff == "" {
+			t.Fatalf("full record = %+v, %v", receipt, err)
+		}
+		found, err := filepath.Glob(filepath.Join(f.copyDir, "ao-before-update*.db"))
+		if err != nil || len(found) != copies {
+			t.Fatalf("copies on disk = %d, %v; want %d", len(found), err, copies)
+		}
+		untracked := 0
+		for _, path := range found {
+			listed := slices.ContainsFunc(receipt.OlderCopies, func(r updateCopyReference) bool { return r.Name == filepath.Base(path) })
+			if !listed && filepath.Base(path) != receipt.Name {
+				untracked++
+				if !strings.Contains(logs.String(), path) {
+					t.Fatalf("%s is neither listed nor logged", path)
+				}
+			}
+		}
+		if untracked == 0 || len(receipt.OlderCopies) < 8 {
+			t.Fatalf("listed %d, untracked %d", len(receipt.OlderCopies), untracked)
+		}
+	})
+
+	t.Run("host update", func(t *testing.T) {
+		if !hostUpdateRestoreSupported {
+			t.Skip("durable file identity unavailable on this platform")
+		}
+		f := newOlderCopiesFixture(t)
+		f.update(t, "one-dirty")
+		f.update(t, "one-dirty")
+		if err := f.db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		release := filepath.Join(f.dir, "releases", "20261231000000-1")
+		if err := os.MkdirAll(release, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		update := &HostUpdateStartup{release: release, record: hostUpdateRecord{DataDir: f.dir}, state: hostUpdateState{PID: os.Getpid()}}
+		for range 2 {
+			if err := update.snapshotBeforeOpeningWriter(t.Context(), f.dir, false); err != nil {
+				t.Fatal(err)
+			}
+			if receipt := requireRecordedCopies(t, f.copyDir, 3); receipt.Attempt != release || len(receipt.OlderCopies) != 2 {
+				t.Fatalf("host update record = %+v", receipt)
+			}
+		}
+		if state, err := os.ReadFile(update.statePath()); err != nil || strings.Contains(string(state), "older_copies") {
+			t.Fatalf("the host update state carries the list: %s, %v", state, err)
+		}
+	})
 }
 
 func TestUnmanagedUpdatePrunesOnlyHealthyTrackedSnapshot(t *testing.T) {
