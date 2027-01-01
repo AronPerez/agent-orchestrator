@@ -771,3 +771,57 @@ func TestWorkerMessageStillQueuesBehindARunningTurn(t *testing.T) {
 		t.Fatalf("provider got %q, want one batch with everything waiting", sent)
 	}
 }
+
+func TestClosingBackgroundTurnKeepsWaitingHumanQueueHeld(t *testing.T) {
+	var states [2]domain.TurnState
+	for i, deliver := range []bool{false, true} {
+		name := "completion dropped"
+		if deliver {
+			name = "completion delivered"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := newUserFirstRig(t, false)
+			ctx := context.Background()
+			conversation := r.ctrl.ConversationID()
+			r.asks(t)
+			queued := r.send(t, questionText, domain.MessageOriginHuman)
+			if queued.State != domain.TurnStateQueued {
+				t.Fatalf("human turn = %s, want queued", queued.State)
+			}
+			wake, err := r.st.TurnByProviderID(ctx, conversation, providerTurn(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.st.SettleTurnByID(ctx, wake.ID, domain.TurnStateFailed, timedUsageLimit, r.now()); err != nil {
+				t.Fatal(err)
+			}
+			if held, err := r.st.ConversationQueueHeld(ctx, conversation, r.now()); err != nil || !held {
+				t.Fatalf("initial hold = %v, %v", held, err)
+			}
+			if deliver {
+				r.provider.fakeConversation.mu.Lock()
+				r.provider.onClose = func() {
+					r.provider.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: providerTurn(1), TurnState: domain.TurnStateInterrupted})
+				}
+				r.provider.fakeConversation.mu.Unlock()
+			}
+			if err := r.svc.ExitChat(ctx, testSession); err != nil {
+				t.Fatal(err)
+			}
+			if sent := r.provider.sentTexts(); len(sent) != 1 {
+				t.Errorf("sent = %v, want only the wake", sent)
+			}
+			if held, err := r.st.ConversationQueueHeld(ctx, conversation, r.now()); err != nil || !held {
+				t.Errorf("hold after exit = %v, %v, want held", held, err)
+			}
+			after, err := r.st.TurnByID(ctx, queued.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			states[i] = after.State
+		})
+	}
+	if states[0] != states[1] {
+		t.Errorf("queued state: dropped = %s, delivered = %s", states[0], states[1])
+	}
+}

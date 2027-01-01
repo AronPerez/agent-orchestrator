@@ -293,3 +293,53 @@ func TestPersistentTransportFailureRetainsWorkForReconnect(t *testing.T) {
 		t.Fatal("lost controller remained live or terminated its persistent provider")
 	}
 }
+
+func TestPersistentCompletionDuringDetachIsCommittedOnce(t *testing.T) {
+	var acknowledgements atomic.Int32
+	conv := &receiptConversation{terminatingConversation: &terminatingConversation{fakeConversation: newFakeConversation()}, ack: func(id string) error {
+		if id == "close-completion" {
+			acknowledgements.Add(1)
+		}
+		return nil
+	}}
+	h := newHarnessWithConversation(t, conv)
+	ctx := context.Background()
+	turn, err := h.ctrl.Send(ctx, ports.ChatUserMessage{Text: "running", ClientMessageID: "running"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv.emit(ports.ChatEvent{Kind: ports.ChatEventTurnStarted, ProviderTurnID: turn.ProviderTurnID})
+	h.awaitSnapshot(t, func(s store.ConversationSnapshot) bool {
+		return len(s.Turns) == 1 && s.Turns[0].State == domain.TurnStateRunning
+	})
+	completion := ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: turn.ProviderTurnID, ProviderEventID: "close-completion", TurnState: domain.TurnStateCompleted}
+	conv.mu.Lock()
+	conv.onClose = func() { conv.fakeConversation.emit(completion, completion) }
+	conv.mu.Unlock()
+	stopCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	h.svc.StopAll(stopCtx)
+	snapshot, err := h.st.LoadConversationSnapshot(ctx, h.ctrl.ConversationID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Turns) != 1 || snapshot.Turns[0].State != domain.TurnStateCompleted {
+		t.Fatalf("turns = %+v", snapshot.Turns)
+	}
+	events, err := h.st.ProviderEventsSince(ctx, h.ctrl.ConversationID(), 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, event := range events {
+		if event.Method == string(ports.ChatEventTurnCompleted) {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Errorf("stored completions = %d, want one", count)
+	}
+	if acknowledgements.Load() == 0 {
+		t.Error("completion was not acknowledged")
+	}
+}

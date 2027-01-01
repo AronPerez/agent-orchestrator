@@ -10706,3 +10706,24 @@ func TestACPCancelWorkRetriesOnlyTheUnsettledTurn(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 }
+
+func TestTurnCompletionIsDeliveredWhileClosing(t *testing.T) {
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	conn := acpsdk.NewClientSideConnection(nil, io.Discard, reader)
+	sent := 0
+	for i := 0; i < 400; i++ {
+		c := &conversation{conn: conn, proc: &process{terminate: func() error { return nil }}, closing: make(chan struct{}), events: make(chan ports.ChatEvent, 1)}
+		close(c.closing)
+		c.emit(ports.ChatEvent{Kind: ports.ChatEventTurnCompleted})
+		select {
+		case <-c.events:
+			sent++
+		default:
+		}
+	}
+	if sent != 400 {
+		t.Fatalf("got %d delivered, want 400", sent)
+	}
+}

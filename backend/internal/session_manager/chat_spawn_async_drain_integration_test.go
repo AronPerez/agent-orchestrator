@@ -248,6 +248,22 @@ func (c ownTurnIDs) Close() error {
 
 type failingStopLauncher struct{ realQueueDrainLauncher }
 
+type refusingWorkerConversation struct{ ownTurnIDs }
+
+func (refusingWorkerConversation) Terminate() error { return errors.New("stop refused") }
+
+type observedWorkerStop struct {
+	realQueueDrainLauncher
+	done chan struct{}
+	once sync.Once
+}
+
+func (l *observedWorkerStop) StopChat(ctx context.Context, id domain.SessionID) error {
+	err := l.realQueueDrainLauncher.StopChat(ctx, id)
+	l.once.Do(func() { close(l.done) })
+	return err
+}
+
 func (failingStopLauncher) StopChat(context.Context, domain.SessionID) error {
 	return errors.New("host unreachable")
 }
@@ -272,13 +288,19 @@ type orchestratorRestartLab struct {
 	agentEnds    chan struct{}
 	hosts        string
 	newChat      func() *chatsvc.Service
+	worker       bool
 }
 
 func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
+	return newRestartLab(t, false)
+}
+
+func newRestartLab(t *testing.T, worker bool) *orchestratorRestartLab {
 	t.Helper()
 	ctx := context.Background()
 	dataDir := t.TempDir()
 	lab := &orchestratorRestartLab{t: t, store: sqlitetest.MustOpenAt(t, dataDir), hosts: t.TempDir()}
+	lab.worker = worker
 	stopHost := func(ctx context.Context, id domain.SessionID) error {
 		return persistenthost.Shutdown(ctx, lab.hosts, string(id))
 	}
@@ -290,7 +312,11 @@ func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
 	start := func() ports.ChatConversation {
 		agent := newIntegrationChatConversation(fmt.Sprintf("thread-%d", len(lab.agents)+1))
 		lab.agents = append(lab.agents, agent)
-		return ownTurnIDs{agent, &lab.agentEnds, func() error { return stopHost(context.Background(), lab.first.ID) }}
+		conversation := ownTurnIDs{agent, &lab.agentEnds, func() error { return stopHost(context.Background(), lab.first.ID) }}
+		if lab.worker {
+			return refusingWorkerConversation{conversation}
+		}
+		return conversation
 	}
 	var nextID atomic.Int64
 	lab.newChat = func() *chatsvc.Service {
@@ -350,13 +376,54 @@ func newOrchestratorRestartLab(t *testing.T) *orchestratorRestartLab {
 
 func (l *orchestratorRestartLab) spawn() domain.SessionRecord {
 	l.t.Helper()
+	kind := domain.KindOrchestrator
+	if l.worker {
+		kind = domain.KindWorker
+	}
 	rec, _, _, err := l.manager.Spawn(context.Background(), ports.SpawnConfig{
-		ProjectID: chatTestProject, Kind: domain.KindOrchestrator, RequestedMode: domain.SessionModeChat, Async: true,
+		ProjectID: chatTestProject, Kind: kind, RequestedMode: domain.SessionModeChat, Async: true,
 	})
 	if err != nil {
 		l.t.Fatal(err)
 	}
 	return rec
+}
+
+func TestArchiveRetiredWorkerDoesNotSendQueuedTurnAfterForcedEnd(t *testing.T) {
+	budget := retiredChatStopBudget
+	retiredChatStopBudget = 300 * time.Millisecond
+	t.Cleanup(func() { retiredChatStopBudget = budget })
+	for _, state := range []domain.TurnState{domain.TurnStateInterrupted, domain.TurnStateCompleted} {
+		t.Run(string(state), func(t *testing.T) {
+			lab := newRestartLab(t, true)
+			launcher := &observedWorkerStop{realQueueDrainLauncher: realQueueDrainLauncher{integrationChatLauncher{service: lab.chat}}, done: make(chan struct{})}
+			lab.manager.chat = launcher
+			forced := false
+			lab.manager.forceEndChat = func(ctx context.Context, _, _ string) error {
+				select {
+				case <-launcher.done:
+				case <-time.After(3 * time.Second):
+					return errors.New("stop did not return")
+				}
+				forced = true
+				lab.agents[0].events <- ports.ChatEvent{Kind: ports.ChatEventTurnCompleted, ProviderTurnID: "thread-1-provider-turn-1", TurnState: state}
+				lab.agents[0].events <- ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerReady}
+				lab.agents[0].events <- ports.ChatEvent{Kind: ports.ChatEventControllerState, ControllerState: ports.ChatControllerReady}
+				return lab.agents[0].Close()
+			}
+			if _, err := lab.manager.Kill(context.Background(), lab.first.ID); err != nil {
+				t.Fatalf("archive worker: %v", err)
+			}
+			if !forced {
+				t.Fatal("worker was not forcibly ended")
+			}
+			lab.agents[0].mu.Lock()
+			defer lab.agents[0].mu.Unlock()
+			if len(lab.agents[0].sent) != 1 {
+				t.Fatalf("provider received %d turns, want only the original", len(lab.agents[0].sent))
+			}
+		})
+	}
 }
 
 func (l *orchestratorRestartLab) requireTurn(step, id string, state domain.TurnState, handler domain.SessionID, message string) {

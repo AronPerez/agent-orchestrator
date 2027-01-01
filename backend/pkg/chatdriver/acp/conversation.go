@@ -2909,6 +2909,14 @@ func (c *conversation) emit(event ports.ChatEvent) {
 	if c.eventsClosed {
 		return
 	}
+	// A ready completion must win over a closing channel, not a random select.
+	if event.Kind == ports.ChatEventTurnCompleted && (c.host != nil || (c.proc != nil && c.proc.terminate != nil)) {
+		select {
+		case c.events <- event:
+			return
+		default:
+		}
+	}
 	if c.host != nil {
 		select {
 		case c.events <- event:
