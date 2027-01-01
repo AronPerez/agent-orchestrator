@@ -498,6 +498,8 @@ func writeReviewError(w http.ResponseWriter, r *http.Request, err error) {
 			message = authErr.Guidance
 		}
 		envelope.WriteAPIError(w, r, http.StatusConflict, "conflict", "REVIEWER_AUTH_REQUIRED", message, nil)
+	case reviewerStartAnswer(err) != nil:
+		envelope.WriteError(w, r, reviewerStartAnswer(err))
 	default:
 		envelope.CaptureError(r, err)
 		envelope.WriteAPIError(w, r, http.StatusInternalServerError, "internal", "REVIEW_OPERATION_FAILED", "Review operation failed", nil)

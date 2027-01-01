@@ -62,6 +62,12 @@ var (
 	// must preserve the durable session and worktree rather than treating the
 	// failed attachment as proof that the provider died.
 	ErrChatRecoveryInconclusive = errors.New("chat conversation recovery is inconclusive")
+	// ErrChatHostSilent labels a recovery that is inconclusive because the provider
+	// host runs but does not answer.
+	ErrChatHostSilent = errors.New("chat provider host does not answer")
+	// ErrChatRestartRequired labels a recovery that only a restart of the computer
+	// makes conclusive: the host ended on this boot and its agent may still run.
+	ErrChatRestartRequired = errors.New("chat recovery needs a restart of the computer")
 	// ErrChatHostNotRunning is a definitive observation that no provider host exists.
 	ErrChatHostNotRunning = errors.New("chat provider host is not running")
 	// ErrChatProviderSessionLost means the provider process is still running

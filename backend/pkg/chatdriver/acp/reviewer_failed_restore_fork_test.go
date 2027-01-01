@@ -55,7 +55,7 @@ func (r reviewerChats) RestoreReviewChat(ctx context.Context, start review.Revie
 		SystemPrompt: start.SystemPrompt, ProviderConversationID: start.ProviderConversationID, ReconnectOnly: start.ReconnectOnly,
 	})
 	if err != nil {
-		return "", err
+		return "", persistenthost.LabelRestartRequired(err)
 	}
 	return started.ProviderConversationID, nil
 }
