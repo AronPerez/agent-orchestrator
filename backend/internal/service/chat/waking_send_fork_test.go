@@ -275,12 +275,12 @@ func TestAMessageSentDuringASlowStartWaitsForASendHold(t *testing.T) {
 	w.awaitHeld(whileTheAgentLoads)
 	releaseSends := w.svc.HoldSends(testSession)
 	sent := w.sendsWithin(300*time.Millisecond, "sent during the hold")
+	if slices.Contains(w.savedTexts(), "sent during the hold") {
+		t.Error("the message did not wait for the hold")
+	}
 	w.release()
 	if err := <-opened; err != nil {
 		t.Errorf("open: %v", err)
-	}
-	if slices.Contains(w.savedTexts(), "sent during the hold") {
-		t.Error("the message did not wait for the hold")
 	}
 	releaseSends()
 	if err := <-sent; err != nil {
