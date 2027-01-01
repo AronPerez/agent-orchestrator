@@ -6,6 +6,7 @@ import { BubbleReplies } from "./ChatTimelineItems";
 import { ChatWorkspace } from "./ChatWorkspace";
 import { QueuedMessageDock, type QueuedMessage } from "./QueuedMessageDock";
 import { chatFixture } from "../../lib/chat-fixture";
+import { writeChatQueuedEdit } from "../../lib/chat-drafts";
 import { useUiStore } from "../../stores/ui-store";
 import { typeInLexicalEditor } from "../../test/lexical";
 import { renderChat as render } from "../../test/render-chat";
@@ -1832,15 +1833,18 @@ describe("ChatWorkspace steering", () => {
 	});
 
 	it("offers no Send now behind an automatic message while the user edits their first one", async () => {
-		render(<ChatWorkspace snapshot={heldBehind({})} onSteer={vi.fn()} onPromoteQueuedTurn={vi.fn()} onEditQueuedTurn={vi.fn()} />);
-		await userEvent.click(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Edit queued message" }));
-
-		expect(screen.getByTestId("queued-message-queued-2")).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "Send this queued message now" })).not.toBeInTheDocument();
-
-		// An open edit is kept for the session, so it would be there in the next test too.
-		await userEvent.click(screen.getAllByRole("button", { name: "Cancel edit" })[0]!);
-		await waitFor(() => expect(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Send this queued message now" })).toBeInTheDocument());
+		try {
+			render(<ChatWorkspace snapshot={heldBehind({})} onSteer={vi.fn()} onPromoteQueuedTurn={vi.fn()} onEditQueuedTurn={vi.fn()} />);
+			await userEvent.click(within(screen.getByTestId("queued-message-queued-1")).getByRole("button", { name: "Edit queued message" }));
+			await waitFor(() => expect(screen.queryByTestId("queued-message-queued-1")).not.toBeInTheDocument());
+			expect(screen.getByTestId("queued-message-queued-2")).toBeInTheDocument();
+			expect(screen.queryByRole("button", { name: "Send this queued message now" })).not.toBeInTheDocument();
+			await userEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+			await waitFor(() => expect(screen.getByTestId("queued-message-queued-1")).toBeInTheDocument());
+			expect(await within(screen.getByTestId("queued-message-queued-1")).findByRole("button", { name: "Send this queued message now" })).toBeInTheDocument();
+		} finally {
+			writeChatQueuedEdit({ sessionId: chatFixture.sessionId, incarnation: chatFixture.sessionId }, undefined);
+		}
 	});
 
 	it.each([
