@@ -260,6 +260,11 @@ func TestAChangedPRWatchCountsFromTheChange(t *testing.T) {
 			}
 			r.github.pr = unseen
 			r.look(6*time.Minute, 1, "something new")
+			if _, err := r.svc.EditProject(r.ctx, "proj", watch.ID, FollowUpEdit{Instruction: edited("keep telling me")}); err != nil {
+				t.Fatal(err)
+			}
+			r.github.pr.Merged = true
+			r.look(6*time.Minute, 1, "PR merged")
 			_, err = r.svc.EditProject(r.ctx, "proj", watch.ID, FollowUpEdit{Event: edited(string(domain.OrchestratorPRWatchClosed))})
 			r.wantFollowUpError(err, "FOLLOW_UP_NOT_OPEN")
 		})

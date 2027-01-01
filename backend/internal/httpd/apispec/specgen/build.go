@@ -315,6 +315,7 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersUpdateVersionRefreshRequest":               "UpdateVersionRefreshRequest",
 	"ControllersUpdateComputerUseRequest":                  "UpdateComputerUseRequest",
 	"ControllersUpdateCommitAttributionRequest":            "UpdateCommitAttributionRequest",
+	"ControllersUpdateMoreArtifactsRequest":                "UpdateMoreArtifactsRequest",
 	"ControllersUpdateSkillSharingRequest":                 "UpdateSkillSharingRequest",
 	"ControllersPublishA2UIRequest":                        "PublishA2UIRequest",
 	"ControllersPublishA2UIResponse":                       "PublishA2UIResponse",
@@ -386,6 +387,9 @@ var schemaNames = map[string]string{ //nolint:gosec // Public OpenAPI type names
 	"ControllersResolveConversationApprovalRequest":        "ResolveConversationApprovalRequest",
 	"ControllersResolveConversationInputRequest":           "ResolveConversationInputRequest",
 	"ControllersSuggestObjectiveRequest":                   "SuggestObjectiveRequest",
+	"ControllersSuggestConversationRepliesRequest":         "SuggestConversationRepliesRequest",
+	"ControllersConversationQuickRepliesResponse":          "ConversationQuickRepliesResponse",
+	"ControllersConversationQuickReply":                    "ConversationQuickReply",
 	"ControllersAskConversationQuestionsRequest":           "AskConversationQuestionsRequest",
 	"ControllersAskConversationQuestion":                   "AskConversationQuestion",
 	"ControllersAskConversationQuestionOption":             "AskConversationQuestionOption",
@@ -3086,6 +3090,16 @@ func shellTerminalOperations() []operation {
 				{http.StatusInternalServerError, envelope.APIError{}},
 				{http.StatusNotImplemented, envelope.APIError{}},
 			},
+		}, {
+			method: http.MethodPatch, path: "/api/v1/settings/more-artifacts", id: "updateMoreArtifacts", tag: "settings",
+			summary: "Switch the More Artifacts preview, which edits slides in the artifact viewer",
+			reqBody: controllers.UpdateMoreArtifactsRequest{},
+			resps: []respUnit{
+				{http.StatusOK, controllers.SettingsResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
 		},
 		{
 			method: http.MethodPatch, path: "/api/v1/settings/computer-use", id: "updateComputerUse", tag: "settings",
@@ -3421,6 +3435,20 @@ func shellTerminalOperations() []operation {
 			reqBody:    controllers.AskConversationQuestionsRequest{},
 			resps: []respUnit{
 				{http.StatusOK, controllers.AskConversationQuestionsResponse{}},
+				{http.StatusBadRequest, envelope.APIError{}},
+				{http.StatusNotFound, envelope.APIError{}},
+				{http.StatusConflict, envelope.APIError{}},
+				{http.StatusInternalServerError, envelope.APIError{}},
+				{http.StatusNotImplemented, envelope.APIError{}},
+			},
+		},
+		{
+			method: http.MethodPost, path: "/api/v1/sessions/{sessionId}/conversation/quick-replies", id: "suggestSessionConversationReplies", tag: "conversations",
+			summary:    "Offer one-click replies under the message of the turn an orchestrator is running, without waiting for the user",
+			pathParams: []any{controllers.SessionIDParam{}},
+			reqBody:    controllers.SuggestConversationRepliesRequest{},
+			resps: []respUnit{
+				{http.StatusNoContent, nil},
 				{http.StatusBadRequest, envelope.APIError{}},
 				{http.StatusNotFound, envelope.APIError{}},
 				{http.StatusConflict, envelope.APIError{}},
@@ -5519,6 +5547,7 @@ func projectOperations() []operation {
 			summary: "List all registered projects (active + degraded)",
 			resps: []respUnit{
 				{http.StatusOK, controllers.ListProjectsAPIResponse{}},
+				{http.StatusNotModified, nil},
 				{http.StatusInternalServerError, envelope.APIError{}},
 			},
 		},
@@ -7545,6 +7574,7 @@ func sessionOperations() []operation {
 			summary: "List orchestrator sessions across projects",
 			resps: []respUnit{
 				{http.StatusOK, controllers.ListSessionsResponse{}},
+				{http.StatusNotModified, nil},
 				{http.StatusInternalServerError, envelope.APIError{}},
 				{http.StatusNotImplemented, envelope.APIError{}},
 			},

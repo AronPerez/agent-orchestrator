@@ -911,10 +911,10 @@ func (c *commandContext) listSessions(ctx context.Context, cmd *cobra.Command, o
 		out := sessionListOutput{Data: sessionListEntries(snapshot.Sessions, snapshot.PRSummaries)}
 		out.Meta.HiddenTerminatedCount = snapshot.HiddenTerminatedCount
 		out.Meta.HiddenOrchestratorCount = snapshot.HiddenOrchestratorCount
-		out.Meta.Hint = hiddenSessionsHint(snapshot.HiddenTerminatedCount, snapshot.HiddenOrchestratorCount, snapshot.HiddenTerminatedOrchestratorCount)
+		out.Meta.Hint = c.onHost(hiddenSessionsHint(snapshot.HiddenTerminatedCount, snapshot.HiddenOrchestratorCount, snapshot.HiddenTerminatedOrchestratorCount))
 		return writeJSON(cmd.OutOrStdout(), out)
 	}
-	return writeSessionList(cmd, snapshot.Sessions, snapshot.PRSummaries, snapshot.HiddenTerminatedCount, snapshot.HiddenOrchestratorCount, snapshot.HiddenTerminatedOrchestratorCount, c.deps.Now())
+	return c.writeSessionList(cmd, snapshot.Sessions, snapshot.PRSummaries, snapshot.HiddenTerminatedCount, snapshot.HiddenOrchestratorCount, snapshot.HiddenTerminatedOrchestratorCount, c.deps.Now())
 }
 
 // fetchSessionListSnapshot expects opts.agent already normalized by
@@ -1157,7 +1157,7 @@ func (c *commandContext) listSessionsAllHosts(ctx context.Context, cmd *cobra.Co
 	if opts.json {
 		return writeAllHostSessionListJSON(cmd, results)
 	}
-	return writeAllHostSessionList(cmd, results, c.deps.Now())
+	return c.writeAllHostSessionList(cmd, results, c.deps.Now())
 }
 
 func (c *commandContext) localHostIDForList(ctx context.Context, base string) (string, error) {
@@ -1198,7 +1198,7 @@ func writeAllHostSessionListJSON(cmd *cobra.Command, results []allHostSessionLis
 	return writeJSON(cmd.OutOrStdout(), out)
 }
 
-func writeAllHostSessionList(cmd *cobra.Command, results []allHostSessionListResult, now time.Time) error {
+func (c *commandContext) writeAllHostSessionList(cmd *cobra.Command, results []allHostSessionListResult, now time.Time) error {
 	for _, result := range results {
 		if result.Err != nil {
 			if _, err := fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s unavailable: %v\n", sessionHostLabel(result.HostLabel, result.HostID), result.Err); err != nil {
@@ -1220,7 +1220,7 @@ func writeAllHostSessionList(cmd *cobra.Command, results []allHostSessionListRes
 		if _, err := fmt.Fprintf(cmd.OutOrStdout(), "%s:\n", sessionHostLabel(result.HostLabel, result.HostID)); err != nil {
 			return err
 		}
-		if err := writeSessionList(cmd, result.Snapshot.Sessions, result.Snapshot.PRSummaries, result.Snapshot.HiddenTerminatedCount, result.Snapshot.HiddenOrchestratorCount, result.Snapshot.HiddenTerminatedOrchestratorCount, now); err != nil {
+		if err := c.writeSessionList(cmd, result.Snapshot.Sessions, result.Snapshot.PRSummaries, result.Snapshot.HiddenTerminatedCount, result.Snapshot.HiddenOrchestratorCount, result.Snapshot.HiddenTerminatedOrchestratorCount, now); err != nil {
 			return err
 		}
 	}
@@ -1930,7 +1930,7 @@ func cleanupLabel(sess sessionDTO, scopedProject string) string {
 	return sess.ID
 }
 
-func writeSessionList(cmd *cobra.Command, sessions []sessionDTO, summaries map[string][]sessionPRSummaryDTO, hiddenTerminatedCount, hiddenOrchestratorCount, hiddenTerminatedOrchestratorCount int, now time.Time) error {
+func (c *commandContext) writeSessionList(cmd *cobra.Command, sessions []sessionDTO, summaries map[string][]sessionPRSummaryDTO, hiddenTerminatedCount, hiddenOrchestratorCount, hiddenTerminatedOrchestratorCount int, now time.Time) error {
 	out := cmd.OutOrStdout()
 	if len(sessions) == 0 {
 		// An orchestrator that was just spawned is active but hidden by default;
@@ -1971,7 +1971,7 @@ func writeSessionList(cmd *cobra.Command, sessions []sessionDTO, summaries map[s
 		}
 	}
 	if hint := hiddenSessionsHint(hiddenTerminatedCount, hiddenOrchestratorCount, hiddenTerminatedOrchestratorCount); hint != "" {
-		_, err := fmt.Fprintln(out, hint)
+		_, err := fmt.Fprintln(out, c.onHost(hint))
 		return err
 	}
 	return nil

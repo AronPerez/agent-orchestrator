@@ -36,6 +36,10 @@ func TestV2OrchestratorRaisesCallsAndQueuesTheWorkItStarts(t *testing.T) {
 }
 
 func TestLocalHumanQuestionRouting(t *testing.T) {
+	objective := orchestratorv2.ObjectiveReview(orchestratorv2.ObjectiveReviewInput{ID: "mer", Objective: "Keep CI green"})
+	if !strings.Contains(objective, "through the decision ledger") || strings.Contains(objective, "ask-the-user question tool") {
+		t.Errorf("objective change routes a question outside the decision ledger:\n%s", objective)
+	}
 	for name, cfg := range map[string]systemPromptConfig{
 		"manager":     {Role: sessionPromptRoleOrchestrator, V2: true},
 		"chat worker": {Role: sessionPromptRoleWorker, V2: true, Chat: true, OrchestratorSessionID: "mer-1"},
