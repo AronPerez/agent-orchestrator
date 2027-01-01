@@ -198,14 +198,15 @@ for _ in range(600):
             self.call("end", root, ok=False)
         self.assert_running(daemon, host)
 
-    def assert_end_refuses_wrong_record(self, record, message):
+    def assert_end_refuses_wrong_record(self, record, message, starter_gone=False):
         """Runs end() on a made-up list of programs. Signals go to a recorder, so no process can get one."""
         # macOS has no PIDs this high. This test's own process is the only real entry.
-        service, host, app, child = 100060, 100061, 100050, 100051
+        service, host, app, child, other = 100060, 100061, 100050, 100051, 100052
         programs = {pid: {"pid": pid, "unique": unique, "parent": parent, "parent_pid": parent_pid,
                           "generation": unique, "original_parent_generation": 0}
                     for pid, unique, parent, parent_pid in (
-                        (app, 50, 1, 1), (child, 900, 50, app),
+                        # A program keeps its starter's unique ID when launchd adopts it.
+                        (app, 50, 40 if starter_gone else 1, 1), (child, 900, 50, app), (other, 700, 1, 1),
                         (service, 600, 1, 1), (host, 601, 600, service))}
         programs[os.getpid()] = {**self.process(os.getpid()), "parent": 50, "parent_pid": app}
         root = self.parent / "lab-synthetic"
@@ -222,9 +223,19 @@ for _ in range(600):
             if identity["pid"] not in (service, host):
                 raise OutsideTheLab
 
+        def made_up_kernel(pid, flavor, _, buf, size):
+            launchd = {"unique": 1, "parent": 0, "parent_pid": 0}
+            entry = programs.get(pid, launchd)
+            if flavor == self.lab["PROC_PIDT_SHORTBSDINFO"]:
+                struct.pack_into("=I", buf, 4, entry["parent_pid"])
+            else:
+                struct.pack_into("=QQ", buf, 16, entry["unique"], entry["parent"])
+            return size
+
+        kernel = mock.Mock(proc_pidinfo=made_up_kernel) if starter_gone else self.lab["LIB"]
         refusal = None
         with mock.patch.dict(
-            self.lab, signal_process=recorder, processes=lambda: (dict(programs), set()),
+            self.lab, LIB=kernel, signal_process=recorder, processes=lambda: (dict(programs), set()),
             process=lambda pid, **_: programs.get(pid), host_records=lambda _: (), save=lambda *_: None,
             launch_environment=lambda pid: markers if pid == service else set(), root_in_use=lambda *_: False,
             lab_lock=lambda *_: nullcontext((None, manifest, None)), private_dir=lambda _: [1, 2],
@@ -248,6 +259,11 @@ for _ in range(600):
         # No program has this PID any more, so the service itself cannot show that the record is wrong.
         self.assert_end_refuses_wrong_record(
             {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it")
+
+    def test_end_finds_launchd_above_a_program_whose_starter_is_gone(self):
+        self.assert_end_refuses_wrong_record(
+            {"process": {"pid": 100070, "unique": 1}}, "this command or a program that started it",
+            starter_gone=True)
 
     def test_own_ancestry_reads_launchd_above_a_program_that_it_adopted(self):
         kernel, dead_starter, launchd = self.lab["LIB"], 2**63, 2**63 + 1
