@@ -1067,6 +1067,8 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 	// first poll spawns already sees the setting.
 	sessMgr.SetCommitAttributionEnabled(settingsSvc.CommitAttributionEnabled)
 	sessMgr.SetMoreArtifactsEnabled(settingsSvc.MoreArtifactsEnabled)
+	sessionSvc.PlaybackCopies().Start(settingsSvc.MoreArtifactsEnabled)
+	settingsSvc.SetMoreArtifactsObserver(sessionSvc.PlaybackCopies().Cancel)
 	sessMgr.SetSkillSharingEnabled(settingsSvc.SkillSharingEnabled)
 	scriptsAvailable := func() bool {
 		status := browserBroker.Status()
@@ -1817,6 +1819,7 @@ func Run(buildVersion string, taskStatus controllers.TaskStatusFunc) (retErr err
 		Awake:              awakeSvc,
 		Projects:           projectSvc,
 		ArtifactVersions:   lcStack.ArtifactVersions,
+		PlaybackCopies:     sessionSvc.PlaybackCopies(),
 		ShareLinks:         sessionSvc.ShareLinks(),
 		HostID:             hostIdentity.HostID,
 		CloudAccess:        store,
@@ -2772,7 +2775,7 @@ func lockDataDir(ctx context.Context, dataDir string, wait time.Duration, log *s
 	if err != nil {
 		return nil, err
 	}
-	log.Info("data dir lock acquired", "waited", time.Since(start).Round(time.Millisecond))
+	log.Warn("data dir lock acquired", "waited", time.Since(start).Round(time.Millisecond))
 	return lock, nil
 }
 
