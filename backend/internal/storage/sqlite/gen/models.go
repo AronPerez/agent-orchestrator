@@ -275,6 +275,8 @@ type BotMention struct {
 	Reply           string
 	ReplyShared     int64
 	CreatedAt       time.Time
+	CloudOrgID      string
+	CloudSequence   int64
 }
 
 type CancelledMove struct {
@@ -726,6 +728,7 @@ type PR struct {
 	HeadIsDefaultBranch      bool
 	MergeQueueRequired       bool
 	MergeQueueEntry          string
+	AutoInjectConflicts      bool
 }
 
 type PRCheck struct {
@@ -1036,6 +1039,7 @@ type Session struct {
 	StartedByUser                    int64
 	CloudOrigin                      string
 	BrowserTemporary                 int64
+	AutoInjectConflicts              bool
 }
 
 type SessionAgentAccount struct {

@@ -59,6 +59,7 @@ const { cloudCpMock, getMock, sessionHostMock, navigateMock, patchMock, putMock,
       installSessionReviewerHarness: vi.fn(),
       listChatEvents: vi.fn(),
       listSessionPullRequests: vi.fn(),
+      getPullRequestDetails: vi.fn(),
       listUserAgentModels: vi.fn(),
       listUserProviderConnections: vi.fn(),
       mergePullRequest: vi.fn(),
@@ -382,6 +383,7 @@ beforeEach(() => {
   cloudCpMock.inspectSessionReviewerHarnesses.mockReset();
   cloudCpMock.installSessionReviewerHarness.mockReset();
   cloudCpMock.listSessionPullRequests.mockReset();
+  cloudCpMock.getPullRequestDetails.mockReset();
   cloudCpMock.mergePullRequest.mockReset();
   cloudCpMock.sendSessionMessage.mockReset();
   cloudCpMock.sendSessionReviewToWorker.mockReset();
@@ -2950,6 +2952,7 @@ describe("SessionInspector PR section", () => {
     renderWithQuery(<SessionInspector session={session([pr(7, "open")])} />);
 
     expect(screen.getByText("Session controls")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /^Auto fix PR/ }));
 
     const policyRow = (name: string) =>
       screen
@@ -3074,8 +3077,11 @@ describe("SessionInspector PR section", () => {
     expect(screen.getByRole("button", { name: "Stop turn" })).toBeEnabled();
   });
 
+  const openAutoFix = () => userEvent.click(screen.getByRole("button", { name: /^Auto fix PR/ }));
+
   it("persists the CI injection policy", async () => {
     renderWithQuery(<SessionInspector session={session([pr(7, "open")])} />);
+    await openAutoFix();
 
     const toggle = screen.getByRole("switch", {
       name: "Automatically fix CI failures",
@@ -3101,6 +3107,7 @@ describe("SessionInspector PR section", () => {
       response: { status: 500 },
     });
     renderWithQuery(<SessionInspector session={session([pr(7, "open")])} />);
+    await openAutoFix();
 
     const toggle = screen.getByRole("switch", {
       name: "Automatically fix CI failures",
@@ -3111,6 +3118,47 @@ describe("SessionInspector PR section", () => {
       await screen.findByText("CI policy unavailable"),
     ).toBeInTheDocument();
     expect(toggle).toBeChecked();
+  });
+
+  it("turns every automatic fix off in one request and puts them back when it fails", async () => {
+    patchMock.mockResolvedValueOnce({ error: new Error("Could not save"), response: { status: 500 } });
+    renderWithQuery(<SessionInspector session={session([pr(7, "open")], { autoInjectConflicts: true })} />);
+    await openAutoFix();
+    await userEvent.click(screen.getByRole("switch", { name: "Auto fix PR" }));
+
+    expect(await screen.findByText("Could not save")).toBeInTheDocument();
+    expect(patchMock).toHaveBeenCalledTimes(1);
+    expect(patchMock).toHaveBeenCalledWith("/api/v1/sessions/{sessionId}/auto-fix", {
+      params: { path: { sessionId: "sess-1" } },
+      body: { autoInjectCI: false, autoInjectReview: false, autoInjectConflicts: false },
+    });
+    for (const name of ["Auto fix PR", "Automatically fix CI failures", "Automatically fix review comments", "Automatically fix merge conflicts"]) {
+      expect(screen.getByRole("switch", { name })).toBeChecked();
+    }
+  });
+
+  it("saves only the switches that were clicked when two change quickly", async () => {
+    renderWithQuery(<SessionInspector session={session([pr(7, "open")], { autoInjectConflicts: true })} />);
+    await openAutoFix();
+    fireEvent.click(screen.getByRole("switch", { name: "Automatically fix merge conflicts" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Automatically fix review comments" }));
+
+    await waitFor(() => expect(patchMock).toHaveBeenCalledTimes(2));
+    expect(patchMock.mock.calls.map(([, options]) => options.body)).toEqual([{ autoInjectConflicts: false }, { autoInjectReview: false }]);
+    expect(screen.getByRole("switch", { name: "Automatically fix CI failures" })).toBeChecked();
+  });
+
+  it("shows no merge conflict switch on a daemon without one, and restores CI when its second request fails", async () => {
+    patchMock
+      .mockResolvedValueOnce({ data: {}, response: { status: 200 } })
+      .mockResolvedValueOnce({ error: new Error("Could not save"), response: { status: 500 } });
+    renderWithQuery(<SessionInspector session={session([pr(7, "open")])} />);
+    await openAutoFix();
+    expect(screen.queryByRole("switch", { name: "Automatically fix merge conflicts" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("switch", { name: "Auto fix PR" }));
+
+    expect(await screen.findByText("Could not save")).toBeInTheDocument();
+    expect(patchMock.mock.calls.map(([, options]) => options.body)).toEqual([{ autoInjectCI: false }, { autoInjectReview: false }, { autoInjectCI: true }]);
   });
 
   it("shows failing checks without an injection notice", () => {
@@ -5047,6 +5095,21 @@ describe("SessionInspector summary reviews", () => {
     }],
   });
 
+  it("keeps requested reviewers without calling unavailable provider comments empty", async () => {
+    serveProviderPR(prSummary(3, "open", {
+      detailsObservedAt: "2026-06-15T12:00:00Z", requestedReviewers: [{ login: "sam" }],
+      unavailableSections: ["threads", "reviews", "commits", "conversation"],
+    }));
+
+    renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+    await openReviewsSection();
+
+    const block = await screen.findByTestId("review-pr-block");
+    expect(await within(block).findByRole("button", { name: "Reviewers" })).toBeVisible();
+    expect(block).not.toHaveTextContent("No comments yet");
+    expect(block).toHaveTextContent("Some PR details are unavailable");
+  });
+
   it("shows an empty Comments list for a PR nobody has reviewed", async () => {
     serveProviderPR(prSummary(3, "open", { detailsObservedAt: "2026-06-15T12:00:00Z" }), [reviewState(3, "needs_review", "abc123")]);
 
@@ -5615,6 +5678,7 @@ describe("SessionInspector summary reviews", () => {
 
   it("persists the automatic review injection toggle", async () => {
     renderWithQuery(<SessionInspector session={session([pr(3, "open")])} />);
+    await userEvent.click(screen.getByRole("button", { name: /^Auto fix PR/ }));
 
     const toggle = screen.getByRole("switch", {
       name: "Automatically fix review comments",
@@ -7778,6 +7842,47 @@ describe("SessionInspector Cloud Desktop flag", () => {
 });
 
 describe("SessionInspector Cloud reviews", () => {
+  it("distinguishes a pending Cloud review block from failed details and retries only on request", async () => {
+    const listed = prSummary(7, "open");
+    cloudCpMock.listSessionPullRequests.mockResolvedValue({
+      sessionId: "sess-1",
+      pullRequests: [listedCloudPR({ ...listed, url: listed.htmlUrl!, repository: listed.repo })],
+    });
+    const pending = Promise.withResolvers<never>();
+    const complete = {
+      detailsObservedAt: "2026-06-15T12:01:00Z", checks: [], threads: [], conversation: [], commits: [], requestedReviewers: [], labels: [],
+    };
+    cloudCpMock.getPullRequestDetails.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({
+      ...complete, unavailableSections: ["threads"], requestedReviewers: [{ login: "sam" }],
+    }).mockResolvedValueOnce({ ...complete, detailsObservedAt: "2026-06-15T12:02:00Z" });
+    renderWithQuery(
+      <SessionInspector session={session([], { cloud: { orgId: "org-1" } })} />,
+      undefined,
+      (client) => client.setQueryData(["cloud-me", "https://cloud.example.test", undefined], {
+        user: { id: "reader" },
+        organizations: [{ id: "org-1", offering: { features: ["pull-request-actions"] } }],
+      }),
+    );
+    await openPanel("reviews");
+    const block = within(await screen.findByTestId("review-pr-block"));
+    expect(await block.findByText(/Loading reviews/)).toBeInTheDocument();
+    expect(block.queryByText(/Couldn't load/)).not.toBeInTheDocument();
+    pending.reject(new Error("unavailable"));
+    expect(cloudCpMock.getPullRequestDetails).toHaveBeenCalledWith("org-1", "sess-1", 7, listed.htmlUrl, expect.objectContaining({ allowPartial: true }));
+    expect(await block.findByText(/Couldn't load this PR's details/)).toBeInTheDocument();
+    expect(block.queryByText(/No comments yet/)).not.toBeInTheDocument();
+    expect(block.getByText("Open on GitHub")).toBeInTheDocument();
+    expect(cloudCpMock.getPullRequestDetails).toHaveBeenCalledTimes(1);
+    await userEvent.click(block.getByRole("button", { name: "Retry" }));
+    expect(await block.findByRole("button", { name: "Reviewers" })).toBeVisible();
+    expect(block.queryByText(/No comments yet/)).not.toBeInTheDocument();
+    expect(block.getByRole("alert")).toHaveTextContent("Some PR details are unavailable (Review threads).");
+    expect(cloudCpMock.getPullRequestDetails).toHaveBeenCalledTimes(2);
+    await userEvent.click(block.getByRole("button", { name: "Retry" }));
+    expect(await block.findByText(/No comments yet/)).toBeInTheDocument();
+    expect(block.queryByRole("alert")).not.toBeInTheDocument();
+    expect(cloudCpMock.getPullRequestDetails).toHaveBeenCalledTimes(3);
+  });
   beforeEach(() => {
     cloudCpMockState.enabled = true;
     cloudCpMock.listChatEvents.mockReset();

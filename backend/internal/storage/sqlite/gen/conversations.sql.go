@@ -2277,6 +2277,14 @@ WHERE member.conversation_id = ?1
         AND loaded.batched_input = 1
         AND loaded.promoted_to_turn_id IS NOT NULL
         AND loaded.batch_delivery_kind != ''
+      UNION
+      SELECT message.turn_id
+      FROM conversation_messages AS message
+      WHERE message.conversation_id = ?1
+        AND message.sequence >= ?2
+        AND message.sequence < ?3
+        AND message.role = 'user'
+        AND message.turn_id IS NOT NULL
   )
 `
 
@@ -2294,8 +2302,9 @@ type ListConversationBatchedTurnsInRangeRow struct {
 }
 
 // The batched turns a page needs: every member of a batch with a message in
-// [from_sequence, before_sequence), so a drain can still find its siblings'
-// human message. Bounded by the page rather than by the whole history.
+// [from_sequence, before_sequence), its leading one included, so a drain can
+// still find its siblings' human message. Bounded by the page rather than by
+// the whole history.
 func (q *Queries) ListConversationBatchedTurnsInRange(ctx context.Context, arg ListConversationBatchedTurnsInRangeParams) ([]ListConversationBatchedTurnsInRangeRow, error) {
 	rows, err := q.db.QueryContext(ctx, listConversationBatchedTurnsInRange, arg.ConversationID, arg.FromSequence, arg.BeforeSequence)
 	if err != nil {
@@ -3663,16 +3672,21 @@ WHERE turn_id = ?1
   AND role = 'assistant'
   AND text != ''
 ORDER BY sequence DESC
-LIMIT 10
+LIMIT ?2
 `
+
+type SelectAssistantMessageTextsForTurnParams struct {
+	TurnID sql.NullString
+	Newest int64
+}
 
 // The texts of a turn's assistant messages, newest first, used as a fallback
 // failure detail when the turn's error_message is empty (e.g. the reviewer
 // settled as completed without submitting a review). Newer messages can be
 // blank or whitespace-only, so the caller picks the first one that is still
 // usable after sanitizing and folding.
-func (q *Queries) SelectAssistantMessageTextsForTurn(ctx context.Context, turnID sql.NullString) ([]string, error) {
-	rows, err := q.db.QueryContext(ctx, selectAssistantMessageTextsForTurn, turnID)
+func (q *Queries) SelectAssistantMessageTextsForTurn(ctx context.Context, arg SelectAssistantMessageTextsForTurnParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, selectAssistantMessageTextsForTurn, arg.TurnID, arg.Newest)
 	if err != nil {
 		return nil, err
 	}
@@ -5034,18 +5048,21 @@ WITH RECURSIVE active_path(branch_id, max_sequence, depth) AS (
     ORDER BY path.depth
     LIMIT 1
 )
-SELECT CAST(COALESCE(MIN(message.sequence), 0) AS INTEGER)
-FROM conversation_messages AS message
-JOIN conversation_turns AS turn ON turn.id = message.turn_id
-JOIN active_path AS path ON path.branch_id = message.branch_id
-CROSS JOIN active_opaque_scope_floor
-WHERE message.conversation_id = ?1
-  AND message.role = 'user'
-  AND message.origin = 'human'
-  AND message.sequence > active_opaque_scope_floor.fork_after_sequence
-  AND turn.provider_turn_id <> ''
-  AND turn.rolled_back_at IS NULL
-  AND (path.max_sequence IS NULL OR message.sequence <= path.max_sequence)
+SELECT CAST(COALESCE((
+    SELECT message.sequence
+    FROM conversation_messages AS message
+    CROSS JOIN conversation_turns AS turn ON turn.id = message.turn_id
+    CROSS JOIN active_path AS path ON path.branch_id = message.branch_id
+    WHERE message.conversation_id = ?1
+      AND message.role = 'user'
+      AND message.origin = 'human'
+      AND message.sequence > (SELECT fork_after_sequence FROM active_opaque_scope_floor)
+      AND turn.provider_turn_id <> ''
+      AND turn.rolled_back_at IS NULL
+      AND (path.max_sequence IS NULL OR message.sequence <= path.max_sequence)
+    ORDER BY message.sequence
+    LIMIT 1
+), 0) AS INTEGER)
 `
 
 // The renderer receives bounded history pages, so it cannot infer a native fork
@@ -6279,7 +6296,7 @@ WITH RECURSIVE active_path(branch_id, max_sequence) AS (
     JOIN conversation_branches AS branch ON branch.id = path.branch_id
     WHERE branch.parent_branch_id IS NOT NULL
 )
-SELECT conversation_activities.id, conversation_activities.conversation_id, conversation_activities.turn_id, conversation_activities.sequence, conversation_activities.revision, conversation_activities.kind, conversation_activities.status, conversation_activities.summary, conversation_activities.detail_json, conversation_activities.request_id, conversation_activities.provider_item_id, conversation_activities.created_at, conversation_activities.updated_at, conversation_activities.command_output, conversation_activities.command_output_truncated, conversation_activities.streamed_text, conversation_activities.streamed_text_truncated, conversation_activities.branch_id FROM conversation_activities
+SELECT conversation_activities.id, conversation_activities.conversation_id, conversation_activities.turn_id, conversation_activities.sequence, conversation_activities.revision, conversation_activities.kind, conversation_activities.status, conversation_activities.summary, conversation_activities.detail_json, conversation_activities.request_id, conversation_activities.provider_item_id, conversation_activities.created_at, conversation_activities.updated_at, conversation_activities.command_output, conversation_activities.command_output_truncated, conversation_activities.streamed_text, conversation_activities.streamed_text_truncated, conversation_activities.branch_id FROM conversation_activities INDEXED BY idx_conversation_activities_pending
 JOIN active_path AS path ON path.branch_id = conversation_activities.branch_id
 WHERE conversation_activities.conversation_id = ?1
   AND conversation_activities.kind = 'user_input'
@@ -6665,6 +6682,7 @@ const selectReservedConversationTurnForPromotion = `-- name: SelectReservedConve
 SELECT conversation_turns.id,
        conversation_messages.text,
        conversation_messages.client_message_id,
+       conversation_messages.revision,
        conversation_messages.origin,
        conversation_messages.authored_by_user,
        conversation_messages.delivery_content_json,
@@ -6692,6 +6710,7 @@ type SelectReservedConversationTurnForPromotionRow struct {
 	ID                  string
 	Text                string
 	ClientMessageID     string
+	Revision            int64
 	Origin              domain.MessageOrigin
 	AuthoredByUser      int64
 	DeliveryContentJson string
@@ -6710,6 +6729,7 @@ func (q *Queries) SelectReservedConversationTurnForPromotion(ctx context.Context
 		&i.ID,
 		&i.Text,
 		&i.ClientMessageID,
+		&i.Revision,
 		&i.Origin,
 		&i.AuthoredByUser,
 		&i.DeliveryContentJson,

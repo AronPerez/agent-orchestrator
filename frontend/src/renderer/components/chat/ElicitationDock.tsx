@@ -18,6 +18,7 @@ import { BubbleReplies, humanBubbleClass, MessageTimestamp } from "./ChatTimelin
 import { CopyButton } from "./CopyButton";
 import { forgetQuestionDraft, keepQuestionDraft, questionDraft } from "./questionDrafts";
 import { REPLY_BUBBLE_CLASS } from "./chatBubble";
+import { slackAnswerLabel } from "./slack-labels";
 import { AnsweredReview } from "./ReviewQuestion";
 import { Folded } from "./WorkerUpdates";
 import { reviewOffer } from "../../lib/review-offer";
@@ -92,7 +93,7 @@ export function ElicitationDock({
 			tabIndex={-1}
 			aria-label="Agent question"
 			data-testid="elicitation-dock"
-			className="elicitation-dock outline-none animate-in fade-in-0 slide-in-from-bottom-1 duration-moderate flex max-h-[min(65vh,32rem)] flex-col overflow-hidden rounded-[var(--radius-chat-composer)] border border-border-strong bg-surface shadow-sm"
+			className="elicitation-dock select-text outline-none animate-in fade-in-0 slide-in-from-bottom-1 duration-moderate flex max-h-[min(65vh,32rem)] flex-col overflow-hidden rounded-[var(--radius-chat-composer)] border border-border-strong bg-surface shadow-sm"
 		>
 			{activity.detail?.inputMode === "url" ? (
 				<URLRequest activity={activity} disabled={submitting || unavailable} onResolve={resolve} />
@@ -150,11 +151,13 @@ export function ElicitationHistory({ activity, harness }: { activity: Conversati
 	// there is no answer to show. An answer needs no "Answered" label above it.
 	const showsAnswers = answered && properties.length > 0;
 	const ending = showsAnswers ? null : <p className="px-1.5 pb-1 text-muted-foreground" data-history-ending="">{outcome}</p>;
+	const slackPlace = answered ? response.slackPlace : undefined;
+	const answeredFrom = slackPlace === undefined ? undefined : slackAnswerLabel(t, slackPlace);
 
 	const offer = reviewOffer(activity);
 	if (offer) return <AnsweredReview activity={activity} offer={offer} content={content} ending={outcome} />;
 	if (cardQuestions(activity, harness, "show")) {
-		return <AnsweredQuestions activity={activity} harness={harness} content={content} ending={outcome === "Question closed" ? t("bots.question.unanswered") : outcome} />;
+		return <AnsweredQuestions activity={activity} harness={harness} content={content} ending={outcome === "Question closed" ? t("bots.question.unanswered") : outcome} answeredFrom={answeredFrom} />;
 	}
 	// In a bubbles chat (a bot's) the question reads as the bot's bubble and the
 	// answer as the user's, as if both had been said in the conversation.
@@ -205,6 +208,7 @@ export function ElicitationHistory({ activity, harness }: { activity: Conversati
 						</Fragment>
 					);
 				})}
+				{answeredFrom ? <p className="self-end px-1 text-xs text-muted-foreground">{answeredFrom}</p> : null}
 			</section>
 		);
 	}
@@ -232,6 +236,7 @@ export function ElicitationHistory({ activity, harness }: { activity: Conversati
 					{showsAnswers ? <HistoryAnswers properties={properties} content={content} labelled /> : ending}
 				</div>
 			)}
+			{answeredFrom ? <p className="px-1.5 pb-1 text-muted-foreground">{answeredFrom}</p> : null}
 		</section>
 	);
 }
@@ -916,13 +921,27 @@ function FormField({
 							? Array.isArray(value) && value.includes(option.value)
 							: value === option.value;
 						return (
-							<label
+							<AnswerLabel
 								key={option.value}
 								className={cn(
 									"relative flex min-w-0 items-start gap-3 rounded-(--radius-control) px-2 py-2 transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring/40",
 									checked ? "bg-logo-accent/[0.1]" : "hover:bg-interactive-hover",
 								)}
 							>
+								<span className="mt-0.5">
+									<ChoiceMark kind={multi ? "checkbox" : "radio"} checked={checked} />
+								</span>
+								<span className="peer min-w-0 flex-1">
+									<span className="relative z-1 block w-fit max-w-full">
+										<span className="block break-words text-sm leading-5 text-foreground">{option.label}</span>
+										{option.description ? (
+											<span className="mt-0.5 block break-words text-xs leading-4 text-muted-foreground">
+												{option.description}
+											</span>
+										) : null}
+									</span>
+								</span>
+								{index < 9 ? <ShortcutCaps keys={[String(index + 1)]} className="select-none" /> : null}
 								<input
 									data-elicitation-answer={name}
 									type={multi ? "checkbox" : "radio"}
@@ -932,23 +951,11 @@ function FormField({
 									onChange={() =>
 										onChange(multi ? toggleValue(Array.isArray(value) ? value : [], option.value) : option.value)
 									}
-									// Invisible but laid over the whole row, so a pointer on the row
-									// lands on the real radio rather than on its label.
-									className="absolute inset-0 m-0 size-full opacity-0"
+									// Invisible but laid over the row, so a pointer beside the text lands on the real radio.
+									// It steps aside while the text is pressed, so a highlight can run past the text's end.
+									className="absolute inset-0 m-0 size-full opacity-0 peer-active:pointer-events-none"
 								/>
-								<span className="mt-0.5">
-									<ChoiceMark kind={multi ? "checkbox" : "radio"} checked={checked} />
-								</span>
-								<span className="min-w-0 flex-1">
-									<span className="block break-words text-sm leading-5 text-foreground">{option.label}</span>
-									{option.description ? (
-										<span className="mt-0.5 block break-words text-xs leading-4 text-muted-foreground">
-											{option.description}
-										</span>
-									) : null}
-								</span>
-								{index < 9 ? <ShortcutCaps keys={[String(index + 1)]} /> : null}
-							</label>
+							</AnswerLabel>
 						);
 					})}
 				</div>
@@ -964,7 +971,7 @@ function FormField({
 	if (property.type === "boolean") {
 		return (
 			<>
-				<label
+				<AnswerLabel
 					className={cn(
 						"flex min-h-10 min-w-0 items-center gap-2.5 rounded-(--radius-control) py-2 transition-colors hover:bg-interactive-hover",
 						rows ? "mx-2 px-2" : "px-3",
@@ -989,7 +996,7 @@ function FormField({
 							</span>
 						) : null}
 					</span>
-				</label>
+				</AnswerLabel>
 				{invalid ? (
 					<p id={errorId} role="alert" className={cn("px-3 text-xs text-destructive", rows ? "pb-1" : "pt-1")}>
 						This field is required.
@@ -1117,6 +1124,32 @@ function FormField({
 					This field is required.
 				</span>
 			) : null}
+		</label>
+	);
+}
+
+/** A label whose text can be highlighted without picking its control. */
+function AnswerLabel({ className, children }: { className: string; children: ReactNode }) {
+	const pressed = useRef({ x: 0, y: 0 });
+	return (
+		<label
+			className={className}
+			onMouseDown={(event) => {
+				pressed.current = { x: event.clientX, y: event.clientY };
+			}}
+			onClick={(event) => {
+				if (event.target instanceof HTMLInputElement) return;
+				// Chromium drops a label click once a slip of the pointer selects a letter, so pick here.
+				event.preventDefault();
+				if (event.detail > 2) return;
+				const moved = Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y);
+				if ((moved > 4 || event.shiftKey) && window.getSelection()?.isCollapsed === false) return;
+				const control = event.currentTarget.control;
+				control?.focus();
+				control?.click();
+			}}
+		>
+			{children}
 		</label>
 	);
 }
@@ -1271,14 +1304,16 @@ export function otherAnswerLabel(property: PropertyEntry[1]): string | undefined
 export function initialValues(properties: PropertyEntry[]): Record<string, InputValue> {
 	const values: Record<string, InputValue> = {};
 	for (const [name, property] of properties) {
-		if (
+		if (property.type === "array") {
+			const defaults = Array.isArray(property.default) ? property.default : [];
+			const offered = new Set(enumOptions(property).map((option) => option.value));
+			values[name] = [...new Set(defaults.filter((value) => offered.has(value)))];
+		} else if (
 			typeof property.default === "string" ||
 			typeof property.default === "number" ||
 			typeof property.default === "boolean"
 		) {
 			values[name] = property.default;
-		} else if (property.type === "array") {
-			values[name] = [];
 		}
 	}
 	return values;

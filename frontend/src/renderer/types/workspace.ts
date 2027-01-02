@@ -177,6 +177,8 @@ export type WorkspaceSession = {
 	 * sessions from before the daemon recorded it.
 	 */
 	roleAgent?: AgentProvider;
+	model?: string;
+	effort?: string;
 	/** Reviewer selected for this session; absent means use the project default. */
 	reviewerHarness?: ReviewerHarnessId;
 	/** Per-session reviewer override, including hidden fields preserved across saves. */
@@ -264,6 +266,8 @@ export type WorkspaceSession = {
 	autoInjectReview?: boolean;
 	/** Whether CI failures are automatically injected into the worker. */
 	autoInjectCI?: boolean;
+	/** Whether merge conflicts are automatically injected into the worker. Absent where they follow autoInjectCI: an older daemon, and Cloud. */
+	autoInjectConflicts?: boolean;
 	/** The Orchestrator Cloud session this session moved to; it is archived here and continues there. */
 	movedTo?: { orgId: string; sessionId: string; at?: string };
 	/** The move to Orchestrator Cloud whose export pushed this session and did not finish. */
@@ -755,6 +759,8 @@ export type WorkspaceSummary = {
 	cloudOrchestratorMode?: "v1" | "v2";
 	/** Who made a Cloud project (a control-plane user id); absent from control planes that do not say. */
 	cloudCreatedByUserId?: string;
+	/** A Cloud orchestrator only its owner lists, so it is the signed-in person's. */
+	cloudPrivateOrchestrator?: boolean;
 	/** The project's folder is one Orchestrator owns (a V2-made orchestrator's): it holds only Orchestrator's own files, never a repo. */
 	rootManaged?: boolean;
 	workspaceRepos?: WorkspaceRepoSummary[];
@@ -791,10 +797,14 @@ export function isProjectBotWorkspace(workspace: Pick<WorkspaceSummary, "identit
 
 export function isWorkerTarget(session: WorkspaceSession | undefined, projects: readonly WorkspaceSummary[]): boolean {
 	if (!session || isOrchestratorSession(session) || session.workspaceId === STANDALONE_WORKSPACE_ID) return false;
-	const project = projects.find((candidate) => candidate.id === session.workspaceId && sameSource(session, candidate));
+	const project = sessionProject(session, projects);
 	if (isScratchpadWorkspace(project)) return false;
 	if (project && isProjectBotWorkspace(project)) return true;
 	return parentOrchestratorProject(session, projects) !== undefined;
+}
+
+export function sessionProject(session: WorkspaceSession, projects: readonly WorkspaceSummary[]): WorkspaceSummary | undefined {
+	return projects.find((candidate) => candidate.id === session.workspaceId && sameSource(session, candidate));
 }
 
 function sameSource(session: WorkspaceSession, project: WorkspaceSummary): boolean {

@@ -23,10 +23,10 @@ import { DevicePanel, useSessionDeviceOn } from "./DevicePanel";
 import { AppLink } from "./AppLink";
 import { buildReviewBlocks, type ReviewComment, type ReviewPRBlock } from "../lib/review-comments";
 import { reviewCommentsWorkerMessage, reviewCommentWorkerMessage } from "../../../../packages/shared/review/review-messages";
-import { ReviewCommentsSection, type ReviewCommentActions } from "./review/ReviewComments";
+import { ReviewCommentsSection, type CloudReviewRead, type ReviewCommentActions } from "./review/ReviewComments";
 import { ArtifactTileThumbnail } from "./ArtifactSnapshotThumbnail";
 import { artifactTitle, type ArtifactRow } from "../lib/artifacts";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AoError } from "../../../../packages/shared/telemetry/ao-error";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "@tanstack/react-router";
@@ -51,6 +51,8 @@ import {
 import {
 	Archive,
 	ArrowUpRight,
+	ChevronDown,
+	ChevronRight,
 	CircleStop,
 	GitPullRequest,
 	GitMerge,
@@ -76,7 +78,7 @@ import { supportsBackgroundTasks } from "./BackgroundTasks";
 import { projectNavigateTarget, sessionNavigateTarget } from "../lib/navigate-to-session";
 import { inheritedReviewerConfig, projectConfigQueryOptions, resolveDefaultReviewerHarness, type ReviewerModelConfig } from "../lib/reviewer-defaults";
 import { defaultReviewerHarness } from "../lib/reviewer-harnesses";
-import { cloudSessionsQueryKey, noteSessionStopRequested, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
+import { cloudSessionsQueryKey, noteSessionStopRequested, refreshCloudSessionLifecycle, workspaceQueryKeyForHost } from "../hooks/useWorkspaceQuery";
 import { captureRendererEvent } from "../lib/telemetry";
 import { formatTimeCompact } from "../lib/format-time";
 import { AgentAvatar } from "./AgentAvatar";
@@ -96,6 +98,7 @@ import { ResumeAgentControl } from "./ResumeAgentControl";
 import { SessionBranchSummary, useOtherPRConflictStep, type BranchWork } from "./SessionBranchSummary";
 import { SessionAccountSummary } from "./SessionAccountSummary";
 import { CloudPRGitStepButton, PRActionButton, PRMaintainerMergeNotice, PRMergeOutsideAO } from "./PRActions";
+import { PullRequestContextMenu } from "./PullRequestContextMenu";
 import { PRPills, prFocusKey, prStateIcon, sortSessionPRs } from "./PRPills";
 import { listedChecks, PRChecksGroups, PRConflictFiles, PRLabels } from "./PRCardDetails";
 import {
@@ -111,13 +114,13 @@ import { useCloudCp } from "../hooks/useCloudCp";
 import { useSharedSelections } from "../hooks/useSharedSelections";
 import { SharedSelectionsContext } from "./SharedArtifactSelection";
 import { useCachedQueryData } from "../hooks/useCloudScriptRuns";
-import { cloudPRDetailsQueryKey, mergeCloudPRDetails, useCloudPRAccess, useCloudPRDetails } from "../hooks/useCloudPRDetails";
+import { cloudPRDetailsQueryKey, cloudPRDetailsRecovery, cloudPRForDisplay, useCloudPRAccess, useCloudPRDetails, useCloudPRDetailsOptions } from "../hooks/useCloudPRDetails";
 import { useSessionFilesReady } from "../hooks/useCloudWorkspaceReady";
 import { sessionWorkerMessageMaxBytes, useSendToSessionWorker } from "../hooks/useSendToSessionWorker";
 import { pendingMergeRequestFor, useMergeRequestActions, useProjectMergeRequests } from "../hooks/useProjectMergeRequests";
 import { useSessionBrowserLink } from "../hooks/useSessionBrowserLink";
 import { clearTerminateSessionState, useTerminateSession } from "../hooks/useTerminateSession";
-import { prAwaitingChecks, prBrowserUrl, prCanMerge, prCardPresentation, prCommitCount, prHasNoChecks, prMergeRoute, prNounKeys, prRepositoryFromUrl, prRepositoryLabels, prsSpanRepositories, sessionBranchPR, sessionPRDisplaySummaries, sessionPRLookup, prRepositoryShortName, samePRUrl, prQuickStatus } from "../lib/pr-display";
+import { canonicalPRUrl, prAwaitingChecks, prBrowserUrl, prCanMerge, prCardPresentation, prCommitCount, prHasNoChecks, prMergeRoute, prNounKeys, prRepositoryFromUrl, prRepositoryLabels, prsSpanRepositories, sessionBranchPR, sessionPRDisplaySummaries, sessionPRLookup, prRepositoryShortName, samePRUrl, prQuickStatus } from "../lib/pr-display";
 import type { SessionArtifact, WorkspaceSession, WorkspaceSummary } from "../types/workspace";
 import {
 	openPRs,
@@ -153,6 +156,7 @@ import { effectiveShortcutBindings, shortcutBindingLabel } from "../../shared/sh
 import { useKeybindingsStore } from "../stores/keybindings-store";
 import { Button } from "./ui/button";
 import { Pressable } from "./ui/pressable";
+import { Switch } from "./ui/switch";
 import { cn } from "../lib/utils";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { SessionArchiveDialog, type SessionArchiveChoice } from "./SessionArchiveDialog";
@@ -1696,7 +1700,7 @@ const SummaryView = memo(function SummaryView({
 	const focusedPR = prSummaries.find((pr) => prFocusKey(pr) === focusChoice)
 		?? branchPR
 		?? sortSessionPRs(prSummaries)[0];
-	const cloudFocusedPR = useCloudPRDetails(session.cloud ? focusedPR : undefined, session).pr;
+	const cloudFocusedPR = useCloudPRDetails(session.cloud && !query.isLoading ? focusedPR : undefined, session).pr;
 	const focusPR = (pr: SessionPRSummary) => {
 		prFocus.set(focusStore, prFocusKey(pr));
 		setFocusChoice(prFocusKey(pr));
@@ -1705,7 +1709,7 @@ const SummaryView = memo(function SummaryView({
 	// Another PR of the session that conflicts: its card hands that to the agent.
 	// A Cloud session has no local branch rows to plan from, so its focused PR,
 	// the branch's own included, takes the same step; a guest leaves it to the owner.
-	const conflictStepPR = session.cloud ? (session.cloud.shared ? undefined : focusedPR) : focusedIsBranchPR ? undefined : focusedPR;
+	const conflictStepPR = session.cloud ? (session.cloud.shared ? undefined : cloudFocusedPR) : focusedIsBranchPR ? undefined : focusedPR;
 	const otherPRConflict = useOtherPRConflictStep(session, hostId, conflictStepPR);
 	// CI, review, and merge policies act on a PR. Standalone sessions, local or
 	// a Cloud standalone agent, keep the row for Archive, except on a bot's page
@@ -1766,6 +1770,7 @@ const SummaryView = memo(function SummaryView({
 												focused={focusedPR}
 												onFocus={focusPR}
 												prs={prSummaries}
+												session={{ id: session.id, hostId }}
 												showRepository={prsSpanRepositories(prSummaries)}
 											/>
 										</div>
@@ -1901,114 +1906,132 @@ function LinkedPRCard({ external, pr }: { external: boolean; pr: SessionPRRefere
 	);
 }
 
-function AutoInjectCIPolicyControl({ session, hostId, compact = false }: { session: WorkspaceSession; hostId?: string; compact?: boolean }) {
+type AutoFixKey = "autoInjectCI" | "autoInjectReview" | "autoInjectConflicts";
+type AutoFixPatch = Partial<Record<AutoFixKey, boolean>>;
+
+/** One switch for every automatic PR fix, opening to a switch for each. */
+function AutoFixPRControl({ session, hostId }: { session: WorkspaceSession; hostId?: string }) {
 	const { t } = useTranslation();
 	const queryClient = useQueryClient();
-	const workspaceKey = workspaceQueryKeyForHost(hostId);
 	const { client: cloudClient } = useCloudCp();
-	const [enabled, setEnabled] = useState(session.autoInjectCI ?? true);
-	useEffect(() => {
-		setEnabled(session.autoInjectCI ?? true);
-	}, [hostId, session.id, session.autoInjectCI]);
+	const uiKey = sessionUiKey(session.id, hostId);
+	const rowsId = useId();
+	const [open, setOpen] = useState(false);
+	const [draft, setDraft] = useState<AutoFixPatch>({});
+	const [error, setError] = useState<string>();
+	useEffect(() => setDraft((current) => ({ ...current, autoInjectCI: undefined })), [session.autoInjectCI]);
+	useEffect(() => setDraft((current) => ({ ...current, autoInjectReview: undefined })), [session.autoInjectReview]);
+	useEffect(() => setDraft((current) => ({ ...current, autoInjectConflicts: undefined })), [session.autoInjectConflicts]);
+	// An older daemon, and Cloud, have no switch for conflicts: they follow the CI one.
+	const ownConflicts = session.autoInjectConflicts !== undefined;
+	const mutationKey = ["session-auto-fix", uiKey];
 	const save = useMutation({
-		mutationFn: async (autoInjectCI: boolean) => {
+		mutationKey,
+		scope: { id: `session-auto-fix-${uiKey}` },
+		mutationFn: async (patch: AutoFixPatch) => {
 			if (usePreviewData) return;
 			if (session.cloud) {
-				await cloudClient.setSessionAutoInjectCI(session.cloud.orgId, session.id, autoInjectCI);
+				await cloudClient.updateSessionPreferences(session.cloud.orgId, session.id, patch);
 				return;
 			}
-			const { error, response } = await clientForSessionHost(hostId).PATCH("/api/v1/sessions/{sessionId}/auto-inject-ci", {
-				params: { path: { sessionId: session.id } },
-				body: { autoInjectCI },
-			});
-			if (error) throw apiErrorException(error, t("inspector.ci.autoInjectError", { status: response.status }));
+			const client = clientForSessionHost(hostId);
+			const params = { path: { sessionId: session.id } };
+			const check = ({ error, response }: { error?: unknown; response: Response }) => {
+				if (error) throw apiErrorException(error, t("inspector.autoFix.error", { status: response.status }));
+			};
+			if (ownConflicts) {
+				check(await client.PATCH("/api/v1/sessions/{sessionId}/auto-fix", { params, body: patch }));
+				return;
+			}
+			const { autoInjectCI, autoInjectReview } = patch;
+			const saveCI = (next: boolean) => client.PATCH("/api/v1/sessions/{sessionId}/auto-inject-ci", { params, body: { autoInjectCI: next } });
+			if (autoInjectCI !== undefined) check(await saveCI(autoInjectCI));
+			if (autoInjectReview === undefined) return;
+			try {
+				check(await client.PATCH("/api/v1/sessions/{sessionId}/auto-inject-review", { params, body: { autoInjectReview } }));
+			} catch (cause) {
+				if (autoInjectCI !== undefined) await saveCI(session.autoInjectCI ?? true).catch(() => undefined);
+				throw cause;
+			}
 		},
-		onMutate: async (autoInjectCI) => {
-			await queryClient.cancelQueries({ queryKey: workspaceKey });
-			const previous = queryClient.getQueryData<WorkspaceSummary[]>(workspaceKey);
-			queryClient.setQueryData<WorkspaceSummary[]>(workspaceKey, (current) =>
-				updateSessionAutoInjectCI(current, session.id, autoInjectCI),
-			);
-			return { previous };
+		onMutate: (patch) => {
+			setError(undefined);
+			setDraft((current) => ({ ...current, ...patch }));
 		},
-		onError: (_error, _next, context) => {
-			setEnabled(session.autoInjectCI ?? true);
-			if (context?.previous) queryClient.setQueryData(workspaceKey, context.previous);
+		onError: (cause, patch) => {
+			setError(cause.message);
+			setDraft((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !(key in patch))));
 		},
 		onSettled: () => {
-			void queryClient.invalidateQueries({ queryKey: workspaceKey });
+			if (session.cloud) void refreshCloudSessionLifecycle(queryClient);
+			else void queryClient.invalidateQueries({ queryKey: workspaceQueryKeyForHost(hostId) });
 		},
 	});
-	const error = save.error instanceof Error ? save.error.message : null;
+	const saving = useMutationState({
+		filters: { mutationKey, status: "pending" },
+		select: (mutation) => mutation.state.variables as AutoFixPatch,
+	});
+	const rows = [
+		{
+			key: "autoInjectCI",
+			label: t("inspector.ci.autoInjectShort"),
+			ariaLabel: t("inspector.ci.autoInject"),
+			description: t(ownConflicts ? "inspector.ci.autoInjectDescription" : "inspector.ci.autoInjectWithConflictsDescription"),
+		},
+		{
+			key: "autoInjectReview",
+			label: t("inspector.review.autoInjectShort"),
+			ariaLabel: t("inspector.review.autoInject"),
+			description: t("inspector.review.autoInjectDescription"),
+		},
+		...(ownConflicts ? [{
+			key: "autoInjectConflicts",
+			label: t("inspector.conflicts.autoInjectShort"),
+			ariaLabel: t("inspector.conflicts.autoInject"),
+			description: t("inspector.conflicts.autoInjectDescription"),
+		} as const] : []),
+	] as const;
+	const isOn = (key: AutoFixKey) => draft[key] ?? session[key] ?? true;
+	const on = rows.filter((row) => isOn(row.key)).length;
+	const Chevron = open ? ChevronDown : ChevronRight;
 
 	return (
 		<>
-			<InspectorPolicyRow
-				checked={enabled}
-				description={t("inspector.ci.autoInjectDescription")}
-				disabled={save.isPending}
-				id={`auto-inject-ci-${sessionUiKey(session.id, hostId)}`}
-				label={t(compact ? "inspector.ci.autoInjectShort" : "inspector.ci.autoInject")}
-				onCheckedChange={(next) => {
-					setEnabled(next);
-					save.mutate(next);
-				}}
-				tooltipClassName="max-w-64"
-			/>
-			{error ? (
-				<p className="mt-1 text-xs leading-normal text-error" role="status">
-					{error}
-				</p>
+			<div className="flex min-h-8 items-center justify-between gap-3 py-1">
+				<Pressable
+					aria-controls={open ? rowsId : undefined}
+					aria-expanded={open}
+					className="group flex min-w-0 flex-1 items-center gap-1.5 rounded-sm text-sm text-settings-label focus-visible:ring-1 focus-visible:ring-ring"
+					onClick={() => setOpen((current) => !current)}
+				>
+					<span className="min-w-0">{t("inspector.autoFix.label")}</span>
+					<Chevron aria-hidden="true" className="size-icon-xs shrink-0 text-passive group-hover:text-foreground" />
+					{!open && on > 0 && on < rows.length ? (
+						<span className="shrink-0 text-xs text-passive">{t("inspector.autoFix.someOn", { on, total: rows.length })}</span>
+					) : null}
+				</Pressable>
+				<Switch
+					aria-label={t("inspector.autoFix.label")}
+					checked={on > 0}
+					disabled={saving.length > 0}
+					onCheckedChange={(next) => save.mutate(Object.fromEntries(rows.map((row) => [row.key, next])))}
+				/>
+			</div>
+			{open ? (
+				<div className="ps-3" id={rowsId}>
+					{rows.map(({ key, ...row }) => (
+						<InspectorPolicyRow
+							{...row}
+							checked={isOn(key)}
+							disabled={saving.some((patch) => key in patch)}
+							id={`${key}-${uiKey}`}
+							key={key}
+							onCheckedChange={(next) => save.mutate({ [key]: next })}
+							tooltipClassName="max-w-64"
+						/>
+					))}
+				</div>
 			) : null}
-		</>
-	);
-}
-
-function AutoInjectReviewPolicyControl({ session, hostId, compact = false }: { session: WorkspaceSession; hostId?: string; compact?: boolean }) {
-	const { t } = useTranslation();
-	const queryClient = useQueryClient();
-	const workspaceKey = workspaceQueryKeyForHost(hostId);
-	const { client: cloudClient } = useCloudCp();
-	const [enabled, setEnabled] = useState(session.autoInjectReview ?? true);
-	useEffect(() => {
-		setEnabled(session.autoInjectReview ?? true);
-	}, [hostId, session.id, session.autoInjectReview]);
-	const save = useMutation({
-		mutationFn: async (autoInjectReview: boolean) => {
-			if (usePreviewData) return;
-			if (session.cloud) {
-				await cloudClient.setSessionAutoInjectReview(session.cloud.orgId, session.id, autoInjectReview);
-				return;
-			}
-			const { error } = await clientForSessionHost(hostId).PATCH("/api/v1/sessions/{sessionId}/auto-inject-review", {
-				params: { path: { sessionId: session.id } },
-				body: { autoInjectReview },
-			});
-			if (error) throw apiErrorException(error, t("inspector.review.autoInjectError"));
-		},
-		onSuccess: () => {
-			void queryClient.invalidateQueries({ queryKey: workspaceKey });
-		},
-		onError: () => {
-			setEnabled(session.autoInjectReview ?? true);
-		},
-	});
-	const error = save.error instanceof Error ? save.error.message : null;
-
-	return (
-		<>
-			<InspectorPolicyRow
-				checked={enabled}
-				description={t("inspector.review.autoInjectDescription")}
-				disabled={save.isPending}
-				id={`auto-inject-review-${sessionUiKey(session.id, hostId)}`}
-				label={t(compact ? "inspector.review.autoInjectShort" : "inspector.review.autoInject")}
-				onCheckedChange={(next) => {
-					setEnabled(next);
-					save.mutate(next);
-				}}
-				tooltipClassName="max-w-60"
-			/>
 			{error ? (
 				<p className="mt-1 text-xs leading-normal text-error" role="status">
 					{error}
@@ -2044,19 +2067,6 @@ function PRSettingsHint({ session, hostId }: { session: WorkspaceSession; hostId
 	);
 }
 
-function updateSessionAutoInjectCI(
-	workspaces: WorkspaceSummary[] | undefined,
-	sessionId: string,
-	autoInjectCI: boolean,
-): WorkspaceSummary[] | undefined {
-	return workspaces?.map((workspace) => ({
-		...workspace,
-		sessions: workspace.sessions.map((candidate) =>
-			candidate.id === sessionId ? { ...candidate, autoInjectCI } : candidate,
-		),
-	}));
-}
-
 function canStopTurn(session: WorkspaceSession): boolean {
 	return !session.isTerminated && !session.cloud && session.mode !== "chat" && session.activity?.state === "active";
 }
@@ -2071,10 +2081,10 @@ export function QuickSessionControls({ session, hostId, frame }: { session: Work
 	const agentsQuery = useAgentReadinessQuery(stopEligible, hostId);
 	const stopTurn = stopEligible && agentsQuery.data?.agents.some((agent) => agent.id === session.provider && agent.canStopTurn) === true;
 	if (session.cloud?.shared === true || session.isTerminated === true || !(policies || scratchpad || stopTurn)) return null;
-	return <SessionControls compact frame={frame} hostId={hostId} policies={policies} scratchpad={scratchpad} session={session} stopTurn={stopTurn} />;
+	return <SessionControls frame={frame} hostId={hostId} policies={policies} scratchpad={scratchpad} session={session} stopTurn={stopTurn} />;
 }
 
-function SessionControls({ session, hostId, policies, scratchpad, stopTurn, compact = false, frame: Frame = Section }: { session: WorkspaceSession; hostId?: string; policies: boolean; scratchpad: boolean; stopTurn: boolean; compact?: boolean; frame?: SessionControlsFrame }) {
+function SessionControls({ session, hostId, policies, scratchpad, stopTurn, frame: Frame = Section }: { session: WorkspaceSession; hostId?: string; policies: boolean; scratchpad: boolean; stopTurn: boolean; frame?: SessionControlsFrame }) {
 	const { t } = useTranslation();
 	const workerLabels = useWorkerLabels();
 	const navigate = useNavigate();
@@ -2216,8 +2226,7 @@ function SessionControls({ session, hostId, policies, scratchpad, stopTurn, comp
 	return (
 		<Frame title={t(workerLabels ? "worker.actions" : "inspector.sessionControls")}>
 			{interruptAction}
-			<AutoInjectCIPolicyControl compact={compact} hostId={hostId} session={session} />
-			<AutoInjectReviewPolicyControl compact={compact} hostId={hostId} session={session} />
+			<AutoFixPRControl hostId={hostId} key={sessionUiKey(session.id, hostId)} session={session} />
 			<PRSettingsHint hostId={hostId} session={session} />
 			{session.kind === "orchestrator" ? null : canTerminateNow ? (
 				terminateAction
@@ -2314,13 +2323,13 @@ export function PRSummaryCard({
 	const queryClient = useQueryClient();
 	const workspaceKey = workspaceQueryKeyForHost(hostId);
 	const { client: cloudClient, baseUrl: cloudBaseUrl } = useCloudCp();
-	usePRNoChecksClock([pr]);
-	const noChecks = prHasNoChecks(pr);
+	usePRNoChecksClock([pr.unavailableSections?.includes("checks") ? undefined : pr]);
+	const noChecks = !pr.unavailableSections?.includes("checks") && prHasNoChecks(pr);
 	// Labels, reviewers and checks on the card come from the PR's details.
 	usePRDetailsLoad(pr, sessionId, hostId, !cloudOrgId);
 	const presentation = prCardPresentation(pr, { noChecks });
 	const canMerge = prCanMerge(pr, { noChecks }) && Boolean(pr.url && pr.headSha);
-	const mergeOutsideAO = cloudMergeOutsideAO(pr, canMerge, cloudOrgId);
+	const mergeOutsideAO = pr.unavailableSections?.length ? undefined : cloudMergeOutsideAO(pr, canMerge, cloudOrgId);
 	const mergePr = useMutation({
 		// Cloud sessions merge from here; a local session merges from its action button.
 		mutationFn: async () => {
@@ -2394,7 +2403,7 @@ export function PRSummaryCard({
 				) : undefined
 			}
 			mergeError={mergeError}
-			statusNotice={cloudMaintainerMergeNotice(pr, cloudOrgId)}
+			statusNotice={pr.unavailableSections?.length ? undefined : cloudMaintainerMergeNotice(pr, cloudOrgId)}
 			openLabel={t("inspector.openPR", { number: pr.number })}
 			openedViaLabel={t("pr.openedVia")}
 			pr={viewModel}
@@ -2433,6 +2442,7 @@ export function PRSummaryCard({
 	return (
 		<section className="flex min-w-0 flex-col py-1" data-testid="pr-focus">
 			{/* The title opens the PR's tab, where its description already is. Dragged onto a chat, it is the PR's chip. */}
+			<PullRequestContextMenu hostId={hostId} onOpen={opensTab ? () => openPR(sessionUiKey(sessionId, hostId), pr.url) : undefined} sessionId={sessionId} url={pr.url}>
 			<div className="min-w-0" {...(pr.url ? pullRequestDragProps(pr.url) : {})}>
 				{opensTab ? (
 					<InfoRowLabelButton
@@ -2451,6 +2461,7 @@ export function PRSummaryCard({
 					<InfoRow action={action} icon={state.icon} iconClassName={state.className} label={titleLabel} title={pr.title} />
 				)}
 			</div>
+			</PullRequestContextMenu>
 			{cardView}
 			{work?.hasRows ? (
 				<div className="flex min-w-0 flex-col border-t border-(--color-border-settings-input) pt-2 pb-1">{work.content}</div>
@@ -3565,23 +3576,25 @@ function CloudReviewsSection({
 		credentialHarnesses.includes(selectedReviewerHarness) ||
 		(credentialHarnesses.length === 0 && selectedReviewerHarness === session.provider);
 	const listedPRs = (pullRequestsQuery.data?.pullRequests ?? []).map(cloudPullRequestFacts);
-	const prAccess = useCloudPRAccess(session);
+	const detailsOptions = useCloudPRDetailsOptions(session);
 	const openPRSummaries = (pullRequestsQuery.data?.pullRequests ?? [])
 		.filter((pr) => pr.state === "open" || pr.state === "draft")
 		.map((pr) => cloudPRSummaryToSessionPRSummary(pr, session.autoInjectCI === true));
-	const openPRDetails = useQueries({
-		queries: openPRSummaries.map((pr) => ({
-			queryKey: [...cloudPRDetailsQueryKey(orgId, session.id, pr.url), baseUrl, pr.headSha, pr.updatedAt, pr.state],
-			enabled: ready && prAccess.details && pr.provider === "github" && Boolean(pr.url),
-			staleTime: 30_000,
-			retry: 2,
-			queryFn: () => client.getPullRequestDetails(orgId, session.id, pr.number, pr.url),
-		})),
-	});
+	const reads = openPRSummaries.map(detailsOptions);
+	const openPRDetails = useQueries({ queries: reads });
 	// Only PRs whose Cloud details have arrived: a pending one would send the block's details read to this computer's daemon.
+	const cloudDetails = new Map<string, CloudReviewRead>();
 	const providerPRs = openPRSummaries.flatMap((pr, index) => {
-		const details = openPRDetails[index]?.data;
-		return details?.detailsObservedAt ? [mergeCloudPRDetails(pr, details)] : [];
+		const query = openPRDetails[index];
+		if (!reads[index].enabled) return [];
+		const read = query.data;
+		const merged = read && cloudPRForDisplay(pr, read, query.isPlaceholderData);
+		if (!merged?.detailsObservedAt || merged.unavailableSections?.length) {
+			cloudDetails.set(canonicalPRUrl(pr.url) ?? pr.url, {
+				pr: merged ?? pr, recovery: read || query.isError ? cloudPRDetailsRecovery(reads[index].enabled, query) : undefined,
+			});
+		}
+		return merged?.detailsObservedAt ? [merged] : [];
 	});
 	const cloudSession = {
 		...session,
@@ -3675,6 +3688,7 @@ function CloudReviewsSection({
 				}}
 			/>
 			<MergedReviewsSection
+				cloudDetails={cloudDetails}
 				githubPRs={providerPRs}
 				readOnly={guest}
 				isLoading={pullRequestsQuery.isLoading || reviewsQuery.isLoading}
@@ -3799,6 +3813,7 @@ function cloudReviewsToLocal(
  * ask a reviewer again.
  */
 function MergedReviewsSection({
+	cloudDetails,
 	githubPRs,
 	hostId,
 	readOnly = false,
@@ -3810,6 +3825,7 @@ function MergedReviewsSection({
 	runs,
 	session,
 }: {
+	cloudDetails?: ReadonlyMap<string, CloudReviewRead>;
 	/** The provider's PR summaries, with their threads once the details are read. */
 	githubPRs: SessionPRSummary[];
 	hostId?: string;
@@ -3930,6 +3946,7 @@ function MergedReviewsSection({
 		<ReviewCommentsSection
 			actions={actions}
 			blocks={blocks}
+			cloudDetails={cloudDetails}
 			hostId={hostId}
 			loading={isLoading}
 			noPR={prsLoaded && blocks.length === 0}

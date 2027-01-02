@@ -686,6 +686,8 @@ type Manager struct {
 	// backgroundCI reports the Background CI setting; nil is off.
 	backgroundCIMu sync.Mutex
 	backgroundCI   func(context.Context) bool
+	// slack reports whether AO Cloud offers Slack bots; nil is no.
+	slack func() bool
 	// claudeInChrome applies the app's Claude in Chrome choice; see
 	// claude_in_chrome.go.
 	claudeInChrome claudeInChromeState
@@ -714,6 +716,30 @@ func (m *Manager) acquireWorkspaceGate(projectID domain.ProjectID) func() {
 	mu := m.workspaceGate(projectID)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// acquireWorkspaceGateContext is acquireWorkspaceGate that stops waiting when
+// ctx ends, so a start stuck behind another's checkout still meets its deadline.
+func (m *Manager) acquireWorkspaceGateContext(ctx context.Context, projectID domain.ProjectID) (func(), error) {
+	mu := m.workspaceGate(projectID)
+	if mu.TryLock() {
+		return mu.Unlock, nil
+	}
+	locked := make(chan struct{})
+	go func() {
+		mu.Lock()
+		close(locked)
+	}()
+	select {
+	case <-locked:
+		return mu.Unlock, nil
+	case <-ctx.Done():
+		go func() {
+			<-locked
+			mu.Unlock()
+		}()
+		return nil, ctx.Err()
+	}
 }
 
 func (m *Manager) workspaceGate(projectID domain.ProjectID) *sync.Mutex {
@@ -2032,7 +2058,19 @@ func (m *Manager) Spawn(ctx context.Context, cfg ports.SpawnConfig) (result doma
 	}()
 	if !asyncChat {
 		taskName, cancelNaming = m.startTaskNaming(cfg, rec, project.Config)
-		releaseWorkspaceGate := sync.OnceFunc(m.acquireWorkspaceGate(cfg.ProjectID))
+		releaseGate, gateErr := m.acquireWorkspaceGateContext(ctx, cfg.ProjectID)
+		if gateErr != nil {
+			if prep != nil {
+				cleanupCtx, cancel := spawnRollbackContext(ctx)
+				m.discardClaimedTaskPreparation(cleanupCtx, prep)
+				cancel()
+			} else {
+				m.rollbackSpawnSeedRowAfterFailure(ctx, id)
+			}
+			m.cleanupArtifactDir(id)
+			return domain.SessionRecord{}, 0, 0, wrapSpawnStage(id, ErrWorkspaceCreate, gateErr)
+		}
+		releaseWorkspaceGate := sync.OnceFunc(releaseGate)
 		ctx = context.WithValue(ctx, spawnWorkspaceGateKey{}, releaseWorkspaceGate)
 		defer releaseWorkspaceGate()
 	}
@@ -8533,12 +8571,13 @@ func seedRecordWithDefault(cfg ports.SpawnConfig, projectConfig domain.ProjectCo
 			Permissions: applySpawnAgentConfig(effectiveAgentConfig(cfg.Harness, cfg.Kind, projectConfig), cfg.AgentConfig).Permissions,
 			RoleAgent:   roleOverride(cfg.Kind, projectConfig).Harness,
 		},
-		RequestedOutput:    cfg.RequestedOutput,
-		OutputType:         domain.SessionOutputNone,
-		TerminateOnPRMerge: resolveTerminateOnPRMerge(cfg, projectConfig, defaultPolicy),
-		AutoReviewEnabled:  projectConfig.AutoReview,
-		AutoInjectReview:   boolOrTrue(projectConfig.AutoInjectReview),
-		AutoInjectCI:       boolOrTrue(projectConfig.AutoInjectCI),
+		RequestedOutput:     cfg.RequestedOutput,
+		OutputType:          domain.SessionOutputNone,
+		TerminateOnPRMerge:  resolveTerminateOnPRMerge(cfg, projectConfig, defaultPolicy),
+		AutoReviewEnabled:   projectConfig.AutoReview,
+		AutoInjectReview:    boolOrTrue(projectConfig.AutoInjectReview),
+		AutoInjectCI:        boolOrTrue(projectConfig.AutoInjectCI),
+		AutoInjectConflicts: boolOrTrue(cmp.Or(projectConfig.AutoInjectConflicts, projectConfig.AutoInjectCI)),
 	}
 }
 
