@@ -554,6 +554,10 @@ func (w *Workspace) CreateWorkspaceProject(ctx context.Context, cfg ports.Worksp
 			baseRef:      child.BaseRef,
 		})
 	}
+	parallelGit, err := w.workspaceProjectGitParallelism(ctx, repos)
+	if err != nil {
+		return ports.WorkspaceProjectInfo{}, err
+	}
 	requestedBranch := firstNonEmpty(cfg.Branch, defaultSessionBranchName(cfg.SessionID))
 	existing := make(map[int]struct{}, len(repos))
 	recovering := false
@@ -595,7 +599,7 @@ func (w *Workspace) CreateWorkspaceProject(ctx context.Context, cfg ports.Worksp
 	remoteCtx, cancelRemote := context.WithTimeout(ctx, defaultBranchResolutionBudget)
 	defer cancelRemote()
 	resolveErrs := make([]error, len(repos))
-	inParallel(len(repos), func(i int) {
+	workspaceProjectGitRun(len(repos), parallelGit, func(i int) {
 		if i == 0 && cfg.StartRef != "" {
 			repos[i].seedRef, repos[i].baseRef = cfg.StartRef, cfg.StartRef
 			return
@@ -633,7 +637,7 @@ func (w *Workspace) CreateWorkspaceProject(ctx context.Context, cfg ports.Worksp
 	}
 	added := make([]workspaceProjectAdd, len(repos))
 	for _, wave := range workspaceProjectWaves(repos) {
-		inParallel(len(wave), func(n int) {
+		workspaceProjectGitRun(len(wave), parallelGit, func(n int) {
 			i := wave[n]
 			_, recovered := existing[i]
 			added[i] = w.addWorkspaceProjectRepo(ctx, cfg, repos[i], branch, recovered)
@@ -721,6 +725,61 @@ func (w *Workspace) addWorkspaceProjectRepo(ctx context.Context, cfg ports.Works
 	}
 	add.done = true
 	return add
+}
+
+// workspaceProjectGitParallelism checks physical Git stores, not directory
+// paths: linked worktree paths may share remote refs and one local branch
+// namespace. A workspace uses the same branch name in every repository,
+// so duplicate stores cannot support its separate checkouts at all.
+// Unknown identity keeps Git operations serial instead of assuming independence.
+func (w *Workspace) workspaceProjectGitParallelism(ctx context.Context, repos []workspaceProjectRepo) (bool, error) {
+	if len(repos) < 2 {
+		return true, nil
+	}
+	type storeIdentity struct {
+		name string
+		info os.FileInfo
+	}
+	stores := make([]storeIdentity, 0, len(repos))
+	parallel := true
+	for _, repo := range repos {
+		out, err := w.run(ctx, w.binary, "-C", repo.repoPath, "rev-parse", "--git-common-dir")
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		// Git writes one path record terminated by LF. Preserve path whitespace.
+		// CombinedOutput may include warnings; ambiguous records are not identity.
+		common, terminated := strings.CutSuffix(string(out), "\n")
+		if err != nil || !terminated || common == "" || strings.ContainsAny(common, "\r\n") {
+			parallel = false
+			continue
+		}
+		if !filepath.IsAbs(common) {
+			common = filepath.Join(repo.repoPath, common)
+		}
+		info, err := os.Stat(common)
+		if err != nil || !info.IsDir() {
+			parallel = false
+			continue
+		}
+		for _, seen := range stores {
+			if os.SameFile(info, seen.info) {
+				return false, errors.Errorf("gitworktree: workspace sources %q and %q share a Git common directory; one workspace branch cannot be checked out twice", seen.name, repo.name)
+			}
+		}
+		stores = append(stores, storeIdentity{name: repo.name, info: info})
+	}
+	return parallel, nil
+}
+
+func workspaceProjectGitRun(count int, parallel bool, work func(int)) {
+	if parallel {
+		inParallel(count, work)
+		return
+	}
+	for i := range count {
+		work(i)
+	}
 }
 
 // workspaceProjectWaves groups repos by nesting depth: a repo's folder must
